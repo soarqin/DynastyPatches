@@ -38,7 +38,8 @@ add_custom_command(
     DEPENDS runtime/runtime_dll.c file_identity.c runtime/gameplay.c runtime/gameplay_hooks.asm
             runtime/gameplay_hook_addresses.inc
             file_identity.c runtime/display.c runtime/display_hooks.asm runtime/runtime_internal.h
-             runtime/gameplay_addresses.h runtime/display_addresses.h swordman_addresses.h swordman.h
+            runtime/gameplay_addresses.h runtime/display_addresses.h swordman_addresses.h swordman.h
+            ../display/glsl_shader.c ../display/glsl_shader.h ../display/shader_config.c ../display/shader_config.h
             runtime/SwordmanRuntime.def runtime/CMakeLists.txt SwordmanPatchesVersion.rc.in
             "${CMAKE_SOURCE_DIR}/cmake/SwordmanPatchesVersion.cmake"
     VERBATIM
@@ -76,7 +77,8 @@ if(BUILD_TESTING AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     add_test(NAME SwordmanSavePatchTest COMMAND SwordmanSavePatchTest)
 endif()
 
-add_executable(SwordmanPatches WIN32 main.c ../launcher/launcher_ui.c file_identity.c SwordmanPatches.rc
+add_executable(SwordmanPatches WIN32 main.c ../launcher/launcher_ui.c ../display/shader_config.c
+               file_identity.c SwordmanPatches.rc
                "${CMAKE_CURRENT_BINARY_DIR}/SwordmanPatchesVersion.rc" "${LOADER_C}")
 add_dependencies(SwordmanPatches SwordmanRuntime)
 add_custom_command(TARGET SwordmanPatches POST_BUILD
@@ -90,7 +92,7 @@ configure_file(SwordmanPatchesVersion.rc.in SwordmanPatchesVersion.rc @ONLY)
 target_compile_definitions(SwordmanPatches PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     "LAUNCHER_VERSION=L\"${PROJECT_VERSION}\"")
 target_include_directories(SwordmanPatches PRIVATE "${LOADER_DIR}")
-target_link_libraries(SwordmanPatches PRIVATE comdlg32 comctl32 bcrypt)
+target_link_libraries(SwordmanPatches PRIVATE comdlg32 comctl32 bcrypt shlwapi)
 if(MSVC)
     target_compile_options(SwordmanPatches PRIVATE /W4 /permissive-)
     target_link_options(SwordmanPatches PRIVATE /MANIFEST:NO)

@@ -1,5 +1,6 @@
 #include "runtime_internal.h"
 #include "display_addresses.h"
+#include "../../display/glsl_shader.h"
 
 #include <intrin.h>
 #include <MinHook.h>
@@ -9,6 +10,7 @@ typedef void *(WINAPI *BinkBufferOpenFn)(HWND, uint32_t, uint32_t, uint32_t);
 typedef void (WINAPI *BinkCloseFn)(void *);
 typedef void (WINAPI *BinkBufferSetOffsetFn)(void *, uint32_t, uint32_t);
 typedef int (WINAPI *BinkBufferSetScaleFn)(void *, uint32_t, uint32_t);
+typedef void (WINAPI *BinkBufferBlitFn)(void *, const void *, uint32_t);
 typedef HWND (WINAPI *CreateWindowExAFn)(DWORD, LPCSTR, LPCSTR, DWORD, int, int,
                                          int, int, HWND, HMENU, HINSTANCE, LPVOID);
 typedef int (WINAPI *StretchDIBitsFn)(HDC, int, int, int, int, int, int, int, int,
@@ -41,11 +43,13 @@ static BinkCloseFn g_bink_close;
 static BinkCloseFn g_buffer_close;
 static BinkBufferSetOffsetFn g_original_buffer_set_offset;
 static BinkBufferSetScaleFn g_buffer_scale;
+static BinkBufferBlitFn g_original_buffer_blit;
 static WNDPROC g_original_window_proc;
 static CreateWindowExAFn g_original_create_window;
 static StretchDIBitsFn g_original_stretch_dibits;
 static uint32_t g_scale2 = 2;
 static bool g_resizable;
+static bool g_shader_enabled, g_smooth;
 static uint32_t g_first_movie_mode;
 static bool g_software_movie;
 static bool g_extended_bink_layout;
@@ -212,12 +216,27 @@ static HWND WINAPI GameCreateWindow(DWORD ex_style, LPCSTR class_name, LPCSTR ti
                                      parent, menu, instance, parameter);
 }
 
-static int WINAPI SmoothStretchDIBits(HDC hdc, int x_dest, int y_dest, int dest_width, int dest_height,
-                                      int x_src, int y_src, int src_width, int src_height,
-                                      const void *bits, const BITMAPINFO *info, UINT usage, DWORD rop) {
+static void WINAPI MovieBufferBlit(void *buffer, const void *rects, uint32_t count) {
+    ShaderHide();
+    g_original_buffer_blit(buffer, rects, count);
+}
+
+static int WINAPI GameStretchDIBits(HDC hdc, int x_dest, int y_dest, int dest_width, int dest_height,
+                                    int x_src, int y_src, int src_width, int src_height,
+                                    const void *bits, const BITMAPINFO *info, UINT usage, DWORD rop) {
     if ((uintptr_t)_ReturnAddress() == SWORDMAN_STRETCH_DIBITS_RETURN_ADDRESS) {
-        SetStretchBltMode(hdc, HALFTONE);
-        SetBrushOrgEx(hdc, 0, 0, NULL);
+        if (g_shader_enabled) {
+            if (info && usage == DIB_RGB_COLORS && rop == SRCCOPY && src_width > 0 && src_height > 0 &&
+                x_dest == 0 && y_dest == 0 && x_src == 0 && y_src == 0 &&
+                info->bmiHeader.biWidth == src_width &&
+                (info->bmiHeader.biHeight == src_height || info->bmiHeader.biHeight == -src_height) &&
+                ShaderPresentDib(WindowFromDC(hdc), bits, &info->bmiHeader)) return src_height;
+            ShaderHide();
+        }
+        if (g_smooth) {
+            SetStretchBltMode(hdc, HALFTONE);
+            SetBrushOrgEx(hdc, 0, 0, NULL);
+        }
     }
     return g_original_stretch_dibits(hdc, x_dest, y_dest, dest_width, dest_height,
                                      x_src, y_src, src_width, src_height, bits, info, usage, rop);
@@ -267,6 +286,7 @@ static bool ValidateDisplaySites(const SwordmanOptions *options, bool extended_b
     static const uint8_t window_style[] = {0x68, 0x00, 0x00, 0xC0, 0x10};
     static const uint8_t window_call[] = {0xFF, 0x15, 0x5C, 0xB1, 0x45, 0x00};
     static const uint8_t stretch_call[] = {0xFF, 0x15, 0x10, 0xB0, 0x45, 0x00};
+    static const uint8_t buffer_blit_call[] = {0xFF, 0x15, 0xB4, 0xB1, 0x45, 0x00};
     static const uint8_t buffer_open_call[] = {
         0x6A, 0x00, 0x52, 0x50, 0x51, 0xFF, 0x15, 0xD8, 0xB1, 0x45, 0x00,
     };
@@ -278,8 +298,10 @@ static bool ValidateDisplaySites(const SwordmanOptions *options, bool extended_b
     if (((flags & SWORDMAN_RESIZABLE) != 0 || options->scale2 != 2) &&
         (!ValidateGameBytes(SWORDMAN_CREATE_WINDOW_STYLE_ADDRESS, window_style, sizeof(window_style)) ||
          !ValidateGameBytes(SWORDMAN_CREATE_WINDOW_CALL_ADDRESS, window_call, sizeof(window_call)))) return false;
-    if ((flags & SWORDMAN_SMOOTH) != 0 &&
+    if ((g_smooth || g_shader_enabled) &&
         !ValidateGameBytes(SWORDMAN_STRETCH_DIBITS_CALL_ADDRESS, stretch_call, sizeof(stretch_call))) return false;
+    if (g_shader_enabled &&
+        !ValidateGameBytes(SWORDMAN_BINK_BUFFER_BLIT_CALL_ADDRESS, buffer_blit_call, sizeof(buffer_blit_call))) return false;
     if ((flags & SWORDMAN_MOVIE) != 0 &&
         (!ValidateGameBytes(SWORDMAN_WINDOW_PROC_HOOK_ADDRESS, kWindowProcExpected, sizeof(kWindowProcExpected)) ||
          !ValidateGameBytes(SWORDMAN_BINK_BUFFER_OPEN_CALL_ADDRESS, buffer_open_call, sizeof(buffer_open_call)) ||
@@ -298,7 +320,7 @@ static bool ValidateDisplaySites(const SwordmanOptions *options, bool extended_b
     return true;
 }
 
-bool CreateDisplayHooks(const SwordmanOptions *options) {
+bool CreateDisplayHooks(const SwordmanOptions *options, HINSTANCE instance) {
     if (options == NULL || (options->flags & ~(uint32_t)SWORDMAN_ALL_FLAGS) != 0 ||
         options->scale2 < 2 || options->scale2 > 6 ||
         ((options->flags & SWORDMAN_SOFTWARE_MOVIE) != 0 && (options->flags & SWORDMAN_MOVIE) == 0)) {
@@ -308,6 +330,8 @@ bool CreateDisplayHooks(const SwordmanOptions *options) {
     uint32_t flags = options->flags;
     g_scale2 = options->scale2;
     g_resizable = (flags & SWORDMAN_RESIZABLE) != 0;
+    g_smooth = (flags & SWORDMAN_SMOOTH) != 0;
+    g_shader_enabled = ShaderLoadConfig(instance, L"SwordmanPatches.ini");
     g_extended_bink_layout = false;
 
     if ((flags & (SWORDMAN_MOVIE | SWORDMAN_MOVIE_CLEANUP)) != 0) {
@@ -366,8 +390,11 @@ bool CreateDisplayHooks(const SwordmanOptions *options) {
     if ((g_resizable || g_scale2 != 2) &&
         !CreateApiHook(L"user32.dll", "CreateWindowExA", HOOK_ADDRESS(GameCreateWindow),
                        (LPVOID *)&g_original_create_window)) return false;
-    if ((flags & SWORDMAN_SMOOTH) != 0 &&
-        !CreateApiHook(L"gdi32.dll", "StretchDIBits", HOOK_ADDRESS(SmoothStretchDIBits),
+    if ((g_smooth || g_shader_enabled) &&
+        !CreateApiHook(L"gdi32.dll", "StretchDIBits", HOOK_ADDRESS(GameStretchDIBits),
                        (LPVOID *)&g_original_stretch_dibits)) return false;
+    if (g_shader_enabled &&
+        !CreateApiHook(L"binkw32.dll", "_BinkBufferBlit@12", HOOK_ADDRESS(MovieBufferBlit),
+                       (LPVOID *)&g_original_buffer_blit)) return false;
     return true;
 }

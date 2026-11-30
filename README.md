@@ -59,6 +59,10 @@ SwordmanPatches 的版本由 `cmake/SwordmanPatchesVersion.cmake` 管理，变�
 
 两个启动器都可在左侧切换设置分类。「仅保存」将各页选项写入启动器同目录的 INI 文件。「恢复默认」会重置各页选项，点击「仅保存」或「启动游戏」后才写入文件。
 
+在「画面设置」的「GLSL 着色器」中选择一个 `.glsl` 文件。Castle 需先开启「窗口模式」。Swordman 在游戏自身的窗口模式下可使用着色器，适用于固定大小和可调整大小的窗口。点击「清除」可恢复原有缩放。更改在下次启动游戏时生效。
+
+着色器采用 [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) 兼容的单通道格式，文件需包含由 `VERTEX` 和 `FRAGMENT` 区分的两段代码。着色器读取缩放前的游戏画面，并按窗口绘制区域尺寸输出。Swordman 的 Bink 影片沿用原有绘制路径。驱动或着色器加载失败时，游戏继续使用原有缩放，错误记录在启动器同目录的 `CastlePatches.shader.log` 或 `SwordmanPatches.shader.log`。
+
 将 `CastlePatches.exe` 与 `CastleRuntime.dll` 放在同一目录，启动后选择需要的补丁并点击启动按钮。程序会优先查找当前目录下的 `RPG.exe`、`exe/RPG.exe` 和 `Castle/exe/RPG.exe`；均未找到时提供文件选择。
 
 将 `SwordmanPatches.exe` 与 `SwordmanRuntime.dll` 放在同一目录，选择 SHA-256 为 `2ad46144eaca95b92a7d28ad946687df09fb0c3155cf3ccafa8381fba53afbb2` 的 `Sm_win2.exe` 后点击启动。启动器会先校验完整文件，再创建挂起进程并注入运行时；不匹配的 `Swordman.exe`、`Sm_win1.exe` 和其他修改版会被拒绝。

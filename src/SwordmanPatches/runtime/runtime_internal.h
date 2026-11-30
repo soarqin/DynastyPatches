@@ -14,6 +14,6 @@ bool ValidateGameBytes(uintptr_t address, const uint8_t *expected, size_t length
 bool CreateGameHook(uintptr_t address, const uint8_t *expected, size_t length,
                     LPVOID detour, LPVOID *original);
 bool CreateGameplayHooks(const SwordmanOptions *options);
-bool CreateDisplayHooks(const SwordmanOptions *options);
+bool CreateDisplayHooks(const SwordmanOptions *options, HINSTANCE instance);
 
 #endif

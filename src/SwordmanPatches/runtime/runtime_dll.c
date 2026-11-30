@@ -10,6 +10,7 @@ _Static_assert(sizeof(void *) == 4, "SwordmanRuntime must be x86");
 
 static size_t g_image_size;
 static LONG g_started;
+static HINSTANCE g_instance;
 static LPTOP_LEVEL_EXCEPTION_FILTER g_previous_filter;
 
 static LONG WINAPI CrashDump(EXCEPTION_POINTERS *exception) {
@@ -81,7 +82,7 @@ DWORD WINAPI SwordmanRuntimeStart(const SwordmanOptions *options) {
     if (!SwordmanHashFile(path, kSwordmanImageHash)) return GetLastError();
     g_image_size = nt->OptionalHeader.SizeOfImage;
     if (MH_Initialize() != MH_OK) return ERROR_FUNCTION_FAILED;
-    if (!CreateGameplayHooks(options) || !CreateDisplayHooks(options)) {
+    if (!CreateGameplayHooks(options) || !CreateDisplayHooks(options, g_instance)) {
         DWORD error = GetLastError();
         MH_Uninitialize();
         return error != ERROR_SUCCESS ? error : ERROR_FUNCTION_FAILED;
@@ -96,6 +97,9 @@ DWORD WINAPI SwordmanRuntimeStart(const SwordmanOptions *options) {
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
     (void)reserved;
-    if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(instance);
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_instance = instance;
+        DisableThreadLibraryCalls(instance);
+    }
     return TRUE;
 }

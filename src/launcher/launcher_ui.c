@@ -1,7 +1,10 @@
 #include "launcher_ui.h"
+#include "../display/shader_config.h"
 
 #include <commctrl.h>
+#include <commdlg.h>
 #include <stdio.h>
+#include <wchar.h>
 
 enum {
     TITLE = 10, GAME, VERSION, PAGE_TITLE, HINT, STATUS, KEYS,
@@ -20,6 +23,7 @@ static struct {
     const LauncherSpec *spec;
     HWND window;
     wchar_t ini[MAX_PATH];
+    wchar_t shader_path[MAX_PATH];
     int page, dpi;
     HFONT body, small, heading, title;
 } ui;
@@ -43,6 +47,7 @@ static uint32_t IniValue(const LauncherRange *range, uint32_t value) {
 static void LoadOptions(void) {
     for (int i = 0; i < ui.spec->option_count; ++i) {
         LauncherOption *option = &ui.spec->options[i];
+        if (option->shader_picker) continue;
         const LauncherRange *range = option->range;
         uint32_t value = IniValue(range, option->default_value);
         if (ui.ini[0])
@@ -65,23 +70,48 @@ void LauncherSetStatus(const wchar_t *message) {
     SetWindowTextW(Child(STATUS), message);
 }
 
-void LauncherSaveOptions(void) {
+static bool SaveOptions(void) {
     for (int i = 0; i < ui.spec->option_count; ++i) {
         const LauncherOption *option = &ui.spec->options[i];
-        wchar_t number[16];
-        swprintf_s(number, ARRAYSIZE(number), L"%u", IniValue(option->range, option->value));
-        if (!ui.ini[0] || !WritePrivateProfileStringW(option->section, option->key, number, ui.ini)) {
+        bool saved = false;
+        if (ui.ini[0]) {
+            if (option->shader_picker) {
+                saved = WriteShaderPath(ui.ini, ui.shader_path);
+            } else {
+                wchar_t number[16];
+                swprintf_s(number, ARRAYSIZE(number), L"%u", IniValue(option->range, option->value));
+                saved = WritePrivateProfileStringW(option->section, option->key, number, ui.ini) != FALSE;
+            }
+        }
+        if (!saved) {
             LauncherSetStatus(L"无法保存设置，请检查启动器所在目录的写入权限。");
-            return;
+            return false;
         }
     }
     LauncherSetStatus(L"设置已保存。");
+    return true;
+}
+
+bool LauncherSaveForLaunch(void) {
+    if (SaveOptions()) return true;
+
+    /* The runtimes read the shader from the INI. Keep legacy launches working
+       from read-only directories when the saved shader already matches. */
+    wchar_t saved_shader[MAX_PATH];
+    ReadShaderPath(ui.ini, saved_shader);
+    return wcscmp(ui.shader_path, saved_shader) == 0;
 }
 
 static const wchar_t *ValueText(const LauncherRange *range, uint32_t value, wchar_t number[16]) {
     if (range->labels) return range->labels[value - range->first];
     swprintf_s(number, 16, L"%u 倍", value);
     return number;
+}
+
+static const wchar_t *ShaderName(const wchar_t *path) {
+    if (!*path) return L"选择文件…";
+    const wchar_t *name = wcsrchr(path, L'\\');
+    return name ? name + 1 : path;
 }
 
 static void RefreshOptions(void) {
@@ -91,7 +121,12 @@ static void RefreshOptions(void) {
         if (!enabled && option->clear_when_disabled) option->value = option->default_value;
         HWND row = Child(ROW + i);
         EnableWindow(row, enabled);
-        if (option->range) {
+        if (option->shader_picker) {
+            wchar_t name[MAX_PATH + 32];
+            swprintf_s(name, ARRAYSIZE(name), L"%ls　%ls", option->label, ShaderName(ui.shader_path));
+            SetWindowTextW(row, name);
+            EnableWindow(Child(MORE + i), enabled && *ui.shader_path);
+        } else if (option->range) {
             wchar_t name[128], number[16];
             swprintf_s(name, ARRAYSIZE(name), L"%ls　%ls", option->label,
                        ValueText(option->range, option->value, number));
@@ -115,6 +150,7 @@ static void SetValue(int index, uint32_t value) {
 
 static void StepValue(int index, int step) {
     const LauncherOption *option = &ui.spec->options[index];
+    if (option->shader_picker) return;
     const LauncherRange *range = option->range;
     if (!range) SetValue(index, step > 0);
     else if (step < 0 && option->value > range->first) SetValue(index, option->value - 1);
@@ -140,6 +176,30 @@ static void ChooseValue(int index) {
     if (choice) SetValue(index, range->first + (uint32_t)choice - 1);
 }
 
+static void SetShader(const wchar_t *path) {
+    if (wcscmp(ui.shader_path, path) == 0) return;
+    wcscpy_s(ui.shader_path, ARRAYSIZE(ui.shader_path), path);
+    RefreshOptions();
+    LauncherSetStatus(L"设置已更改，尚未保存。");
+}
+
+static void ChooseShader(void) {
+    wchar_t path[MAX_PATH];
+    wcscpy_s(path, ARRAYSIZE(path), ui.shader_path);
+    OPENFILENAMEW dialog = {sizeof(dialog)};
+    dialog.hwndOwner = ui.window;
+    dialog.lpstrTitle = L"选择 GLSL 着色器";
+    dialog.lpstrFilter = L"GLSL 着色器 (*.glsl)\0*.glsl\0\0";
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = ARRAYSIZE(path);
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&dialog)) {
+        if (CommDlgExtendedError()) LauncherSetStatus(L"无法打开着色器文件选择窗口。");
+        return;
+    }
+    SetShader(path);
+}
+
 static bool Add(int id, const wchar_t *class_name, const wchar_t *text, DWORD style) {
     return CreateWindowExW(0, class_name, text, WS_CHILD | WS_VISIBLE | style,
                            0, 0, 0, 0, ui.window, (HMENU)(INT_PTR)id,
@@ -160,9 +220,11 @@ static bool CreateControls(void) {
             return false;
     for (int i = 0; i < ui.spec->option_count; ++i) {
         const LauncherOption *option = &ui.spec->options[i];
-        DWORD type = option->range ? BS_PUSHBUTTON : BS_AUTOCHECKBOX;
+        DWORD type = option->range || option->shader_picker ? BS_PUSHBUTTON : BS_AUTOCHECKBOX;
         if (!Add(ROW + i, L"BUTTON", option->label, type | WS_TABSTOP)) return false;
-        if (option->range) {
+        if (option->shader_picker) {
+            if (!Add(MORE + i, L"BUTTON", L"清除着色器", BS_PUSHBUTTON | WS_TABSTOP)) return false;
+        } else if (option->range) {
             wchar_t name[96];
             swprintf_s(name, ARRAYSIZE(name), L"上一个%ls", option->label);
             if (!Add(LESS + i, L"BUTTON", name, BS_PUSHBUTTON)) return false;
@@ -213,7 +275,10 @@ static void Layout(void) {
     int width = MulDiv(client.right, 96, ui.dpi);
     int height = MulDiv(client.bottom, 96, ui.dpi);
     int right = width - MARGIN, footer = height - 91;
-    int row_step = (footer - 84 - ROW_TOP) / 6;
+    int rows = 0;
+    for (int i = 0; i < ui.spec->option_count; ++i)
+        if (ui.spec->options[i].page == ui.page) ++rows;
+    int row_step = (footer - 84 - ROW_TOP) / (rows > 6 ? rows : 6);
     if (row_step > 40) row_step = 40;
     Place(TITLE, MARGIN, 14, 145, 42);
     Place(GAME, 174, 20, right - 174 - 200, 36);
@@ -225,18 +290,20 @@ static void Layout(void) {
     for (int i = 0; i < ui.spec->option_count; ++i) {
         const LauncherOption *option = &ui.spec->options[i];
         bool visible = option->page == ui.page;
-        int end = right - (option->range ? 72 : 0);
+        int end = right - (option->range ? 72 : option->shader_picker ? 64 : 0);
         if (visible) {
             Place(ROW + i, CONTENT_X, y, end - CONTENT_X, row_step - 4);
-            if (option->range) {
+            if (option->shader_picker) {
+                Place(MORE + i, end + 1, y, 63, row_step - 4);
+            } else if (option->range) {
                 Place(LESS + i, end + 1, y, 35, row_step - 4);
                 Place(MORE + i, end + 37, y, 35, row_step - 4);
             }
             y += row_step;
         }
         ShowWindow(Child(ROW + i), visible ? SW_SHOWNA : SW_HIDE);
-        if (option->range) {
-            ShowWindow(Child(LESS + i), visible ? SW_SHOWNA : SW_HIDE);
+        if (option->range) ShowWindow(Child(LESS + i), visible ? SW_SHOWNA : SW_HIDE);
+        if (option->range || option->shader_picker) {
             ShowWindow(Child(MORE + i), visible ? SW_SHOWNA : SW_HIDE);
         }
     }
@@ -295,13 +362,17 @@ static void DrawButton(const NMCUSTOMDRAW *draw) {
     if (id >= ACTION) {
         Text(dc, label, fg, DT_LEFT, actions[id - ACTION]);
     } else if (id >= LESS) {
-        Text(dc, box, enabled ? gold : disabled, DT_CENTER, id >= MORE ? L"+" : L"−");
+        const wchar_t *text = id < MORE ? L"−" :
+            ui.spec->options[id - MORE].shader_picker ? L"清除" : L"+";
+        Text(dc, box, enabled ? gold : disabled, DT_CENTER, text);
     } else if (id >= ROW) {
         const LauncherOption *option = &ui.spec->options[id - ROW];
         RECT value = label;
         wchar_t number[16];
         const wchar_t *text;
-        if (option->range) {
+        if (option->shader_picker) {
+            text = ShaderName(ui.shader_path);
+        } else if (option->range) {
             text = ValueText(option->range, option->value, number);
         } else {
             text = option->value ? L"开启" : L"关闭";
@@ -314,9 +385,11 @@ static void DrawButton(const NMCUSTOMDRAW *draw) {
         }
         SIZE size;
         GetTextExtentPoint32W(dc, text, lstrlenW(text), &size);
+        if (option->shader_picker && size.cx > (value.right - value.left) / 2)
+            size.cx = (value.right - value.left) / 2;
         value.left = value.right - size.cx;
         label.right = value.left - Px(8);
-        Text(dc, value, !enabled ? disabled : !option->range && option->value ? mint : muted, DT_RIGHT, text);
+        Text(dc, value, !enabled ? disabled : option->value && !option->range ? mint : muted, DT_RIGHT, text);
         Text(dc, label, focus ? gold : fg, DT_LEFT, option->label);
     } else {
         Text(dc, label, fg, DT_LEFT, ui.spec->pages[id - NAV].name);
@@ -334,10 +407,11 @@ static void ButtonClicked(int id) {
     if (id >= ACTION && id < ACTION + ACTION_COUNT) {
         switch (id - ACTION) {
         case START: ui.spec->launch(ui.window); break;
-        case SAVE: LauncherSaveOptions(); break;
+        case SAVE: SaveOptions(); break;
         case RESET:
             for (int i = 0; i < ui.spec->option_count; ++i)
                 ui.spec->options[i].value = ui.spec->options[i].default_value;
+            ui.shader_path[0] = L'\0';
             RefreshOptions();
             LauncherSetStatus(L"已恢复默认设置，选择「仅保存」或「启动游戏」后写入配置。");
             break;
@@ -346,11 +420,15 @@ static void ButtonClicked(int id) {
     } else if ((id >= LESS && id < LESS + ui.spec->option_count) ||
                (id >= MORE && id < MORE + ui.spec->option_count)) {
         int index = id >= MORE ? id - MORE : id - LESS;
+        LauncherOption *option = &ui.spec->options[index];
         SetFocus(Child(ROW + index));
-        StepValue(index, id >= MORE ? 1 : -1);
+        if (option->shader_picker) SetShader(L"");
+        else StepValue(index, id >= MORE ? 1 : -1);
     } else if (id >= ROW && id < ROW + ui.spec->option_count) {
         int i = id - ROW;
-        if (ui.spec->options[i].range) ChooseValue(i);
+        LauncherOption *option = &ui.spec->options[i];
+        if (option->shader_picker) ChooseShader();
+        else if (option->range) ChooseValue(i);
         else SetValue(i, SendMessageW(Child(id), BM_GETCHECK, 0, 0) == BST_CHECKED);
     } else if (id >= NAV && id < NAV + ui.spec->page_count) {
         OpenPage(id - NAV);
@@ -460,6 +538,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) 
 int LauncherRun(HINSTANCE instance, int show, const LauncherSpec *spec) {
     ui.spec = spec;
     if (!spec->config_path(ui.ini, ARRAYSIZE(ui.ini))) ui.ini[0] = L'\0';
+    ReadShaderPath(ui.ini, ui.shader_path);
     LoadOptions();
     INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_STANDARD_CLASSES};
     if (!InitCommonControlsEx(&controls)) return 1;

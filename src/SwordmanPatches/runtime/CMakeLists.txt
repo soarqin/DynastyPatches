@@ -9,6 +9,7 @@ enable_language(ASM_NASM)
 add_library(SwordmanRuntime SHARED
     runtime_dll.c ../file_identity.c gameplay.c gameplay_hooks.asm gameplay_hook_addresses.inc
     display.c display_hooks.asm
+    ../../display/glsl_shader.c ../../display/shader_config.c
     SwordmanRuntime.def "${CMAKE_CURRENT_BINARY_DIR}/SwordmanRuntimeVersion.rc")
 set(SWORDMANPATCHES_FILE_TYPE VFT_DLL)
 set(SWORDMANPATCHES_FILE_DESCRIPTION "Swordman Patches Runtime")
@@ -17,7 +18,7 @@ set(SWORDMANPATCHES_ORIGINAL_FILENAME "SwordmanRuntime.dll")
 configure_file(../SwordmanPatchesVersion.rc.in SwordmanRuntimeVersion.rc @ONLY)
 target_compile_definitions(SwordmanRuntime PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(SwordmanRuntime PRIVATE . ..)
-target_link_libraries(SwordmanRuntime PRIVATE dbghelp minhook bcrypt gdi32 user32)
+target_link_libraries(SwordmanRuntime PRIVATE dbghelp minhook bcrypt gdi32 user32 opengl32 shlwapi)
 if(MSVC)
     target_compile_options(SwordmanRuntime PRIVATE $<$<COMPILE_LANGUAGE:C>:/W4 /permissive- /utf-8>)
 else()

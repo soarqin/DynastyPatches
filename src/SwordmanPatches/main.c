@@ -21,7 +21,7 @@ enum { BASIC, COMBAT, DISPLAY };
 enum {
     ID_NO_CD, ID_CHESTS, ID_SUMMON_ITEM_COPY, ID_SAVE_ANYTIME,
     ID_SPEED, ID_CAST_AFTER_MOVE, ID_ATTRIBUTES, ID_GROWTH,
-    ID_RESIZABLE, ID_SCALE, ID_MOVIE, ID_SOFTWARE_MOVIE, ID_SMOOTH, ID_CLEANUP
+    ID_RESIZABLE, ID_SCALE, ID_MOVIE, ID_SOFTWARE_MOVIE, ID_SMOOTH, ID_CLEANUP, ID_SHADER
 };
 
 static const LauncherPage pages[] = {
@@ -53,6 +53,7 @@ static LauncherOption settings[] = {
     [ID_SOFTWARE_MOVIE] = {DISPLAY, L"软件电影解码", L"Patches", L"SoftwareMovie", 0, NULL, &settings[ID_MOVIE], true},
     [ID_SMOOTH] = {DISPLAY, L"平滑电影画面", L"Patches", L"Smooth"},
     [ID_CLEANUP] = {DISPLAY, L"电影播放清理", L"Patches", L"MovieCleanup"},
+    [ID_SHADER] = {.page = DISPLAY, .label = L"GLSL 着色器", .shader_picker = true},
 };
 
 enum {
@@ -331,7 +332,7 @@ static void Launch(HWND owner) {
     }
 
     SwordmanOptions options = ReadOptions();
-    LauncherSaveOptions();
+    if (!LauncherSaveForLaunch()) return;
     if (!SwordmanHashFile(path, kSwordmanImageHash)) {
         SetLastError(ERROR_REVISION_MISMATCH);
         ShowError(owner, L"校验 Sm_win2.exe");

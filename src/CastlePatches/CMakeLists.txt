@@ -44,6 +44,7 @@ add_custom_command(
 add_executable(CastlePatches WIN32
     main.c
     ../launcher/launcher_ui.c
+    ../display/shader_config.c
     CastlePatches.rc
     "${CMAKE_CURRENT_BINARY_DIR}/CastlePatchesVersion.rc"
     "${LOADER_STUB_C}"
@@ -85,6 +86,10 @@ add_custom_command(
             runtime/widescreen_backdrop.h
             runtime/widescreen_transition.c
             runtime/widescreen_transition.h
+            ../display/glsl_shader.c
+            ../display/glsl_shader.h
+            ../display/shader_config.c
+            ../display/shader_config.h
             castle_addresses.h
             window_scale.h
             runtime/runtime_hooks.asm
@@ -133,12 +138,14 @@ if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 4)
             runtime/windowed_cursor.c
             runtime/widescreen_transition.c
             runtime/widescreen_backdrop.c
+            ../display/glsl_shader.c
+            ../display/shader_config.c
         )
         target_compile_definitions(CastleRuntimeTransitionTest PRIVATE
             UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
         )
         target_compile_options(CastleRuntimeTransitionTest PRIVATE /W4 /permissive- /utf-8)
-        target_link_libraries(CastleRuntimeTransitionTest PRIVATE dbghelp minhook)
+        target_link_libraries(CastleRuntimeTransitionTest PRIVATE dbghelp minhook opengl32 shlwapi)
         add_test(NAME CastleRuntimeTransitionTest COMMAND CastleRuntimeTransitionTest)
     endif()
 endif()
@@ -167,7 +174,7 @@ else()
     endif()
 endif()
 
-target_link_libraries(CastlePatches PRIVATE comdlg32 comctl32)
+target_link_libraries(CastlePatches PRIVATE comdlg32 comctl32 shlwapi)
 set_target_properties(CastlePatches PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin

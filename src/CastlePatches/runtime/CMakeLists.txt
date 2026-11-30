@@ -25,6 +25,8 @@ add_library(CastleRuntime SHARED
     windowed_cursor.c
     widescreen_backdrop.c
     widescreen_transition.c
+    ../../display/glsl_shader.c
+    ../../display/shader_config.c
     ${CASTLE_RUNTIME_ASM}
     CastleRuntime.def
     "${CMAKE_CURRENT_BINARY_DIR}/CastleRuntimeVersion.rc"
@@ -37,7 +39,7 @@ target_compile_definitions(CastleRuntime PRIVATE
     NOMINMAX
 )
 
-target_link_libraries(CastleRuntime PRIVATE dbghelp minhook)
+target_link_libraries(CastleRuntime PRIVATE dbghelp minhook opengl32 shlwapi)
 target_include_directories(CastleRuntime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(MSVC)

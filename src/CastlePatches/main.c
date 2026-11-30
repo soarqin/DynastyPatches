@@ -25,13 +25,13 @@ enum { BASIC, RULES, DISPLAY };
 enum {
     ID_NO_CD, ID_MINGYU_FIX, ID_RESISTANCE_FIX, ID_ANYWHERE_SAVE,
     ID_MAX_GROWTH, ID_MAX_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE,
-    ID_WINDOWED, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN
+    ID_WINDOWED, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN, ID_SHADER
 };
 
 static const LauncherPage pages[] = {
     {L"基础补丁", L"启动游戏时，所选补丁会写入本次游戏进程。"},
     {L"成长与遇敌", L"动态遇敌率热键：Ctrl+F10 恢复 100%，Ctrl+F11 降低，Ctrl+F12 提高。"},
-    {L"画面设置", L"开启窗口模式后，可调整窗口倍率、锁定鼠标或启用宽屏地图。"},
+    {L"画面设置", L"窗口模式支持窗口倍率、鼠标锁定、宽屏地图和 GLSL 着色器。"},
 };
 
 static const wchar_t *const scales[] = {
@@ -57,6 +57,8 @@ static LauncherOption settings[] = {
     [ID_SCALE] = {DISPLAY, L"窗口倍率", L"Display", L"Scale2", 0, &scale_range, &settings[ID_WINDOWED]},
     [ID_CURSOR_LOCK] = {DISPLAY, L"锁定鼠标在窗口内", L"Display", L"CursorLock", 0, NULL, &settings[ID_WINDOWED]},
     [ID_WIDESCREEN] = {DISPLAY, L"宽屏地图（864 × 480）", L"Display", L"Widescreen", 0, NULL, &settings[ID_WINDOWED]},
+    [ID_SHADER] = {.page = DISPLAY, .label = L"GLSL 着色器",
+                   .depends_on = &settings[ID_WINDOWED], .shader_picker = true},
 };
 
 typedef struct PatchSite {
@@ -537,7 +539,7 @@ static void Launch(HWND owner) {
         return;
     }
 
-    LauncherSaveOptions();
+    if (!LauncherSaveForLaunch()) return;
     LaunchOptions options = {
         .no_cd = settings[ID_NO_CD].value != 0,
         .mingyu_fix = settings[ID_MINGYU_FIX].value != 0,

@@ -26,6 +26,7 @@ typedef struct LauncherOption {
     const struct LauncherOption *depends_on;
     bool clear_when_disabled;
     uint32_t value; /* UI value in the range, translated on load and save if mapped. */
+    bool shader_picker;
 } LauncherOption;
 
 typedef struct {
@@ -43,6 +44,6 @@ typedef struct {
 
 int LauncherRun(HINSTANCE instance, int show, const LauncherSpec *spec);
 void LauncherSetStatus(const wchar_t *message);
-void LauncherSaveOptions(void);
+bool LauncherSaveForLaunch(void);
 
 #endif

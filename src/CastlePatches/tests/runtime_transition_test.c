@@ -605,6 +605,22 @@ static void TestScaledWindow(void) {
     REQUIRE(DestroyWindow(window));
 }
 
+static void TestWindowClassAtom(void) {
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    WNDCLASSA klass = {
+        .lpfnWndProc = DefWindowProcA, .hInstance = instance,
+        .lpszClassName = "CastleTest.WindowAtom",
+    };
+    ATOM atom = RegisterClassA(&klass);
+    REQUIRE(atom != 0);
+    g_original_create_window_ex_a = CreateWindowExA;
+    HWND window = RuntimeCreateWindowExA(0, MAKEINTRESOURCEA(atom), "", WS_POPUP,
+                                       0, 0, 1, 1, NULL, NULL, instance, NULL);
+    REQUIRE(window != NULL && ReadRuntimeWindow() == NULL);
+    REQUIRE(DestroyWindow(window));
+    REQUIRE(UnregisterClassA(klass.lpszClassName, instance));
+}
+
 int main(void) {
     TestSystemMenuReturn(true, false);
     TestSystemMenuReturn(true, true);
@@ -618,6 +634,7 @@ int main(void) {
     TestBattleCapture();
     TestLogicPacing();
     TestScaledWindow();
+    TestWindowClassAtom();
     puts("Castle runtime transition, cursor, pacing, and window tests passed; no game code executed");
     return 0;
 }
