@@ -9,7 +9,7 @@
 _Static_assert(sizeof(void *) == 4, "SwordmanRuntime must be x86");
 
 static size_t g_image_size;
-static LONG g_started;
+static volatile LONG g_started;
 static HINSTANCE g_instance;
 static LPTOP_LEVEL_EXCEPTION_FILTER g_previous_filter;
 

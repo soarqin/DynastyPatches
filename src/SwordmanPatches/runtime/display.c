@@ -148,20 +148,6 @@ static void *WINAPI MovieBufferOpen(HWND window, uint32_t width, uint32_t height
     if ((uintptr_t)_ReturnAddress() != SWORDMAN_BINK_BUFFER_OPEN_RETURN_ADDRESS) {
         return g_original_buffer_open(window, width, height, flags);
     }
-    if (!g_extended_bink_layout) {
-        for (unsigned attempt = 0; attempt < (g_software_movie ? 1u : 3u); ++attempt) {
-            uint32_t mode = attempt == 0 ? g_first_movie_mode : attempt + 3u;
-            void *buffer = g_original_buffer_open(window, width, height,
-                                                  0xFF000000u | mode);
-            if (buffer != NULL) {
-                RememberMovieBuffer(window, buffer);
-                return buffer;
-            }
-        }
-        void *buffer = g_original_buffer_open(window, width, height, flags);
-        if (buffer != NULL) RememberMovieBuffer(window, buffer);
-        return buffer;
-    }
     for (unsigned attempt = 0; attempt < (g_software_movie ? 1u : 3u); ++attempt) {
         uint32_t mode = attempt == 0 ? g_first_movie_mode : attempt + 3u;
         void *buffer = g_original_buffer_open(window, width, height, 0xFF000000u | mode);
@@ -170,7 +156,10 @@ static void *WINAPI MovieBufferOpen(HWND window, uint32_t width, uint32_t height
             return buffer;
         }
     }
-    return NULL;
+    if (g_extended_bink_layout) return NULL;
+    void *buffer = g_original_buffer_open(window, width, height, flags);
+    if (buffer != NULL) RememberMovieBuffer(window, buffer);
+    return buffer;
 }
 
 static void WINAPI MovieBufferClose(void *buffer) {
@@ -194,8 +183,7 @@ static LRESULT CALLBACK MovieWindowProc(HWND window, UINT message, WPARAM w_para
         ShouldScaleMovie()) {
         ScaleMovieToOuter((const RECT *)l_param);
     }
-    LRESULT result = g_original_window_proc(window, message, w_param, l_param);
-    return result;
+    return g_original_window_proc(window, message, w_param, l_param);
 }
 
 static HWND WINAPI GameCreateWindow(DWORD ex_style, LPCSTR class_name, LPCSTR title,
@@ -242,24 +230,24 @@ static int WINAPI GameStretchDIBits(HDC hdc, int x_dest, int y_dest, int dest_wi
                                      x_src, y_src, src_width, src_height, bits, info, usage, rop);
 }
 
-static bool __fastcall NoCdCheck(void *archive, void *unused_edx) {
+static BOOL __fastcall NoCdCheck(void *archive, void *unused_edx) {
     (void)unused_edx;
     char directory[SWORDMAN_ARCHIVE_PATH_CAPACITY];
     DWORD length = GetCurrentDirectoryA((DWORD)sizeof(directory), directory);
     if (length == 0 || length >= sizeof(directory)) {
         SetLastError(ERROR_INVALID_DATA);
-        return false;
+        return FALSE;
     }
     if (directory[length - 1] != '\\') {
         if (length + 1 >= sizeof(directory)) {
             SetLastError(ERROR_INSUFFICIENT_BUFFER);
-            return false;
+            return FALSE;
         }
         directory[length++] = '\\';
         directory[length] = '\0';
     }
     memcpy((uint8_t *)archive + SWORDMAN_ARCHIVE_CD_DIRECTORY_OFFSET, directory, length + 1u);
-    return true;
+    return TRUE;
 }
 
 void __cdecl SwordmanCleanupVideo(void *movie) {
@@ -334,7 +322,7 @@ bool CreateDisplayHooks(const SwordmanOptions *options, HINSTANCE instance) {
     g_shader_enabled = ShaderLoadConfig(instance, L"SwordmanPatches.ini");
     g_extended_bink_layout = false;
 
-    if ((flags & (SWORDMAN_MOVIE | SWORDMAN_MOVIE_CLEANUP)) != 0) {
+    if ((flags & (SWORDMAN_MOVIE | SWORDMAN_MOVIE_CLEANUP)) != 0 || g_shader_enabled) {
         HMODULE bink = EnsureBinkModule();
         if (bink == NULL) {
             return false;

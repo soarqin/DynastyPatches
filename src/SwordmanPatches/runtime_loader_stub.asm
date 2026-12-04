@@ -57,7 +57,7 @@ BITS 32
     push edx
     call eax
     test eax, eax
-    jz .done
+    jz .missing_export
     push dword STUB_OPTIONS_OFFSET
     add dword [esp], ebx
     call eax
@@ -76,6 +76,9 @@ BITS 32
     dec ecx
     jnz .spin
     jmp .retry
+.missing_export:
+    mov eax, 127            ; ERROR_PROC_NOT_FOUND
+    jmp .done
 .failed:
-    xor eax, eax
+    mov eax, 1114           ; ERROR_DLL_INIT_FAILED
     jmp .done

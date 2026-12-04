@@ -4,8 +4,6 @@
 #include <stdint.h>
 
 typedef struct {
-    const char *name;
-    const char *sha256;
     uintptr_t speed_delay;
     uintptr_t speed_frame_value;
     uintptr_t speed_action_multiplier;
@@ -26,8 +24,6 @@ typedef struct {
 
 /* All entries are VAs in the fixed-base Sm_win2.exe image. */
 static const SwordmanGameplayVersion SWORDMAN_SM_WIN2 = {
-    "Sm_win2.exe",
-    "2ad46144eaca95b92a7d28ad946687df09fb0c3155cf3ccafa8381fba53afbb2",
     0x004056D7u,
     0x00405739u,
     0x0042B2E2u,

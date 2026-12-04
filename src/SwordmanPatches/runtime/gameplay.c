@@ -51,12 +51,6 @@ typedef struct {
     LPVOID *original;
 } GameplayHook;
 
-static LPVOID g_speed_original[8];
-static LPVOID g_chest_original;
-static LPVOID g_attribute_original[5];
-static LPVOID g_growth_original[7];
-static LPVOID g_extra_original[2];
-static LPVOID g_save_original[2];
 LPVOID g_swordman_player_turn_original;
 LPVOID g_swordman_loaded_stage;
 
@@ -141,26 +135,26 @@ bool CreateGameplayHooks(const SwordmanOptions *options) {
     if ((options->flags & SWORDMAN_SPEED) != 0) {
         const GameplayHook hooks[] = {
             { version->speed_delay, g_speed_delay_expected, sizeof(g_speed_delay_expected),
-              HOOK_ADDRESS(SwordmanSpeedDelayHook), &g_speed_original[0] },
+              HOOK_ADDRESS(SwordmanSpeedDelayHook), NULL },
             { version->speed_frame_value, g_speed_frame_expected, sizeof(g_speed_frame_expected),
-              HOOK_ADDRESS(SwordmanSpeedFrameValueHook), &g_speed_original[1] },
+              HOOK_ADDRESS(SwordmanSpeedFrameValueHook), NULL },
             { version->speed_action_multiplier, g_speed_action_multiplier_expected,
               sizeof(g_speed_action_multiplier_expected), HOOK_ADDRESS(SwordmanSpeedActionMultiplierHook),
-              &g_speed_original[2] },
+              NULL },
             { version->speed_action_positive, g_speed_action_positive_expected,
               sizeof(g_speed_action_positive_expected), HOOK_ADDRESS(SwordmanSpeedActionPositiveHook),
-              &g_speed_original[3] },
+              NULL },
             { version->speed_action_negative, g_speed_action_negative_expected,
               sizeof(g_speed_action_negative_expected), HOOK_ADDRESS(SwordmanSpeedActionNegativeHook),
-              &g_speed_original[4] },
+              NULL },
             { version->speed_action_damage, g_speed_action_damage_expected,
               sizeof(g_speed_action_damage_expected), HOOK_ADDRESS(SwordmanSpeedActionDamageHook),
-              &g_speed_original[5] },
+              NULL },
             { version->speed_action_damage_negative, g_speed_action_damage_negative_expected,
               sizeof(g_speed_action_damage_negative_expected),
-              HOOK_ADDRESS(SwordmanSpeedActionDamageNegativeHook), &g_speed_original[6] },
+              HOOK_ADDRESS(SwordmanSpeedActionDamageNegativeHook), NULL },
             { version->speed_timer, g_speed_timer_expected, sizeof(g_speed_timer_expected),
-              HOOK_ADDRESS(SwordmanSpeedTimerHook), &g_speed_original[7] },
+              HOOK_ADDRESS(SwordmanSpeedTimerHook), NULL },
         };
         if (!InstallGameplayHooks(hooks, sizeof(hooks) / sizeof(hooks[0]))) return false;
     }
@@ -171,7 +165,7 @@ bool CreateGameplayHooks(const SwordmanOptions *options) {
             g_chest_expected,
             sizeof(g_chest_expected),
             HOOK_ADDRESS(SwordmanChestHook),
-            &g_chest_original,
+            NULL,
         };
         if (!InstallGameplayHooks(&hook, 1)) return false;
     }
@@ -190,7 +184,7 @@ bool CreateGameplayHooks(const SwordmanOptions *options) {
             hooks[index].expected = g_attribute_expected[index];
             hooks[index].length = sizeof(g_attribute_expected[0]);
             hooks[index].detour = detours[index];
-            hooks[index].original = &g_attribute_original[index];
+            hooks[index].original = NULL;
         }
         if (!InstallGameplayHooks(hooks, sizeof(hooks) / sizeof(hooks[0]))) return false;
     }
@@ -222,7 +216,7 @@ bool CreateGameplayHooks(const SwordmanOptions *options) {
             hooks[index].detour = options->growth == SWORDMAN_GROWTH_MAXIMUM
                                       ? maximum_detours[index]
                                       : minimum_detours[index];
-            hooks[index].original = &g_growth_original[index];
+            hooks[index].original = NULL;
         }
         if (!InstallGameplayHooks(hooks, sizeof(hooks) / sizeof(hooks[0]))) return false;
     }
@@ -233,7 +227,7 @@ bool CreateGameplayHooks(const SwordmanOptions *options) {
             g_cast_after_move_expected,
             sizeof(g_cast_after_move_expected),
             HOOK_ADDRESS(SwordmanCastAfterMoveHook),
-            &g_extra_original[0],
+            NULL,
         };
         if (!InstallGameplayHooks(&hook, 1)) return false;
     }
@@ -244,7 +238,7 @@ bool CreateGameplayHooks(const SwordmanOptions *options) {
             g_summon_item_copy_expected,
             sizeof(g_summon_item_copy_expected),
             HOOK_ADDRESS(SwordmanSummonItemCopyHook),
-            &g_extra_original[1],
+            NULL,
         };
         if (!InstallGameplayHooks(&hook, 1)) return false;
     }
@@ -252,9 +246,9 @@ bool CreateGameplayHooks(const SwordmanOptions *options) {
     if ((options->flags & SWORDMAN_SAVE_ANYTIME) != 0) {
         const GameplayHook hooks[] = {
             { version->save_allowed, g_save_allowed_expected, sizeof(g_save_allowed_expected),
-              HOOK_ADDRESS(SwordmanSaveAllowedHook), &g_save_original[0] },
+              HOOK_ADDRESS(SwordmanSaveAllowedHook), NULL },
             { version->load_ready, g_load_ready_expected, sizeof(g_load_ready_expected),
-              HOOK_ADDRESS(SwordmanLoadReadyHook), &g_save_original[1] },
+              HOOK_ADDRESS(SwordmanLoadReadyHook), NULL },
             { version->player_turn_reset, g_player_turn_expected, sizeof(g_player_turn_expected),
               HOOK_ADDRESS(SwordmanPlayerTurnHook), &g_swordman_player_turn_original },
         };
