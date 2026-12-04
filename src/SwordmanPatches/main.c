@@ -1,6 +1,5 @@
 #include <windows.h>
 #include "../launcher/launcher_ui.h"
-#include <commdlg.h>
 
 #include "file_identity.h"
 #include "swordman.h"
@@ -70,58 +69,6 @@ enum {
 _Static_assert(STUB_OPTIONS + sizeof(SwordmanOptions) <= STUB_GETMODULE,
                "Loader options must not overlap API pointers");
 
-static const wchar_t kConfigFileName[] = L"SwordmanPatches.ini";
-
-static bool ExistingFile(const wchar_t *path) {
-    DWORD attributes = GetFileAttributesW(path);
-    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-static bool LauncherDirectory(wchar_t *path, size_t capacity) {
-    DWORD length = GetModuleFileNameW(NULL, path, (DWORD)capacity);
-    if (length == 0 || length >= capacity) return false;
-    wchar_t *slash = wcsrchr(path, L'\\');
-    if (slash == NULL) return false;
-    slash[1] = L'\0';
-    return true;
-}
-
-static bool ConfigPath(wchar_t *path, size_t capacity) {
-    if (!LauncherDirectory(path, capacity)) return false;
-    return wcscat_s(path, capacity, kConfigFileName) == 0;
-}
-
-static bool ResolveRelativeGamePath(wchar_t *path, size_t capacity) {
-    static const wchar_t *const candidates[] = {
-        L".\\Sm_win2.exe",
-        L".\\exe\\Sm_win2.exe",
-        L".\\Swordman\\Sm_win2.exe",
-        L".\\exe\\Swordman\\Sm_win2.exe",
-    };
-
-    for (size_t index = 0; index < _countof(candidates); ++index) {
-        DWORD length = GetFullPathNameW(candidates[index], (DWORD)capacity, path, NULL);
-        if (length == 0 || length >= capacity) continue;
-        if (ExistingFile(path)) return true;
-    }
-    return false;
-}
-
-static bool LoadSavedGamePath(wchar_t *path, size_t capacity) {
-    wchar_t config_path[MAX_PATH];
-    if (!ConfigPath(config_path, _countof(config_path))) return false;
-    DWORD length = GetPrivateProfileStringW(L"Game", L"Path", L"", path,
-                                            (DWORD)capacity, config_path);
-    return length > 0 && length < capacity && ExistingFile(path);
-}
-
-static void SaveGamePath(const wchar_t *path) {
-    wchar_t config_path[MAX_PATH];
-    if (ConfigPath(config_path, _countof(config_path))) {
-        WritePrivateProfileStringW(L"Game", L"Path", path, config_path);
-    }
-}
-
 static bool ReadWholeFile(const wchar_t *path, uint8_t **data, size_t *size) {
     HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, NULL);
@@ -147,7 +94,7 @@ static bool ReadWholeFile(const wchar_t *path, uint8_t **data, size_t *size) {
 }
 
 static const uint8_t *RvaToFile(const uint8_t *file, size_t size,
-                                const IMAGE_NT_HEADERS32 *nt, uint32_t rva) {
+                                const IMAGE_NT_HEADERS32 *nt, uint32_t rva, size_t min_bytes) {
     const IMAGE_SECTION_HEADER *section = IMAGE_FIRST_SECTION(nt);
     for (WORD index = 0; index < nt->FileHeader.NumberOfSections; ++index) {
         uint32_t start = section[index].VirtualAddress;
@@ -155,17 +102,16 @@ static const uint8_t *RvaToFile(const uint8_t *file, size_t size,
                             ? section[index].SizeOfRawData : section[index].Misc.VirtualSize;
         if (rva >= start && rva - start < span) {
             uint64_t offset = (uint64_t)section[index].PointerToRawData + rva - start;
-            return offset < size ? file + offset : NULL;
+            return offset <= size && size - (size_t)offset >= min_bytes ? file + offset : NULL;
         }
     }
     return NULL;
 }
 
-static bool FindImportSlot(const wchar_t *path, const char *module, const char *name,
-                           uint32_t *slot_address) {
+static bool FindKernelImportSlots(const wchar_t *path, uint32_t *get_module_slot, uint32_t *get_proc_slot) {
     uint8_t *file = NULL;
     size_t size = 0;
-    bool found = false;
+    bool found_module = false, found_proc = false;
     if (!ReadWholeFile(path, &file, &size)) return false;
     if (size < sizeof(IMAGE_DOS_HEADER)) goto done;
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)file;
@@ -175,46 +121,42 @@ static bool FindImportSlot(const wchar_t *path, const char *module, const char *
     if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
         nt->OptionalHeader.ImageBase != SWORDMAN_IMAGE_BASE) goto done;
     IMAGE_DATA_DIRECTORY directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    const IMAGE_IMPORT_DESCRIPTOR *imports = (const IMAGE_IMPORT_DESCRIPTOR *)RvaToFile(file, size, nt, directory.VirtualAddress);
+    const IMAGE_IMPORT_DESCRIPTOR *imports = (const IMAGE_IMPORT_DESCRIPTOR *)
+        RvaToFile(file, size, nt, directory.VirtualAddress, sizeof(IMAGE_IMPORT_DESCRIPTOR));
     if (imports == NULL) goto done;
-    for (; imports->Name != 0; ++imports) {
-        const char *dll = (const char *)RvaToFile(file, size, nt, imports->Name);
-        if (dll == NULL || _stricmp(dll, module) != 0) continue;
+    for (; (const uint8_t *)(imports + 1) <= file + size && imports->Name != 0; ++imports) {
+        const char *dll = (const char *)RvaToFile(file, size, nt, imports->Name, 1);
+        if (dll == NULL || _stricmp(dll, "KERNEL32.dll") != 0) continue;
         uint32_t names_rva = imports->OriginalFirstThunk != 0 ? imports->OriginalFirstThunk : imports->FirstThunk;
-        const IMAGE_THUNK_DATA32 *names = (const IMAGE_THUNK_DATA32 *)RvaToFile(file, size, nt, names_rva);
+        const IMAGE_THUNK_DATA32 *names = (const IMAGE_THUNK_DATA32 *)
+            RvaToFile(file, size, nt, names_rva, sizeof(IMAGE_THUNK_DATA32));
         if (names == NULL) goto done;
-        for (uint32_t index = 0; names[index].u1.AddressOfData != 0; ++index) {
+        for (uint32_t index = 0; (const uint8_t *)(names + index + 1) <= file + size &&
+             names[index].u1.AddressOfData != 0; ++index) {
             if (IMAGE_SNAP_BY_ORDINAL32(names[index].u1.Ordinal)) continue;
-            const IMAGE_IMPORT_BY_NAME *entry = (const IMAGE_IMPORT_BY_NAME *)RvaToFile(file, size, nt, names[index].u1.AddressOfData);
-            if (entry != NULL && strcmp((const char *)entry->Name, name) == 0) {
-                *slot_address = SWORDMAN_IMAGE_BASE + imports->FirstThunk + index * sizeof(uint32_t);
-                found = true;
-                goto done;
+            const IMAGE_IMPORT_BY_NAME *entry = (const IMAGE_IMPORT_BY_NAME *)
+                RvaToFile(file, size, nt, names[index].u1.AddressOfData, sizeof(IMAGE_IMPORT_BY_NAME));
+            if (entry == NULL) continue;
+            uint32_t slot = SWORDMAN_IMAGE_BASE + imports->FirstThunk + index * sizeof(uint32_t);
+            if (strcmp((const char *)entry->Name, "GetModuleHandleA") == 0) {
+                *get_module_slot = slot;
+                found_module = true;
+            } else if (strcmp((const char *)entry->Name, "GetProcAddress") == 0) {
+                *get_proc_slot = slot;
+                found_proc = true;
             }
+            if (found_module && found_proc) goto done;
         }
     }
 done:
     HeapFree(GetProcessHeap(), 0, file);
-    return found;
-}
-
-static bool CreateGame(const wchar_t *path, PROCESS_INFORMATION *info) {
-    wchar_t directory[MAX_PATH];
-    if (wcsncpy_s(directory, _countof(directory), path, _TRUNCATE) != 0) return false;
-    wchar_t *slash = wcsrchr(directory, L'\\');
-    if (slash == NULL) return false;
-    *slash = L'\0';
-    STARTUPINFOW startup = {sizeof(startup)};
-    ZeroMemory(info, sizeof(*info));
-    return CreateProcessW(path, NULL, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, directory,
-                          &startup, info) != FALSE;
+    return found_module && found_proc;
 }
 
 static bool InjectRuntime(HANDLE process, const wchar_t *dll_path,
                           const SwordmanOptions *options, const wchar_t *game_path) {
-    uint32_t get_module_slot, get_proc_slot;
-    if (!FindImportSlot(game_path, "KERNEL32.dll", "GetModuleHandleA", &get_module_slot) ||
-        !FindImportSlot(game_path, "KERNEL32.dll", "GetProcAddress", &get_proc_slot)) {
+    uint32_t get_module_slot = 0, get_proc_slot = 0;
+    if (!FindKernelImportSlots(game_path, &get_module_slot, &get_proc_slot)) {
         SetLastError(ERROR_PROC_NOT_FOUND);
         return false;
     }
@@ -234,7 +176,8 @@ static bool InjectRuntime(HANDLE process, const wchar_t *dll_path,
 
     LPVOID remote_data = VirtualAllocEx(process, NULL, sizeof(data), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     LPVOID remote_code = VirtualAllocEx(process, NULL, kRuntimeLoaderStubSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (remote_data == NULL || remote_code == NULL || (uintptr_t)remote_code > UINT32_MAX) {
+    if (remote_data == NULL || remote_code == NULL ||
+        (uintptr_t)remote_data > UINT32_MAX || (uintptr_t)remote_code > UINT32_MAX) {
         if (remote_data != NULL) VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
         if (remote_code != NULL) VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
         SetLastError(ERROR_NOT_SUPPORTED);
@@ -275,39 +218,6 @@ static bool InjectRuntime(HANDLE process, const wchar_t *dll_path,
     return success;
 }
 
-static void ShowError(HWND owner, const wchar_t *action) {
-    DWORD error = GetLastError();
-    wchar_t system_message[512] = L"";
-    FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-                   NULL, error, 0, system_message, _countof(system_message), NULL);
-    wchar_t message[768];
-    _snwprintf_s(message, _countof(message), _TRUNCATE,
-                 L"%ls失败（错误 %lu）：%ls", action, (unsigned long)error, system_message);
-    MessageBoxW(owner, message, L"天地劫：神魔至尊传补丁工具", MB_OK | MB_ICONERROR);
-}
-
-static bool SelectGamePath(HWND owner, wchar_t *path, size_t capacity) {
-    if (LoadSavedGamePath(path, capacity) || ResolveRelativeGamePath(path, capacity)) {
-        return true;
-    }
-
-    path[0] = L'\0';
-    OPENFILENAMEW dialog = {sizeof(dialog)};
-    dialog.hwndOwner = owner;
-    dialog.lpstrFilter = L"Sm_win2.exe\0Sm_win2.exe\0可执行文件\0*.exe\0\0";
-    dialog.lpstrFile = path;
-    dialog.nMaxFile = (DWORD)capacity;
-    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-    if (!GetOpenFileNameW(&dialog)) return false;
-
-    wchar_t full_path[MAX_PATH];
-    DWORD length = GetFullPathNameW(path, _countof(full_path), full_path, NULL);
-    if (length == 0 || length >= _countof(full_path) || !ExistingFile(full_path)) return false;
-    if (wcsncpy_s(path, capacity, full_path, _TRUNCATE) != 0) return false;
-    SaveGamePath(path);
-    return true;
-}
-
 static SwordmanOptions ReadOptions(void) {
     static const uint32_t flags[] = {
         [ID_NO_CD] = SWORDMAN_NO_CD, [ID_CHESTS] = SWORDMAN_CHESTS,
@@ -325,8 +235,16 @@ static SwordmanOptions ReadOptions(void) {
 }
 
 static void Launch(HWND owner) {
+    static const wchar_t *const candidates[] = {
+        L".\\Sm_win2.exe",
+        L".\\exe\\Sm_win2.exe",
+        L".\\Swordman\\Sm_win2.exe",
+        L".\\exe\\Swordman\\Sm_win2.exe",
+    };
     wchar_t path[MAX_PATH];
-    if (!SelectGamePath(owner, path, _countof(path))) {
+    if (!LauncherSelectGamePath(owner, candidates, _countof(candidates),
+                                L"Sm_win2.exe\0Sm_win2.exe\0可执行文件\0*.exe\0\0",
+                                path, _countof(path))) {
         LauncherSetStatus(L"未选择 Sm_win2.exe。");
         return;
     }
@@ -335,23 +253,21 @@ static void Launch(HWND owner) {
     if (!LauncherSaveForLaunch()) return;
     if (!SwordmanHashFile(path, kSwordmanImageHash)) {
         SetLastError(ERROR_REVISION_MISMATCH);
-        ShowError(owner, L"校验 Sm_win2.exe");
+        LauncherShowError(owner, L"校验 Sm_win2.exe");
         return;
     }
 
-    wchar_t directory[MAX_PATH], dll_path[MAX_PATH];
-    if (!LauncherDirectory(directory, _countof(directory)) ||
-        wcscpy_s(dll_path, _countof(dll_path), directory) != 0 ||
-        wcscat_s(dll_path, _countof(dll_path), L"SwordmanRuntime.dll") != 0 ||
-        !ExistingFile(dll_path)) {
+    wchar_t dll_path[MAX_PATH];
+    if (!LauncherFilePath(L"SwordmanRuntime.dll", dll_path, _countof(dll_path)) ||
+        !LauncherFileExists(dll_path)) {
         SetLastError(ERROR_FILE_NOT_FOUND);
-        ShowError(owner, L"查找 SwordmanRuntime.dll");
+        LauncherShowError(owner, L"查找 SwordmanRuntime.dll");
         return;
     }
 
     PROCESS_INFORMATION info;
-    if (!CreateGame(path, &info)) {
-        ShowError(owner, L"创建已挂起的游戏进程");
+    if (!LauncherCreateSuspendedProcess(path, &info)) {
+        LauncherShowError(owner, L"创建已挂起的游戏进程");
         return;
     }
     bool success = InjectRuntime(info.hProcess, dll_path, &options, path);
@@ -371,7 +287,7 @@ static void Launch(HWND owner) {
     CloseHandle(info.hThread);
     CloseHandle(info.hProcess);
     SetLastError(error);
-    ShowError(owner, L"注入 SwordmanRuntime.dll");
+    LauncherShowError(owner, L"注入 SwordmanRuntime.dll");
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, int show) {
@@ -380,7 +296,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     static const LauncherSpec launcher = {
         L"SwordmanPatchesWindow", L"《天地劫：神魔至尊传》补丁工具", L"神魔至尊传",
         L"SwordmanPatches  /  v" LAUNCHER_VERSION, pages, _countof(pages), settings, _countof(settings),
-        ConfigPath, Launch,
+        L"SwordmanPatches.ini", Launch,
     };
     return LauncherRun(instance, show, &launcher);
 }

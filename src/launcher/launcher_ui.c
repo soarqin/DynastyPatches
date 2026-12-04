@@ -110,8 +110,9 @@ static const wchar_t *ValueText(const LauncherRange *range, uint32_t value, wcha
 
 static const wchar_t *ShaderName(const wchar_t *path) {
     if (!*path) return L"选择文件…";
-    const wchar_t *name = wcsrchr(path, L'\\');
-    return name ? name + 1 : path;
+    const wchar_t *back = wcsrchr(path, L'\\'), *forward = wcsrchr(path, L'/');
+    const wchar_t *slash = back && forward ? (back > forward ? back : forward) : (back ? back : forward);
+    return slash ? slash + 1 : path;
 }
 
 static void RefreshOptions(void) {
@@ -449,9 +450,13 @@ static bool HandleKey(const MSG *msg) {
         StepValue(id - ROW, step);
     } else if (id >= ROW && id < ROW + ui.spec->option_count && (key == VK_UP || key == VK_DOWN)) {
         int count = ui.spec->option_count, i = id - ROW;
-        do { i = (i + count + step) % count; }
-        while (ui.spec->options[i].page != ui.page || !Enabled(&ui.spec->options[i]));
-        SetFocus(Child(ROW + i));
+        for (int tries = 0; tries < count; ++tries) {
+            i = (i + count + step) % count;
+            if (ui.spec->options[i].page == ui.page && Enabled(&ui.spec->options[i])) {
+                SetFocus(Child(ROW + i));
+                break;
+            }
+        }
     } else if (id >= ACTION && (key == VK_LEFT || key == VK_RIGHT)) {
         SetFocus(Child(ACTION + (id - ACTION + ACTION_COUNT + step) % ACTION_COUNT));
     } else if (key == VK_RETURN && id >= NAV) {
@@ -535,9 +540,81 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) 
     return DefWindowProcW(window, msg, wp, lp);
 }
 
+bool LauncherFileExists(const wchar_t *path) {
+    DWORD attributes = GetFileAttributesW(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool LauncherFilePath(const wchar_t *name, wchar_t *path, size_t capacity) {
+    DWORD length = GetModuleFileNameW(NULL, path, (DWORD)capacity);
+    if (length == 0 || length >= capacity) return false;
+    wchar_t *slash = wcsrchr(path, L'\\');
+    if (slash == NULL) return false;
+    slash[1] = L'\0';
+    return wcscat_s(path, capacity, name) == 0;
+}
+
+bool LauncherSelectGamePath(HWND owner, const wchar_t *const *candidates, size_t candidate_count,
+                            const wchar_t *filter, wchar_t *path, size_t capacity) {
+    if (ui.ini[0]) {
+        DWORD length = GetPrivateProfileStringW(L"Game", L"Path", L"", path, (DWORD)capacity, ui.ini);
+        if (length > 0 && length < capacity - 1 && LauncherFileExists(path)) return true;
+    }
+    for (size_t i = 0; i < candidate_count; ++i) {
+        DWORD length = GetFullPathNameW(candidates[i], (DWORD)capacity, path, NULL);
+        if (length > 0 && length < capacity && LauncherFileExists(path)) return true;
+    }
+
+    path[0] = L'\0';
+    OPENFILENAMEW dialog = {sizeof(dialog)};
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = (DWORD)capacity;
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&dialog)) return false;
+
+    wchar_t full_path[MAX_PATH];
+    DWORD length = GetFullPathNameW(path, ARRAYSIZE(full_path), full_path, NULL);
+    if (length == 0 || length >= ARRAYSIZE(full_path) || !LauncherFileExists(full_path) ||
+        wcsncpy_s(path, capacity, full_path, _TRUNCATE) != 0) return false;
+    if (ui.ini[0]) WritePrivateProfileStringW(L"Game", L"Path", path, ui.ini);
+    return true;
+}
+
+bool LauncherCreateSuspendedProcess(const wchar_t *path, PROCESS_INFORMATION *info) {
+    wchar_t directory[MAX_PATH];
+    if (wcsncpy_s(directory, ARRAYSIZE(directory), path, _TRUNCATE) != 0) {
+        SetLastError(ERROR_BAD_PATHNAME);
+        return false;
+    }
+    wchar_t *slash = wcsrchr(directory, L'\\');
+    if (slash == NULL) {
+        SetLastError(ERROR_BAD_PATHNAME);
+        return false;
+    }
+    *slash = L'\0';
+    STARTUPINFOW startup = {sizeof(startup)};
+    ZeroMemory(info, sizeof(*info));
+    return CreateProcessW(path, NULL, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, directory,
+                          &startup, info) != FALSE;
+}
+
+void LauncherShowError(HWND owner, const wchar_t *action) {
+    DWORD error = GetLastError();
+    wchar_t system_message[512] = L"";
+    FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                   NULL, error, 0, system_message, ARRAYSIZE(system_message), NULL);
+    wchar_t message[768];
+    _snwprintf_s(message, ARRAYSIZE(message), _TRUNCATE,
+                 L"%ls失败（错误 %lu）：%ls", action, (unsigned long)error, system_message);
+    MessageBoxW(owner, message, ui.spec ? ui.spec->title : L"补丁工具", MB_OK | MB_ICONERROR);
+}
+
 int LauncherRun(HINSTANCE instance, int show, const LauncherSpec *spec) {
     ui.spec = spec;
-    if (!spec->config_path(ui.ini, ARRAYSIZE(ui.ini))) ui.ini[0] = L'\0';
+    if (!spec->config_name || !LauncherFilePath(spec->config_name, ui.ini, ARRAYSIZE(ui.ini)))
+        ui.ini[0] = L'\0';
     ReadShaderPath(ui.ini, ui.shader_path);
     LoadOptions();
     INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_STANDARD_CLASSES};
@@ -550,8 +627,9 @@ int LauncherRun(HINSTANCE instance, int show, const LauncherSpec *spec) {
     if (!RegisterClassW(&klass)) return 1;
 
     HDC dc = GetDC(NULL);
-    ui.dpi = GetDeviceCaps(dc, LOGPIXELSX);
-    ReleaseDC(NULL, dc);
+    ui.dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
+    if (dc) ReleaseDC(NULL, dc);
+    if (ui.dpi <= 0) ui.dpi = 96;
     RECT work, rect = {0, 0, Px(800), Px(540)};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;

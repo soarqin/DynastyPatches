@@ -38,12 +38,18 @@ typedef struct {
     int page_count;
     LauncherOption *options;
     int option_count;
-    bool (*config_path)(wchar_t *path, size_t capacity);
+    const wchar_t *config_name;
     void (*launch)(HWND owner);
 } LauncherSpec;
 
 int LauncherRun(HINSTANCE instance, int show, const LauncherSpec *spec);
 void LauncherSetStatus(const wchar_t *message);
 bool LauncherSaveForLaunch(void);
+bool LauncherFileExists(const wchar_t *path);
+bool LauncherFilePath(const wchar_t *name, wchar_t *path, size_t capacity);
+bool LauncherSelectGamePath(HWND owner, const wchar_t *const *candidates, size_t candidate_count,
+                            const wchar_t *filter, wchar_t *path, size_t capacity);
+bool LauncherCreateSuspendedProcess(const wchar_t *path, PROCESS_INFORMATION *info);
+void LauncherShowError(HWND owner, const wchar_t *action);
 
 #endif

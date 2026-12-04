@@ -1,6 +1,5 @@
 #include <windows.h>
 #include "../launcher/launcher_ui.h"
-#include <commdlg.h>
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -82,16 +81,12 @@ typedef struct LaunchOptions {
     bool max_growth;
     bool max_loot;
     bool windowed;
-    bool cursor_lock;
-    bool widescreen;
     uint32_t experience_multiplier;
     uint32_t money_multiplier;
     bool dynamic_encounter_rate;
 } LaunchOptions;
 
 static DWORD g_runtime_start_result;
-
-static const wchar_t kConfigFileName[] = L"CastlePatches.ini";
 
 static const uint8_t kNoCdDriveExpected[] = {0x83, 0xF8, 0x05, 0x75};
 static const uint8_t kNoCdDriveReplacement[] = {0x83, 0xF8, 0x02, 0x7C};
@@ -159,86 +154,6 @@ static const PatchGroup kResistanceGroup = {L"修复抗性", kResistanceSites, _
 static const PatchGroup kAnywhereSaveGroup = {L"随时存档", kAnywhereSaveSites, _countof(kAnywhereSaveSites)};
 static const PatchGroup kMaxGrowthGroup = {L"最大成长", kMaxGrowthSites, _countof(kMaxGrowthSites)};
 static const PatchGroup kMaxLootGroup = {L"最大掉宝", kMaxLootSites, _countof(kMaxLootSites)};
-static bool GetConfigPath(wchar_t *path, size_t capacity) {
-    DWORD length = GetModuleFileNameW(NULL, path, (DWORD)capacity);
-    if (length == 0 || length >= capacity) {
-        return false;
-    }
-    wchar_t *slash = wcsrchr(path, L'\\');
-    if (slash == NULL) {
-        return false;
-    }
-    slash[1] = L'\0';
-    return wcscat_s(path, capacity, kConfigFileName) == 0;
-}
-
-static bool IsExistingFile(const wchar_t *path) {
-    DWORD attributes = GetFileAttributesW(path);
-    return attributes != INVALID_FILE_ATTRIBUTES &&
-           (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
-}
-
-static bool ResolveRelativeGamePath(wchar_t *path, size_t capacity) {
-    static const wchar_t *const candidates[] = {
-        L".\\RPG.exe",
-        L".\\exe\\RPG.exe",
-        L".\\Castle\\exe\\RPG.exe",
-    };
-
-    for (size_t index = 0; index < _countof(candidates); ++index) {
-        DWORD length = GetFullPathNameW(candidates[index], (DWORD)capacity, path, NULL);
-        if (length == 0 || length >= capacity) {
-            continue;
-        }
-        if (IsExistingFile(path)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool LoadSavedGamePath(wchar_t *path, size_t capacity) {
-    wchar_t config_path[MAX_PATH];
-    if (!GetConfigPath(config_path, _countof(config_path))) {
-        return false;
-    }
-    DWORD length = GetPrivateProfileStringW(L"Game",
-                                             L"Path",
-                                             L"",
-                                             path,
-                                             (DWORD)capacity,
-                                             config_path);
-    return length > 0 && length < capacity && IsExistingFile(path);
-}
-
-static void SaveGamePath(const wchar_t *path) {
-    wchar_t config_path[MAX_PATH];
-    if (GetConfigPath(config_path, _countof(config_path))) {
-        WritePrivateProfileStringW(L"Game", L"Path", path, config_path);
-    }
-}
-
-static void ShowWin32Error(HWND owner, const wchar_t *action) {
-    DWORD error = GetLastError();
-    wchar_t system_message[512] = L"";
-    FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-                   NULL,
-                   error,
-                   0,
-                   system_message,
-                   _countof(system_message),
-                   NULL);
-
-    wchar_t message[768];
-    _snwprintf_s(message,
-                 _countof(message),
-                 _TRUNCATE,
-                 L"%ls 失败（错误 %lu）：%ls",
-                 action,
-                 (unsigned long)error,
-                 system_message);
-    MessageBoxW(owner, message, L"幽城幻剑录补丁工具", MB_OK | MB_ICONERROR);
-}
 
 static bool ReadProcessExact(HANDLE process, uint32_t address, void *buffer, uint32_t length) {
     SIZE_T read = 0;
@@ -300,15 +215,6 @@ static bool ApplyPatchGroup(HANDLE process, const PatchGroup *group) {
 }
 
 
-static bool GetLauncherDirectory(wchar_t *path, size_t capacity) {
-    DWORD length = GetModuleFileNameW(NULL, path, (DWORD)capacity);
-    if (length == 0 || length >= capacity) return false;
-    wchar_t *slash = wcsrchr(path, L'\\');
-    if (slash == NULL) return false;
-    slash[1] = L'\0';
-    return true;
-}
-
 /* Keep these offsets in sync with the STUB_* constants in
    runtime_loader_stub.inc; the stub reads its strings from this layout. */
 enum {
@@ -319,20 +225,14 @@ enum {
     RUNTIME_STUB_DATA_SIZE = 0x300,
 };
 
-
 static bool InjectRuntimeDll(HANDLE process) {
-    wchar_t launcher_dir[MAX_PATH];
-    if (!GetLauncherDirectory(launcher_dir, _countof(launcher_dir))) {
+    g_runtime_start_result = 0;
+    wchar_t dll_path[MAX_PATH];
+    if (!LauncherFilePath(L"CastleRuntime.dll", dll_path, _countof(dll_path))) {
         SetLastError(ERROR_BAD_PATHNAME);
         return false;
     }
-    wchar_t dll_path[MAX_PATH];
-    if (wcscpy_s(dll_path, _countof(dll_path), launcher_dir) != 0 ||
-        wcscat_s(dll_path, _countof(dll_path), L"CastleRuntime.dll") != 0) {
-        SetLastError(ERROR_BUFFER_OVERFLOW);
-        return false;
-    }
-    if (!IsExistingFile(dll_path)) {
+    if (!LauncherFileExists(dll_path)) {
         SetLastError(ERROR_FILE_NOT_FOUND);
         return false;
     }
@@ -449,7 +349,7 @@ static bool InjectRuntimeDll(HANDLE process) {
     return true;
 }
 
-static bool ApplySelectedPatches(HANDLE process,
+static void ApplySelectedPatches(HANDLE process,
                                  const LaunchOptions *options) {
     const PatchGroup *groups[6];
     size_t count = 0;
@@ -466,75 +366,18 @@ static bool ApplySelectedPatches(HANDLE process,
            runtime process can still start with the remaining selections. */
         (void)ApplyPatchGroup(process, groups[index]);
     }
-
-    if (options->widescreen && !options->windowed) {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return false;
-    }
-
-    return true;
-}
-
-static bool CreateGameProcess(const wchar_t *path, PROCESS_INFORMATION *process_info) {
-    wchar_t current_directory[MAX_PATH];
-    wcsncpy_s(current_directory, _countof(current_directory), path, _TRUNCATE);
-    wchar_t *last_slash = wcsrchr(current_directory, L'\\');
-    if (last_slash == NULL) {
-        SetLastError(ERROR_BAD_PATHNAME);
-        return false;
-    }
-    *last_slash = L'\0';
-
-    STARTUPINFOW startup_info;
-    ZeroMemory(&startup_info, sizeof(startup_info));
-    startup_info.cb = sizeof(startup_info);
-    ZeroMemory(process_info, sizeof(*process_info));
-
-    return CreateProcessW(path,
-                          NULL,
-                          NULL,
-                          NULL,
-                          FALSE,
-                          CREATE_SUSPENDED,
-                          NULL,
-                          current_directory,
-                          &startup_info,
-                          process_info) != FALSE;
-}
-
-static bool SelectGamePath(HWND owner, wchar_t *path, size_t capacity) {
-    if (LoadSavedGamePath(path, capacity) || ResolveRelativeGamePath(path, capacity)) {
-        return true;
-    }
-
-    path[0] = L'\0';
-    OPENFILENAMEW dialog;
-    ZeroMemory(&dialog, sizeof(dialog));
-    dialog.lStructSize = sizeof(dialog);
-    dialog.hwndOwner = owner;
-    dialog.lpstrFilter = L"RPG.exe\0RPG.exe\0Executable files\0*.exe\0\0";
-    dialog.lpstrFile = path;
-    dialog.nMaxFile = (DWORD)capacity;
-    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-    if (!GetOpenFileNameW(&dialog)) {
-        return false;
-    }
-
-    wchar_t full_path[MAX_PATH];
-    DWORD length = GetFullPathNameW(path, _countof(full_path), full_path, NULL);
-    if (length == 0 || length >= _countof(full_path) || !IsExistingFile(full_path)) {
-        return false;
-    }
-    if (wcsncpy_s(path, capacity, full_path, _TRUNCATE) != 0) {
-        return false;
-    }
-    SaveGamePath(path);
-    return true;
 }
 
 static void Launch(HWND owner) {
+    static const wchar_t *const candidates[] = {
+        L".\\RPG.exe",
+        L".\\exe\\RPG.exe",
+        L".\\Castle\\exe\\RPG.exe",
+    };
     wchar_t path[MAX_PATH];
-    if (!SelectGamePath(owner, path, _countof(path))) {
+    if (!LauncherSelectGamePath(owner, candidates, _countof(candidates),
+                                L"RPG.exe\0RPG.exe\0Executable files\0*.exe\0\0",
+                                path, _countof(path))) {
         LauncherSetStatus(L"未选择 RPG.exe。");
         return;
     }
@@ -548,30 +391,20 @@ static void Launch(HWND owner) {
         .max_growth = settings[ID_MAX_GROWTH].value != 0,
         .max_loot = settings[ID_MAX_LOOT].value != 0,
         .windowed = settings[ID_WINDOWED].value != 0,
-        .cursor_lock = settings[ID_CURSOR_LOCK].value != 0,
-        .widescreen = settings[ID_WIDESCREEN].value != 0,
         .experience_multiplier = settings[ID_EXP_MULTIPLIER].value,
         .money_multiplier = settings[ID_MONEY_MULTIPLIER].value,
         .dynamic_encounter_rate = settings[ID_DYNAMIC_ENCOUNTER_RATE].value != 0,
     };
 
     PROCESS_INFORMATION process_info;
-    if (!CreateGameProcess(path, &process_info)) {
-        ShowWin32Error(owner, L"创建已挂起的游戏进程");
+    if (!LauncherCreateSuspendedProcess(path, &process_info)) {
+        LauncherShowError(owner, L"创建已挂起的游戏进程");
         return;
     }
 
-    if (!ApplySelectedPatches(process_info.hProcess, &options)) {
-        DWORD error = GetLastError();
-        TerminateProcess(process_info.hProcess, 1);
-        CloseHandle(process_info.hThread);
-        CloseHandle(process_info.hProcess);
-        SetLastError(error);
-        ShowWin32Error(owner, L"验证或写入运行时补丁");
-        return;
-    }
+    ApplySelectedPatches(process_info.hProcess, &options);
 
-    if ((options.windowed || options.widescreen || options.experience_multiplier != 1 || options.money_multiplier != 1 ||
+    if ((options.windowed || options.experience_multiplier != 1 || options.money_multiplier != 1 ||
          options.dynamic_encounter_rate) &&
         !InjectRuntimeDll(process_info.hProcess)) {
         DWORD error = GetLastError();
@@ -585,7 +418,7 @@ static void Launch(HWND owner) {
                      _TRUNCATE,
                      L"注入目标进程运行时模块（运行时状态 %lu）",
                      (unsigned long)g_runtime_start_result);
-        ShowWin32Error(owner, action);
+        LauncherShowError(owner, action);
         return;
     }
 
@@ -598,7 +431,7 @@ static void Launch(HWND owner) {
         CloseHandle(process_info.hThread);
         CloseHandle(process_info.hProcess);
         SetLastError(error);
-        ShowWin32Error(owner, L"恢复游戏进程");
+        LauncherShowError(owner, L"恢复游戏进程");
         return;
     }
 
@@ -619,7 +452,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     static const LauncherSpec launcher = {
         L"CastlePatchesWindow", L"《天地劫序传 幽城幻剑录》补丁工具", L"幽城幻剑录",
         L"CastlePatches  /  v" LAUNCHER_VERSION, pages, _countof(pages), settings, _countof(settings),
-        GetConfigPath, Launch,
+        L"CastlePatches.ini", Launch,
     };
     return LauncherRun(instance, show, &launcher);
 }

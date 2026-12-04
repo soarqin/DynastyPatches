@@ -10,7 +10,7 @@ enum { PREFIX_LENGTH = ARRAYSIZE(prefix) - 1, ENCODED_CAPACITY = PREFIX_LENGTH +
 bool ReadShaderPath(const wchar_t *ini, wchar_t path[MAX_PATH]) {
     wchar_t value[ENCODED_CAPACITY];
     path[0] = L'\0';
-    if (!*ini) return false;
+    if (!ini || !*ini) return false;
     DWORD length = GetPrivateProfileStringW(section, key, L"", value, ARRAYSIZE(value), ini);
     if (length == 0 || length >= ARRAYSIZE(value) - 1) return false;
 
@@ -27,6 +27,7 @@ bool ReadShaderPath(const wchar_t *ini, wchar_t path[MAX_PATH]) {
 }
 
 bool WriteShaderPath(const wchar_t *ini, const wchar_t *path) {
+    if (!ini || !*ini) return false;
     if (!*path) return WritePrivateProfileStringW(section, key, NULL, ini) != FALSE;
 
     /* Win32 may store profile strings in the active code page. */

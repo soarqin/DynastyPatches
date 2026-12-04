@@ -92,6 +92,9 @@ static bool ShaderError(const char *reason, const char *details) {
 }
 
 bool ShaderLoadConfig(HINSTANCE instance, const wchar_t *ini_name) {
+    g_failed = false;
+    g_path[0] = L'\0';
+    g_log_path[0] = L'\0';
     wchar_t ini[MAX_PATH];
     DWORD length = GetModuleFileNameW(instance, ini, ARRAYSIZE(ini));
     if (!length || length >= ARRAYSIZE(ini)) return false;
@@ -273,8 +276,10 @@ static bool InitShader(void) {
 
     static const wchar_t bilinear[] = L"bilinear.glsl";
     size_t length = wcslen(g_path), suffix = ARRAYSIZE(bilinear) - 1;
-    GLint filter = length >= suffix && _wcsicmp(g_path + length - suffix, bilinear) == 0 ?
-                   GL_LINEAR : GL_NEAREST;
+    bool is_bilinear = length >= suffix &&
+                       (length == suffix || g_path[length - suffix - 1] == L'\\' || g_path[length - suffix - 1] == L'/') &&
+                       _wcsicmp(g_path + length - suffix, bilinear) == 0;
+    GLint filter = is_bilinear ? GL_LINEAR : GL_NEAREST;
     GLuint texture = 0;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
@@ -372,7 +377,8 @@ static bool BeginFrame(HWND window, RECT *client, CurrentContext *previous) {
 static bool UploadFrame(const void *bits, int width, int height, LONG pitch, bool rgb565) {
     int64_t stride = pitch < 0 ? -(int64_t)pitch : pitch;
     if (!bits || width <= 0 || height <= 0 || stride < (int64_t)width * 2 ||
-        (pitch % 2) != 0 || stride * (height - 1) > PTRDIFF_MAX) return false;
+        (pitch % 2) != 0 || stride / 2 > INT_MAX ||
+        (height > 1 && stride > PTRDIFF_MAX / (height - 1))) return false;
 
     size_t row_size = (size_t)width * 2;
     if (pitch < 0) {
@@ -408,16 +414,18 @@ static bool FinishFrame(CurrentContext previous, bool uploaded, const RECT *clie
         if (!destination) destination = client;
         LONG width = destination->right - destination->left;
         LONG height = destination->bottom - destination->top;
-        /* A custom fragment shader may discard pixels anywhere in the viewport. */
-        glClear(GL_COLOR_BUFFER_BIT);
-        glViewport(destination->left, client->bottom - destination->bottom, width, height);
-        glUniform2f(g_gl.input_size, (GLfloat)g_gl.width, (GLfloat)g_gl.height);
-        glUniform2f(g_gl.texture_size, (GLfloat)g_gl.width, (GLfloat)g_gl.height);
-        glUniform2f(g_gl.output_size, (GLfloat)width, (GLfloat)height);
-        glUniform1i(g_gl.frame_count, (GLint)(++g_gl.frame & INT_MAX));
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        presented = glGetError() == GL_NO_ERROR && SwapBuffers(g_gl.dc) != FALSE;
-        if (!presented) ShaderError("Cannot present the GLSL frame.", NULL);
+        if (width > 0 && height > 0) {
+            /* A custom fragment shader may discard pixels anywhere in the viewport. */
+            glClear(GL_COLOR_BUFFER_BIT);
+            glViewport(destination->left, client->bottom - destination->bottom, width, height);
+            glUniform2f(g_gl.input_size, (GLfloat)g_gl.width, (GLfloat)g_gl.height);
+            glUniform2f(g_gl.texture_size, (GLfloat)g_gl.width, (GLfloat)g_gl.height);
+            glUniform2f(g_gl.output_size, (GLfloat)width, (GLfloat)height);
+            glUniform1i(g_gl.frame_count, (GLint)(++g_gl.frame & INT_MAX));
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            presented = glGetError() == GL_NO_ERROR && SwapBuffers(g_gl.dc) != FALSE;
+            if (!presented) ShaderError("Cannot present the GLSL frame.", NULL);
+        }
     }
     RestoreContext(previous);
     if (presented && !(GetWindowLongPtrW(g_gl.window, GWL_STYLE) & WS_VISIBLE))
