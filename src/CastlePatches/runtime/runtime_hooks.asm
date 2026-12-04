@@ -167,13 +167,16 @@ _BinkPresentCallHook:
 
 _FullscreenVblankHook:
     pushad
-    mov eax, [esp+4]
-    mov eax, [eax]
-    mov ecx, [eax]
-    push eax
-    push 0
-    push 1
-    call [ecx+58h]
+    mov eax, [esp+4]    ; saved esi (renderer)
+    mov eax, [eax]      ; IDirectDraw interface
+    test eax, eax
+    jz .vblank_done
+    mov ecx, [eax]      ; vtable
+    push 0              ; hEvent = NULL
+    push 1              ; dwFlags = DDWAITVB_BLOCKBEGIN
+    push eax            ; this
+    call [ecx+58h]      ; WaitForVerticalBlank
+.vblank_done:
     popad
     jmp [_g_original_fullscreen_vblank]
 

@@ -53,7 +53,8 @@ void SetBackdropTransitionColor(int color) {
     g_backdrop_color = color < 0 ? 0 : color > CASTLE_TRANSITION_COLOR ? CASTLE_TRANSITION_COLOR : color;
 }
 
-static bool GetMapBuffer(uintptr_t renderer, MapBuffer *buffer) {
+static bool GetRendererBuffer(uintptr_t renderer, int32_t min_width, bool require_format,
+                              MapBuffer *buffer) {
     if (renderer == 0) return false;
 
     uintptr_t mode = *(const uintptr_t *)(renderer + RENDERER_MODE_OFFSET);
@@ -64,12 +65,12 @@ static bool GetMapBuffer(uintptr_t renderer, MapBuffer *buffer) {
     int32_t border_y = *(const int32_t *)(renderer + RENDERER_BORDER_Y_OFFSET);
     uint32_t format = *(const uint32_t *)(renderer + RENDERER_PIXEL_FORMAT_OFFSET);
     if (mode == 0 || source == 0 || x < 0 || border_y < 0 ||
-        pitch < WIDESCREEN_CLIENT_WIDTH || height < GAME_CLIENT_HEIGHT ||
-        x > pitch - WIDESCREEN_CLIENT_WIDTH || border_y > height - GAME_CLIENT_HEIGHT ||
+        pitch < min_width || height < GAME_CLIENT_HEIGHT ||
+        x > pitch - min_width || border_y > height - GAME_CLIENT_HEIGHT ||
         *(const uint32_t *)(renderer + RENDERER_PIXEL_BYTES_OFFSET) != sizeof(uint16_t) ||
         *(const uint32_t *)(mode + 0x04u) != WIDESCREEN_CLIENT_WIDTH ||
         *(const uint32_t *)(mode + 0x08u) != GAME_CLIENT_HEIGHT ||
-        (format != 15u && format != 16u)) {
+        (require_format && format != 15u && format != 16u)) {
         return false;
     }
     if ((size_t)pitch > SIZE_MAX / sizeof(uint16_t) / (size_t)height) return false;
@@ -79,6 +80,10 @@ static bool GetMapBuffer(uintptr_t renderer, MapBuffer *buffer) {
     buffer->y = border_y;
     buffer->rgb565 = format == 16u;
     return true;
+}
+
+static bool GetMapBuffer(uintptr_t renderer, MapBuffer *buffer) {
+    return GetRendererBuffer(renderer, WIDESCREEN_CLIENT_WIDTH, true, buffer);
 }
 
 void CaptureMapBackdrop(uintptr_t renderer, uintptr_t scene) {
@@ -182,37 +187,23 @@ bool DrawTransitionBackdrop(uintptr_t renderer, int color) {
 }
 
 bool ComposeFixedFrame(uintptr_t renderer, void *destination, int32_t destination_pitch) {
-    if (renderer == 0 || destination == NULL) return false;
+    MapBuffer buffer;
+    if (destination == NULL) return false;
     int64_t pitch_bytes = destination_pitch;
     if (pitch_bytes < 0) pitch_bytes = -pitch_bytes;
     if (pitch_bytes < WIDESCREEN_CLIENT_WIDTH * (int64_t)sizeof(uint16_t) ||
-        pitch_bytes > PTRDIFF_MAX / (GAME_CLIENT_HEIGHT - 1)) return false;
-
-    uintptr_t mode = *(const uintptr_t *)(renderer + RENDERER_MODE_OFFSET);
-    uintptr_t source = *(const uintptr_t *)(renderer + RENDERER_PIXELS_OFFSET);
-    int32_t width = *(const int32_t *)(renderer + RENDERER_BUFFER_WIDTH_OFFSET);
-    int32_t height = *(const int32_t *)(renderer + RENDERER_BUFFER_HEIGHT_OFFSET);
-    int32_t x = *(const int32_t *)(renderer + RENDERER_BORDER_X_OFFSET);
-    int32_t border_y = *(const int32_t *)(renderer + RENDERER_BORDER_Y_OFFSET);
-    if (mode == 0 || source == 0 || x < 0 || border_y < 0 ||
-        width < GAME_CLIENT_WIDTH || height < GAME_CLIENT_HEIGHT ||
-        x > width - GAME_CLIENT_WIDTH || border_y > height - GAME_CLIENT_HEIGHT ||
-        *(const uint32_t *)(renderer + RENDERER_PIXEL_BYTES_OFFSET) != sizeof(uint16_t) ||
-        *(const uint32_t *)(mode + 0x04u) != WIDESCREEN_CLIENT_WIDTH ||
-        *(const uint32_t *)(mode + 0x08u) != GAME_CLIENT_HEIGHT ||
-        (size_t)width > SIZE_MAX / sizeof(uint16_t) / (size_t)height) {
-        return false;
-    }
+        pitch_bytes > PTRDIFF_MAX / (GAME_CLIENT_HEIGHT - 1) ||
+        !GetRendererBuffer(renderer, GAME_CLIENT_WIDTH, false, &buffer)) return false;
 
     bool use_map = g_backdrop.valid && g_backdrop.renderer == renderer &&
-        g_backdrop.source == source;
+        g_backdrop.source == buffer.source;
     if (use_map) PrepareTintedBackdrop();
 
     /* Upload directly from the normal CPU buffer. Never read pixels back from
        the DirectDraw destination or lock it a second time after game upload. */
     for (size_t y = 0; y < GAME_CLIENT_HEIGHT; ++y) {
-        const uint16_t *source_row = (const uint16_t *)source +
-            ((size_t)border_y + y) * (size_t)width + (size_t)x;
+        const uint16_t *source_row = (const uint16_t *)buffer.source +
+            ((size_t)buffer.y + y) * (size_t)buffer.pitch + (size_t)buffer.x;
         uint16_t *pixels = (uint16_t *)((uint8_t *)destination + (ptrdiff_t)y * destination_pitch);
         memcpy(pixels + SIDE_WIDTH, source_row, GAME_CLIENT_WIDTH * sizeof(uint16_t));
         if (use_map) {

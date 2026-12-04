@@ -43,7 +43,9 @@ static struct {
 
 static DWORD g_test_tick;
 static int64_t g_test_counter;
+static SHORT g_test_ctrl_state;
 static DWORD WINAPI TestTickCount(void) { return g_test_tick; }
+static SHORT WINAPI TestKeyState(int key) { return key == VK_CONTROL ? g_test_ctrl_state : 0; }
 static BOOL WINAPI TestPerformanceCounter(LARGE_INTEGER *counter) {
     counter->QuadPart = g_test_counter;
     return TRUE;
@@ -53,12 +55,14 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
     return TRUE;
 }
 #define GetTickCount TestTickCount
+#define GetKeyState TestKeyState
 #define QueryPerformanceCounter TestPerformanceCounter
 #define QueryPerformanceFrequency TestPerformanceFrequency
 #define DllMain CastleTestDllMain
 #include "../runtime/runtime_dll.c"
 #undef DllMain
 #undef GetTickCount
+#undef GetKeyState
 #undef QueryPerformanceCounter
 #undef QueryPerformanceFrequency
 
@@ -605,6 +609,25 @@ static void TestScaledWindow(void) {
     REQUIRE(DestroyWindow(window));
 }
 
+static int g_test_wndproc_calls;
+static LRESULT CALLBACK TestOriginalWindowProc(HWND window, UINT message, WPARAM w_param, LPARAM l_param) {
+    (void)window; (void)message; (void)w_param; (void)l_param;
+    ++g_test_wndproc_calls;
+    return 42;
+}
+
+static void TestEncounterHotkeyGating(void) {
+    g_test_ctrl_state = INT16_MIN;
+    g_dynamic_encounter_rate = false;
+    g_encounter_rate_percent = 100;
+    g_original_window_proc = TestOriginalWindowProc;
+    g_test_wndproc_calls = 0;
+    REQUIRE(RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F11, 0) == 42);
+    REQUIRE(g_test_wndproc_calls == 1 && g_encounter_rate_percent == 100);
+    g_original_window_proc = NULL;
+    g_test_ctrl_state = 0;
+}
+
 static void TestWindowClassAtom(void) {
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSA klass = {
@@ -635,6 +658,7 @@ int main(void) {
     TestLogicPacing();
     TestScaledWindow();
     TestWindowClassAtom();
+    TestEncounterHotkeyGating();
     puts("Castle runtime transition, cursor, pacing, and window tests passed; no game code executed");
     return 0;
 }

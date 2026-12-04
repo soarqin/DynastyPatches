@@ -20,7 +20,6 @@
 #define _countof(a) (sizeof(a) / sizeof((a)[0]))
 #endif
 
-#define ENCOUNTER_FEEDBACK_MESSAGE (WM_APP + 0x3A1u)
 #define ENCOUNTER_FEEDBACK_TIMER_ID 0x3A1u
 #define SHUTDOWN_WATCHDOG_TIMEOUT_MS 10000u
 #define HOOK_ADDRESS(function) ((LPVOID)(uintptr_t)(function))
@@ -170,31 +169,23 @@ static bool GetConfigPath(wchar_t *path, size_t capacity) {
     return wcscat_s(path, capacity, L"CastlePatches.ini") == 0;
 }
 
-static uint32_t LoadScale4(void) {
-    wchar_t path[MAX_PATH];
-    if (!GetConfigPath(path, _countof(path))) return 4;
-    uint32_t value = GetPrivateProfileIntW(L"Display", L"Scale2", 2, path);
+static uint32_t LoadScale4(const wchar_t *ini) {
+    if (!ini[0]) return 4;
+    uint32_t value = GetPrivateProfileIntW(L"Display", L"Scale2", 2, ini);
     if (value == CASTLE_SCALE2_225) return 9;
     return value >= 2u && value <= 6u ? value * 2u : 4u;
 }
 
-static uint32_t LoadMultiplier(const wchar_t *key) {
-    wchar_t path[MAX_PATH];
-    if (!GetConfigPath(path, _countof(path))) return 1;
-    int value = GetPrivateProfileIntW(L"Patches", key, 1, path);
+static uint32_t LoadMultiplier(const wchar_t *ini, const wchar_t *key) {
+    if (!ini[0]) return 1;
+    int value = GetPrivateProfileIntW(L"Patches", key, 1, ini);
     return value < 1 ? 1u : value > 10 ? 10u : (uint32_t)value;
 }
 
-static bool LoadBool(const wchar_t *key, bool default_value) {
-    wchar_t path[MAX_PATH];
-    if (!GetConfigPath(path, _countof(path))) return default_value;
-    return GetPrivateProfileIntW(L"Display", key, default_value ? 1 : 0, path) != 0;
-}
-
-static bool LoadPatchBool(const wchar_t *key, bool default_value) {
-    wchar_t path[MAX_PATH];
-    if (!GetConfigPath(path, _countof(path))) return default_value;
-    return GetPrivateProfileIntW(L"Patches", key, default_value ? 1 : 0, path) != 0;
+static bool LoadIniBool(const wchar_t *ini, const wchar_t *section,
+                        const wchar_t *key, bool default_value) {
+    if (!ini[0]) return default_value;
+    return GetPrivateProfileIntW(section, key, default_value ? 1 : 0, ini) != 0;
 }
 
 static HWND ReadRuntimeWindow(void) {
@@ -470,22 +461,10 @@ static bool InstallFramePacingHooks(void) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
-    if (MH_CreateHook((LPVOID)TIMER_SETUP_HOOK_ADDRESS, HOOK_ADDRESS(FramePacingTimerSetupHook),
-                      (LPVOID *)&g_original_timer_setup) != MH_OK) {
-        SetLastError(ERROR_FUNCTION_FAILED);
-        return false;
-    }
-    if (MH_EnableHook((LPVOID)TIMER_SETUP_HOOK_ADDRESS) != MH_OK) {
-        SetLastError(ERROR_FUNCTION_FAILED);
-        return false;
-    }
-    if (MH_CreateHook((LPVOID)LOGIC_OBJECT_RESET_HOOK_ADDRESS, HOOK_ADDRESS(GameLogicTickHook),
-                      (LPVOID *)&g_original_game_logic_tick) != MH_OK ||
-        MH_EnableHook((LPVOID)LOGIC_OBJECT_RESET_HOOK_ADDRESS) != MH_OK) {
-        SetLastError(ERROR_FUNCTION_FAILED);
-        return false;
-    }
-    return true;
+    return InstallGameHook(TIMER_SETUP_HOOK_ADDRESS, timer_expected, sizeof(timer_expected),
+                           HOOK_ADDRESS(FramePacingTimerSetupHook), (LPVOID *)&g_original_timer_setup) &&
+           InstallGameHook(LOGIC_OBJECT_RESET_HOOK_ADDRESS, logic_expected, sizeof(logic_expected),
+                           HOOK_ADDRESS(GameLogicTickHook), (LPVOID *)&g_original_game_logic_tick);
 }
 
 void PrepareFrameTimer(const uint32_t *timer) {
@@ -1082,131 +1061,77 @@ static bool InstallWidescreenHooks(void) {
     static const uint8_t camera_right_expected[] = {0x80, 0x01, 0x00, 0x00};
     static const uint8_t camera_left_reposition_expected[] = {0x00, 0xFF, 0xFF, 0xFF};
     static const uint8_t camera_right_reposition_expected[] = {0x80, 0xFE, 0xFF, 0xFF};
-    static const uint8_t camera_left_replacement[] = {0x00, 0x01, 0x00, 0x00};
     static const uint8_t camera_right_replacement[] = {0x60, 0x02, 0x00, 0x00};
-    static const uint8_t camera_left_reposition_replacement[] = {0x00, 0xFF, 0xFF, 0xFF};
     static const uint8_t camera_right_reposition_replacement[] = {0xA0, 0xFD, 0xFF, 0xFF};
 
-    if (memcmp((const void *)RENDERER_WIDTH_HOOK_ADDRESS,
-               renderer_width_expected,
-               sizeof(renderer_width_expected)) != 0 ||
-        memcmp((const void *)MAP_RENDER_HOOK_ADDRESS,
-               map_render_expected,
-               sizeof(map_render_expected)) != 0 ||
-        memcmp((const void *)MAP_BACKDROP_CAPTURE_HOOK_ADDRESS,
-               map_backdrop_capture_expected,
-               sizeof(map_backdrop_capture_expected)) != 0 ||
-        memcmp((const void *)MAP_SCENE_RELEASE_FUNCTION_ADDRESS,
-               map_scene_release_expected,
-               sizeof(map_scene_release_expected)) != 0 ||
-        memcmp((const void *)PRESENT_FUNCTION_ADDRESS,
-               present_expected,
-               sizeof(present_expected)) != 0 ||
-        memcmp((const void *)FRAME_COPY_FUNCTION_ADDRESS,
-               frame_copy_expected,
-               sizeof(frame_copy_expected)) != 0 ||
-        memcmp((const void *)MAP_UI_SPRITE_HOOK_ADDRESS,
-               map_ui_sprite_expected,
-               sizeof(map_ui_sprite_expected)) != 0 ||
-        memcmp((const void *)DIALOG_TEXT_NAME_CALL_ADDRESS,
-               dialog_text_name_call_expected,
-               sizeof(dialog_text_name_call_expected)) != 0 ||
-        memcmp((const void *)DIALOG_TEXT_BODY_CALL_ADDRESS,
-               dialog_text_body_call_expected,
-               sizeof(dialog_text_body_call_expected)) != 0 ||
-        memcmp((const void *)GLYPH_BLIT_HOOK_ADDRESS,
-               glyph_blit_expected,
-               sizeof(glyph_blit_expected)) != 0 ||
-        memcmp((const void *)MAP_CAMERA_LEFT_ADDRESS,
-               camera_left_expected,
+    struct {
+        uintptr_t address;
+        const uint8_t *expected;
+        size_t size;
+        LPVOID hook;
+        LPVOID *original;
+    } hooks[] = {
+        {RENDERER_WIDTH_HOOK_ADDRESS, renderer_width_expected, sizeof(renderer_width_expected),
+         HOOK_ADDRESS(RendererWidthHook), &g_original_renderer_width},
+        {MAP_RENDER_HOOK_ADDRESS, map_render_expected, sizeof(map_render_expected),
+         HOOK_ADDRESS(MapRenderHook), &g_original_map_render},
+        {MAP_BACKDROP_CAPTURE_HOOK_ADDRESS, map_backdrop_capture_expected,
+         sizeof(map_backdrop_capture_expected), HOOK_ADDRESS(MapBackdropCaptureHook),
+         &g_original_map_backdrop_capture},
+        {ENCOUNTER_BATTLE_CAPTURE_CALL_ADDRESS, encounter_battle_capture_expected,
+         sizeof(encounter_battle_capture_expected), HOOK_ADDRESS(EncounterBattleCaptureHook),
+         &g_original_encounter_battle_capture},
+        {SCRIPT_BATTLE_CAPTURE_CALL_ADDRESS, script_battle_capture_expected,
+         sizeof(script_battle_capture_expected), HOOK_ADDRESS(ScriptBattleCaptureHook),
+         &g_original_script_battle_capture},
+        {MAP_SCENE_RELEASE_FUNCTION_ADDRESS, map_scene_release_expected,
+         sizeof(map_scene_release_expected), HOOK_ADDRESS(RuntimeMapSceneRelease),
+         (LPVOID *)&g_original_map_scene_release},
+        {PRESENT_FUNCTION_ADDRESS, present_expected, sizeof(present_expected),
+         HOOK_ADDRESS(RuntimePresent), (LPVOID *)&g_original_present},
+        {FRAME_COPY_FUNCTION_ADDRESS, frame_copy_expected, sizeof(frame_copy_expected),
+         HOOK_ADDRESS(RuntimeFrameCopy), (LPVOID *)&g_original_frame_copy},
+        {MAP_UI_SPRITE_HOOK_ADDRESS, map_ui_sprite_expected, sizeof(map_ui_sprite_expected),
+         HOOK_ADDRESS(MapUiSpriteHook), &g_original_map_ui_sprite},
+        {DIALOG_TEXT_NAME_CALL_ADDRESS, dialog_text_name_call_expected,
+         sizeof(dialog_text_name_call_expected), HOOK_ADDRESS(DialogTextNameHook),
+         &g_original_dialog_name},
+        {DIALOG_TEXT_BODY_CALL_ADDRESS, dialog_text_body_call_expected,
+         sizeof(dialog_text_body_call_expected), HOOK_ADDRESS(DialogTextBodyHook),
+         &g_original_dialog_body},
+        {GLYPH_BLIT_HOOK_ADDRESS, glyph_blit_expected, sizeof(glyph_blit_expected),
+         HOOK_ADDRESS(GlyphBlitHook), &g_original_glyph_blit},
+        {BINK_FRAME_FUNCTION_ADDRESS, bink_frame_expected, sizeof(bink_frame_expected),
+         HOOK_ADDRESS(BinkFrameHook), &g_original_bink_frame},
+    };
+
+    if (memcmp((const void *)MAP_CAMERA_LEFT_ADDRESS, camera_left_expected,
                sizeof(camera_left_expected)) != 0 ||
-         memcmp((const void *)MAP_CAMERA_RIGHT_ADDRESS,
-                 camera_right_expected,
-                 sizeof(camera_right_expected)) != 0 ||
-         memcmp((const void *)MAP_CAMERA_LEFT_REPOSITION_ADDRESS,
-                camera_left_reposition_expected,
-                sizeof(camera_left_reposition_expected)) != 0 ||
-         memcmp((const void *)MAP_CAMERA_RIGHT_REPOSITION_ADDRESS,
-                 camera_right_reposition_expected,
-                 sizeof(camera_right_reposition_expected)) != 0) {
+        memcmp((const void *)MAP_CAMERA_RIGHT_ADDRESS, camera_right_expected,
+               sizeof(camera_right_expected)) != 0 ||
+        memcmp((const void *)MAP_CAMERA_LEFT_REPOSITION_ADDRESS, camera_left_reposition_expected,
+               sizeof(camera_left_reposition_expected)) != 0 ||
+        memcmp((const void *)MAP_CAMERA_RIGHT_REPOSITION_ADDRESS, camera_right_reposition_expected,
+               sizeof(camera_right_reposition_expected)) != 0) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
+    for (size_t i = 0; i < _countof(hooks); ++i) {
+        if (memcmp((const void *)hooks[i].address, hooks[i].expected, hooks[i].size) != 0) {
+            SetLastError(ERROR_REVISION_MISMATCH);
+            return false;
+        }
+    }
 
-    if (!WriteCode(MAP_CAMERA_LEFT_ADDRESS,
-                   camera_left_replacement,
-                   sizeof(camera_left_replacement)) ||
-        !WriteCode(MAP_CAMERA_RIGHT_ADDRESS,
-                   camera_right_replacement,
+    if (!WriteCode(MAP_CAMERA_RIGHT_ADDRESS, camera_right_replacement,
                    sizeof(camera_right_replacement)) ||
-        !WriteCode(MAP_CAMERA_LEFT_REPOSITION_ADDRESS,
-                   camera_left_reposition_replacement,
-                   sizeof(camera_left_reposition_replacement)) ||
-        !WriteCode(MAP_CAMERA_RIGHT_REPOSITION_ADDRESS,
-                   camera_right_reposition_replacement,
-                   sizeof(camera_right_reposition_replacement)) ||
-         !InstallGameHook(RENDERER_WIDTH_HOOK_ADDRESS,
-                          renderer_width_expected,
-                          sizeof(renderer_width_expected),
-                           HOOK_ADDRESS(RendererWidthHook),
-                          &g_original_renderer_width) ||
-         !InstallGameHook(MAP_RENDER_HOOK_ADDRESS,
-                          map_render_expected,
-                          sizeof(map_render_expected),
-                          HOOK_ADDRESS(MapRenderHook),
-                          &g_original_map_render) ||
-         !InstallGameHook(MAP_BACKDROP_CAPTURE_HOOK_ADDRESS,
-                          map_backdrop_capture_expected,
-                          sizeof(map_backdrop_capture_expected),
-                          HOOK_ADDRESS(MapBackdropCaptureHook),
-                          &g_original_map_backdrop_capture) ||
-         !InstallGameHook(ENCOUNTER_BATTLE_CAPTURE_CALL_ADDRESS, encounter_battle_capture_expected,
-                          sizeof(encounter_battle_capture_expected), HOOK_ADDRESS(EncounterBattleCaptureHook),
-                          &g_original_encounter_battle_capture) ||
-         !InstallGameHook(SCRIPT_BATTLE_CAPTURE_CALL_ADDRESS, script_battle_capture_expected,
-                          sizeof(script_battle_capture_expected), HOOK_ADDRESS(ScriptBattleCaptureHook),
-                          &g_original_script_battle_capture) ||
-         !InstallGameHook(MAP_SCENE_RELEASE_FUNCTION_ADDRESS,
-                          map_scene_release_expected,
-                          sizeof(map_scene_release_expected),
-                          HOOK_ADDRESS(RuntimeMapSceneRelease),
-                          (LPVOID *)&g_original_map_scene_release) ||
-         !InstallGameHook(PRESENT_FUNCTION_ADDRESS,
-                          present_expected,
-                          sizeof(present_expected),
-                          HOOK_ADDRESS(RuntimePresent),
-                          (LPVOID *)&g_original_present) ||
-         !InstallGameHook(FRAME_COPY_FUNCTION_ADDRESS,
-                          frame_copy_expected,
-                          sizeof(frame_copy_expected),
-                          HOOK_ADDRESS(RuntimeFrameCopy),
-                          (LPVOID *)&g_original_frame_copy) ||
-         !InstallGameHook(MAP_UI_SPRITE_HOOK_ADDRESS,
-                         map_ui_sprite_expected,
-                         sizeof(map_ui_sprite_expected),
-                         HOOK_ADDRESS(MapUiSpriteHook),
-                         &g_original_map_ui_sprite) ||
-        !InstallGameHook(DIALOG_TEXT_NAME_CALL_ADDRESS,
-                         dialog_text_name_call_expected,
-                         sizeof(dialog_text_name_call_expected),
-                         HOOK_ADDRESS(DialogTextNameHook),
-                         &g_original_dialog_name) ||
-        !InstallGameHook(DIALOG_TEXT_BODY_CALL_ADDRESS,
-                         dialog_text_body_call_expected,
-                         sizeof(dialog_text_body_call_expected),
-                         HOOK_ADDRESS(DialogTextBodyHook),
-                         &g_original_dialog_body) ||
-        !InstallGameHook(GLYPH_BLIT_HOOK_ADDRESS,
-                         glyph_blit_expected,
-                         sizeof(glyph_blit_expected),
-                         HOOK_ADDRESS(GlyphBlitHook),
-                         &g_original_glyph_blit) ||
-         !InstallGameHook(BINK_FRAME_FUNCTION_ADDRESS,
-                          bink_frame_expected,
-                          sizeof(bink_frame_expected),
-                          HOOK_ADDRESS(BinkFrameHook),
-                          &g_original_bink_frame)) {
+        !WriteCode(MAP_CAMERA_RIGHT_REPOSITION_ADDRESS, camera_right_reposition_replacement,
+                   sizeof(camera_right_reposition_replacement))) {
         return false;
+    }
+    for (size_t i = 0; i < _countof(hooks); ++i) {
+        if (!InstallGameHook(hooks[i].address, hooks[i].expected, hooks[i].size,
+                             hooks[i].hook, hooks[i].original)) return false;
     }
     if (!PatchEffectStride(EFFECT_STRIDE_1_ADDRESS) ||
         !PatchEffectStride(EFFECT_STRIDE_2_ADDRESS) ||
@@ -1315,7 +1240,7 @@ void ApplyEncounterThresholdRate(void) {
     }
     if (IsEncounterStateInvalid(*threshold, *progress)) {
         *progress = 0;
-        if (rate == 0 || !g_encounter_map_enabled) {
+        if (rate == 0) {
             *threshold = 0;
             return;
         }
@@ -1548,14 +1473,6 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
         }
     }
 
-    if (message == ENCOUNTER_FEEDBACK_MESSAGE) {
-        KillTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID);
-        if (InterlockedCompareExchange(&g_window_proc_installed, 0, 0) == WINDOW_PROC_INSTALLED &&
-            InterlockedCompareExchange(&g_title_restore_due, 0, 0) == 0) {
-            SetWindowTextW(window, g_original_window_title);
-        }
-        return 0;
-    }
     if (message == WM_TIMER && w_param == ENCOUNTER_FEEDBACK_TIMER_ID) {
         LONG due = InterlockedCompareExchange(&g_title_restore_due, 0, 0);
         if (due != 0 && (LONG)(GetTickCount() - (DWORD)due) >= 0) {
@@ -1566,7 +1483,8 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
         return 0;
     }
 
-    if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) &&
+    if (g_dynamic_encounter_rate &&
+        (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) &&
         (GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
         (l_param & (1u << 30)) == 0) {
         size_t index = FindEncounterRateIndex(GetEncounterRate());
@@ -1635,16 +1553,18 @@ static bool InstallRuntimeWindowProcedure(void) {
 }
 
 __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
-    g_scale4 = LoadScale4();
-    g_windowed = LoadBool(L"Windowed", false);
-    g_widescreen = LoadBool(L"Widescreen", false);
-    g_cursor_lock = LoadBool(L"CursorLock", false);
+    wchar_t ini[MAX_PATH] = L"";
+    if (!GetConfigPath(ini, _countof(ini))) ini[0] = L'\0';
+    g_scale4 = LoadScale4(ini);
+    g_windowed = LoadIniBool(ini, L"Display", L"Windowed", false);
+    g_widescreen = g_windowed && LoadIniBool(ini, L"Display", L"Widescreen", false);
+    g_cursor_lock = g_windowed && LoadIniBool(ini, L"Display", L"CursorLock", false);
     g_shader_enabled = g_windowed && ShaderLoadConfig(g_instance, L"CastlePatches.ini");
     g_previous_exception_filter = SetUnhandledExceptionFilter(RuntimeUnhandledExceptionFilter);
-    g_experience_multiplier = LoadMultiplier(L"ExperienceMultiplier");
-    g_money_multiplier = LoadMultiplier(L"MoneyMultiplier");
-    g_dynamic_encounter_rate = LoadPatchBool(L"DynamicEncounterRate", false);
-    g_frame_pacing = LoadPatchBool(L"FramePacing60", true);
+    g_experience_multiplier = LoadMultiplier(ini, L"ExperienceMultiplier");
+    g_money_multiplier = LoadMultiplier(ini, L"MoneyMultiplier");
+    g_dynamic_encounter_rate = LoadIniBool(ini, L"Patches", L"DynamicEncounterRate", false);
+    g_frame_pacing = LoadIniBool(ini, L"Patches", L"FramePacing60", true);
     if (MH_Initialize() != MH_OK) return 243;
     if (g_frame_pacing && !InstallFramePacingHooks()) return 246;
     DWORD settlement_result = InstallSettlementHooks();
@@ -1653,11 +1573,10 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
         DWORD encounter_result = InstallEncounterHooks();
         if (encounter_result != 1) return encounter_result;
     }
-    if (g_widescreen) {
-        if (!g_windowed || !InstallWidescreenHooks()) return 241;
-    }
+    if (g_widescreen && !InstallWidescreenHooks()) return 241;
     if (g_windowed && !InstallWindowedHooks()) return 244;
-    if (!g_windowed && LoadBool(L"FullscreenVSync", false) && !InstallFullscreenVblankHook()) return 245;
+    if (!g_windowed && LoadIniBool(ini, L"Display", L"FullscreenVSync", false) &&
+        !InstallFullscreenVblankHook()) return 245;
     if (g_windowed || g_dynamic_encounter_rate || g_frame_pacing) {
         if (!InstallCreateWindowHook()) return 242;
     }
