@@ -35,6 +35,7 @@ Makefile
 
 # Local runtime configuration and diagnostics
 CastlePatches.ini
+SwordmanPatches.ini
 cursor_diagnostics.txt
 *.dmp
 

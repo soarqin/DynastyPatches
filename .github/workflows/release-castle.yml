@@ -28,7 +28,7 @@ jobs:
         id: release_info
         shell: pwsh
         run: |
-          $tagVersion = "${{ github.ref_name }}".Substring("castle-v".Length)
+          $tagVersion = $env:GITHUB_REF_NAME.Substring("castle-v".Length)
           $versionFile = Get-Content "cmake/CastlePatchesVersion.cmake" -Raw
           if ($versionFile -notmatch 'set\(CASTLEPATCHES_VERSION "([^"]+)"\)') {
             throw "Unable to read the CastlePatches version."
@@ -42,7 +42,7 @@ jobs:
         run: cmake -S . -B build-win32 -G "Visual Studio 18 2026" -A Win32
 
       - name: Build Win32 release
-        run: cmake --build build-win32 --config Release --parallel
+        run: cmake --build build-win32 --config Release --target CastlePatches --parallel
 
       - name: Extract release notes
         shell: pwsh
@@ -75,4 +75,5 @@ jobs:
         with:
           name: 幽城幻剑录 补丁工具 ${{ steps.release_info.outputs.version }}
           body_path: release-notes.md
-          files: CastlePatches-*-win32.zip
+          files: CastlePatches-${{ steps.release_info.outputs.version }}-win32.zip
+          fail_on_unmatched_files: true
