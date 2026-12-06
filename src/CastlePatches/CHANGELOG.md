@@ -4,6 +4,19 @@
 
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，并采用[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] - 2026-12-06
+
+### 新增
+
+- 窗口模式支持与 cnc-ddraw 兼容的单通道 GLSL 着色器，可在「画面设置」中选择 `.glsl` 文件。着色器加载失败时恢复原有缩放。
+
+### 修复
+
+- 修复全屏模式开启垂直同步时的调用错误。
+- 仅在启用「动态调整遇敌率」时响应 `Ctrl+F10`、`Ctrl+F11` 和 `Ctrl+F12`。
+- 关闭窗口模式时忽略宽屏和鼠标锁定设置，修复这些设置导致的全屏启动失败或鼠标被锁定的问题。
+- 修复通过文件选择对话框选择游戏时，启动器的工作目录可能被改变的问题。
+
 ## [0.2.1] - 2026-11-28
 
 ### 新增
@@ -44,6 +57,7 @@
 - 提供 Castle 游戏补丁启动器，以及配套的 32 位运行时模块。
 - 支持窗口模式、鼠标锁定、战斗结算倍率等运行时补丁。
 
+[0.3.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.2.1...castle-v0.3.0
 [0.2.1]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.2.0...castle-v0.2.1
 [0.2.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.1.0...castle-v0.2.0
 [0.1.0]: https://github.com/soarqin/DynastyPatches/releases/tag/castle-v0.1.0
