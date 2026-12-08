@@ -61,7 +61,7 @@ SwordmanPatches 的版本由 `cmake/SwordmanPatchesVersion.cmake` 管理，变�
 
 在「画面设置」的「GLSL 着色器」中选择一个 `.glsl` 文件。Castle 需先开启「窗口模式」。Swordman 在游戏自身的窗口模式下可使用着色器，适用于固定大小和可调整大小的窗口。点击「清除」可恢复原有缩放。更改在下次启动游戏时生效。
 
-着色器采用 [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) 兼容的单通道格式，文件需包含由 `VERTEX` 和 `FRAGMENT` 区分的两段代码。着色器读取缩放前的游戏画面，并按窗口绘制区域尺寸输出。Swordman 的 Bink 影片沿用原有绘制路径。驱动或着色器加载失败时，游戏继续使用原有缩放，错误记录在启动器同目录的 `CastlePatches.shader.log` 或 `SwordmanPatches.shader.log`。
+着色器采用 [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) 兼容格式，文件需包含由 `VERTEX` 和 `FRAGMENT` 区分的两段代码。使用 FSR 或 xBRZ 等双通道着色器时，保留同目录下的配套 `.glsl.pass1` 文件，在启动器中选择主 `.glsl` 文件。文件名以 `bilinear.glsl` 结尾时使用双线性纹理过滤。着色器读取缩放前的游戏画面，并按窗口绘制区域尺寸输出。Swordman 的 Bink 影片沿用原有绘制路径。驱动或着色器加载失败时，游戏继续使用原有缩放，错误记录在启动器同目录的 `CastlePatches.shader.log` 或 `SwordmanPatches.shader.log`。
 
 将 `CastlePatches.exe` 与 `CastleRuntime.dll` 放在同一目录，启动后选择需要的补丁并点击启动按钮。程序会优先查找当前目录下的 `RPG.exe`、`exe/RPG.exe` 和 `Castle/exe/RPG.exe`；均未找到时提供文件选择。
 

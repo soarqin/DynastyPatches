@@ -20,6 +20,13 @@
 #define GL_BGRA                   0x80E1
 #define GL_UNSIGNED_SHORT_5_6_5   0x8363
 #define GL_UNSIGNED_SHORT_1_5_5_5_REV 0x8366
+#define GL_TEXTURE0               0x84C0
+#define GL_TEXTURE1               0x84C1
+#define GL_ARRAY_BUFFER           0x8892
+#define GL_STATIC_DRAW            0x88E4
+#define GL_FRAMEBUFFER            0x8D40
+#define GL_COLOR_ATTACHMENT0      0x8CE0
+#define GL_FRAMEBUFFER_COMPLETE   0x8CD5
 
 #define SHADER_GL_FUNCTIONS(X) \
     X(GLuint, CreateShader, (GLenum)) \
@@ -41,26 +48,53 @@
     X(void, UniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat *)) \
     X(GLint, GetAttribLocation, (GLuint, const char *)) \
     X(void, EnableVertexAttribArray, (GLuint)) \
+    X(void, DisableVertexAttribArray, (GLuint)) \
     X(void, VertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) \
-    X(void, VertexAttrib4f, (GLuint, GLfloat, GLfloat, GLfloat, GLfloat))
+    X(void, VertexAttrib4f, (GLuint, GLfloat, GLfloat, GLfloat, GLfloat)) \
+    X(void, ActiveTexture, (GLenum)) \
+    X(void, GenBuffers, (GLsizei, GLuint *)) \
+    X(void, BindBuffer, (GLenum, GLuint)) \
+    X(void, BufferData, (GLenum, ptrdiff_t, const void *, GLenum))
+
+#define FRAMEBUFFER_GL_FUNCTIONS(X) \
+    X(void, GenFramebuffers, (GLsizei, GLuint *)) \
+    X(void, BindFramebuffer, (GLenum, GLuint)) \
+    X(void, FramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) \
+    X(GLenum, CheckFramebufferStatus, (GLenum))
 
 #define DECLARE_GL(type, name, args) static type (APIENTRY *gl##name) args;
 SHADER_GL_FUNCTIONS(DECLARE_GL)
+FRAMEBUFFER_GL_FUNCTIONS(DECLARE_GL)
 #undef DECLARE_GL
 
 static const wchar_t kWindowClass[] = L"DynastyPatches.GlslOutput";
 static HINSTANCE g_instance;
 static wchar_t g_path[MAX_PATH], g_log_path[MAX_PATH];
 static bool g_failed;
+static bool g_core_trial;
+
+typedef struct {
+    GLuint program;
+    GLint vertex, tex_coord, color;
+    GLint input_size, texture_size, output_size, frame_count, original_size;
+} ShaderPass;
+
+typedef struct {
+    ShaderPass first, second;
+    GLuint vertices, texture, intermediate, framebuffer;
+    GLint max_viewport[2];
+    GLint max_texture;
+    int width, height;
+    int intermediate_width, intermediate_height;
+    bool second_upscales, core_profile;
+} ShaderRenderer;
 
 static struct {
     HWND window, parent;
     HDC dc;
     HGLRC context;
     LONG client_width, client_height;
-    GLuint program;
-    GLint input_size, texture_size, output_size, frame_count;
-    int width, height;
+    ShaderRenderer gl;
     uint32_t frame;
     uint8_t *rows;
     size_t rows_capacity;
@@ -79,7 +113,7 @@ static bool ShaderError(const char *reason, const char *details) {
     _snprintf_s(message, sizeof(message), _TRUNCATE, "GLSL [%s] %s\r\n%s\r\n",
                 path, reason, details ? details : "");
     OutputDebugStringA(message);
-    if (*g_log_path) {
+    if (*g_log_path && !g_core_trial) {
         HANDLE file = CreateFileW(g_log_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                   NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if (file != INVALID_HANDLE_VALUE) {
@@ -111,8 +145,8 @@ bool ShaderLoadConfig(HINSTANCE instance, const wchar_t *ini_name) {
     return true;
 }
 
-static char *ReadShaderSource(void) {
-    HANDLE file = CreateFileW(g_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+static char *ReadShaderSource(const wchar_t *path) {
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) return NULL;
     LARGE_INTEGER size;
@@ -133,7 +167,7 @@ static char *ReadShaderSource(void) {
     return text;
 }
 
-static const char *AfterVersionLine(const char *text) {
+static const char *FindVersionNumber(const char *text) {
     /* A #version directive may follow whitespace and comments. */
     for (;;) {
         while (isspace((unsigned char)*text)) ++text;
@@ -149,19 +183,25 @@ static const char *AfterVersionLine(const char *text) {
     }
     if (*text++ != '#') return NULL;
     while (*text == ' ' || *text == '\t') ++text;
-    if (strncmp(text, "version", 7) != 0 || !isspace((unsigned char)text[7])) return NULL;
-    return text + strcspn(text, "\r\n");
+    if (strncmp(text, "version", 7) != 0 || (text[7] != ' ' && text[7] != '\t')) return NULL;
+    text += 7;
+    while (*text == ' ' || *text == '\t') ++text;
+    return text;
 }
 
 static GLuint CompileStage(GLenum type, const char *text) {
-    const char *version_end = AfterVersionLine(text);
+    const char *number = FindVersionNumber(text);
+    const char *version_end = number ? number + strcspn(number, "\r\n") : NULL;
+    bool upgrade = g_gl.gl.core_profile && number &&
+                   (strncmp(number, "130", 3) == 0 || strncmp(number, "140", 3) == 0) &&
+                   (number[3] == '\0' || isspace((unsigned char)number[3]));
     const char *parts[] = {
-        version_end ? text : "#version 130",
+        upgrade || !number ? (g_gl.gl.core_profile ? "#version 150" : "#version 130") : text,
         type == GL_VERTEX_SHADER ? "\n#define VERTEX 1\n" : "\n#define FRAGMENT 1\n",
         version_end ? version_end : text,
     };
     GLint lengths[] = {
-        version_end ? (GLint)(version_end - text) : -1, -1, -1,
+        version_end && !upgrade ? (GLint)(version_end - text) : -1, -1, -1,
     };
     GLuint shader = glCreateShader(type);
     if (!shader) {
@@ -182,8 +222,8 @@ static GLuint CompileStage(GLenum type, const char *text) {
     return 0;
 }
 
-static GLuint BuildProgram(void) {
-    char *file = ReadShaderSource();
+static GLuint BuildProgram(const wchar_t *path) {
+    char *file = ReadShaderSource(path);
     if (!file) {
         ShaderError("Cannot read the GLSL source. Use a text file of at most 2 MiB.", NULL);
         return 0;
@@ -223,71 +263,124 @@ static PROC GlProc(const char *name) {
     return address > 3 && address != UINTPTR_MAX ? proc : NULL;
 }
 
-static GLint Uniform(const char *name, const char *legacy_name) {
-    GLint location = glGetUniformLocation(g_gl.program, name);
-    return location >= 0 ? location : glGetUniformLocation(g_gl.program, legacy_name);
+static GLint Uniform(GLuint program, const char *name, const char *legacy_name) {
+    GLint location = glGetUniformLocation(program, name);
+    return location >= 0 ? location : glGetUniformLocation(program, legacy_name);
 }
 
-static void SetVertexAttribute(GLint location, const GLfloat *data) {
-    if (location < 0) return;
-    glVertexAttribPointer((GLuint)location, 2, GL_FLOAT, GL_FALSE, 0, data);
-    glEnableVertexAttribArray((GLuint)location);
+static bool InitPass(ShaderPass *pass, const wchar_t *path) {
+    GLuint program = BuildProgram(path);
+    if (!program) return false;
+    pass->program = program;
+    pass->vertex = glGetAttribLocation(program, "VertexCoord");
+    if (pass->vertex < 0) pass->vertex = glGetAttribLocation(program, "a_position");
+    if (pass->vertex < 0) return ShaderError("The shader has no supported vertex position attribute.", NULL);
+    pass->tex_coord = glGetAttribLocation(program, "TexCoord");
+    if (pass->tex_coord < 0) pass->tex_coord = glGetAttribLocation(program, "a_texCoord");
+    pass->color = glGetAttribLocation(program, "COLOR");
+    if (pass->color < 0) pass->color = glGetAttribLocation(program, "Color");
+
+    static const GLfloat identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    glUseProgram(program);
+    glUniformMatrix4fv(Uniform(program, "MVPMatrix", "rubyMVPMatrix"), 1, GL_FALSE, identity);
+    glUniform1i(Uniform(program, "Texture", "rubyTexture"), 0);
+    glUniform1i(Uniform(program, "FrameDirection", "rubyFrameDirection"), 1);
+    glUniform1i(glGetUniformLocation(program, "PassPrev2Texture"), 1);
+    pass->original_size = glGetUniformLocation(program, "PassPrev2TextureSize");
+    pass->frame_count = Uniform(program, "FrameCount", "rubyFrameCount");
+    pass->input_size = Uniform(program, "InputSize", "rubyInputSize");
+    pass->texture_size = Uniform(program, "TextureSize", "rubyTextureSize");
+    pass->output_size = Uniform(program, "OutputSize", "rubyOutputSize");
+    return true;
+}
+
+static bool ContainsIgnoreCaseW(const wchar_t *text, const wchar_t *needle) {
+    size_t length = wcslen(needle);
+    for (; *text; ++text)
+        if (_wcsnicmp(text, needle, length) == 0) return true;
+    return false;
+}
+
+static void InitTexture(GLuint *texture, GLint filter) {
+    glGenTextures(1, texture);
+    glBindTexture(GL_TEXTURE_2D, *texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
 static bool InitShader(void) {
 #define LOAD_GL(type, name, args) \
     { \
         PROC proc = GlProc("gl" #name); \
-        if (!proc) return ShaderError("The OpenGL driver does not support GLSL.", NULL); \
+        if (!proc) return ShaderError("The OpenGL driver lacks a required GLSL function.", "gl" #name); \
         memcpy(&gl##name, &proc, sizeof(proc)); \
     }
     SHADER_GL_FUNCTIONS(LOAD_GL)
-#undef LOAD_GL
+    if (g_gl.gl.core_profile) {
+        void (APIENTRY *gen_arrays)(GLsizei, GLuint *);
+        void (APIENTRY *bind_array)(GLuint);
+        PROC gen = GlProc("glGenVertexArrays"), bind = GlProc("glBindVertexArray");
+        if (!gen || !bind) return ShaderError("Cannot create a Core vertex array.", NULL);
+        memcpy(&gen_arrays, &gen, sizeof(gen));
+        memcpy(&bind_array, &bind, sizeof(bind));
+        GLuint array = 0;
+        gen_arrays(1, &array);
+        bind_array(array);
+    }
 
     BOOL (WINAPI *swap_interval)(int);
-    PROC proc = GlProc("wglSwapIntervalEXT");
-    memcpy(&swap_interval, &proc, sizeof(proc));
+    PROC swap_proc = GlProc("wglSwapIntervalEXT");
+    memcpy(&swap_interval, &swap_proc, sizeof(swap_proc));
     if (swap_interval) swap_interval(0);
 
-    g_gl.program = BuildProgram();
-    if (!g_gl.program) return false;
-    glUseProgram(g_gl.program);
-
-    static const GLfloat positions[] = {-1, 1, -1, -1, 1, 1, 1, -1};
-    static const GLfloat tex_coords[] = {0, 0, 0, 1, 1, 0, 1, 1};
-    GLint vertex = glGetAttribLocation(g_gl.program, "VertexCoord");
-    if (vertex < 0) vertex = glGetAttribLocation(g_gl.program, "a_position");
-    GLint tex_coord = glGetAttribLocation(g_gl.program, "TexCoord");
-    if (tex_coord < 0) tex_coord = glGetAttribLocation(g_gl.program, "a_texCoord");
-    SetVertexAttribute(vertex, positions);
-    SetVertexAttribute(tex_coord, tex_coords);
-    GLint color = glGetAttribLocation(g_gl.program, "COLOR");
-    if (color < 0) color = glGetAttribLocation(g_gl.program, "Color");
-    if (color >= 0) glVertexAttrib4f((GLuint)color, 1, 1, 1, 1);
-
-    static const GLfloat identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    glUniformMatrix4fv(Uniform("MVPMatrix", "rubyMVPMatrix"), 1, GL_FALSE, identity);
-    glUniform1i(Uniform("Texture", "rubyTexture"), 0);
-    glUniform1i(Uniform("FrameDirection", "rubyFrameDirection"), 1);
-    g_gl.frame_count = Uniform("FrameCount", "rubyFrameCount");
-    g_gl.input_size = Uniform("InputSize", "rubyInputSize");
-    g_gl.texture_size = Uniform("TextureSize", "rubyTextureSize");
-    g_gl.output_size = Uniform("OutputSize", "rubyOutputSize");
-
+    if (!InitPass(&g_gl.gl.first, g_path)) return false;
+    const wchar_t *name = g_path;
+    for (const wchar_t *p = g_path; *p; ++p)
+        if (*p == L'\\' || *p == L'/') name = p + 1;
     static const wchar_t bilinear[] = L"bilinear.glsl";
-    size_t length = wcslen(g_path), suffix = ARRAYSIZE(bilinear) - 1;
-    bool is_bilinear = length >= suffix &&
-                       (length == suffix || g_path[length - suffix - 1] == L'\\' || g_path[length - suffix - 1] == L'/') &&
-                       _wcsicmp(g_path + length - suffix, bilinear) == 0;
+    size_t length = wcslen(name), suffix = ARRAYSIZE(bilinear) - 1;
+    bool is_bilinear = length >= suffix && _wcsicmp(name + length - suffix, bilinear) == 0;
     GLint filter = is_bilinear ? GL_LINEAR : GL_NEAREST;
-    GLuint texture = 0;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    wchar_t companion[MAX_PATH + ARRAYSIZE(L".pass1")];
+    swprintf_s(companion, ARRAYSIZE(companion), L"%ls.pass1", g_path);
+    DWORD attributes = GetFileAttributesW(companion);
+    if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        FRAMEBUFFER_GL_FUNCTIONS(LOAD_GL)
+        if (!InitPass(&g_gl.gl.second, companion)) return false;
+        g_gl.gl.second_upscales = _wcsicmp(name, L"xbrz-freescale-multipass.glsl") == 0 ||
+                                  ContainsIgnoreCaseW(name, L"-pass1scale");
+        glGenFramebuffers(1, &g_gl.gl.framebuffer);
+        InitTexture(&g_gl.gl.intermediate, filter);
+    } else {
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            DWORD error = GetLastError();
+            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+                return ShaderError("Cannot check for the companion .pass1 shader.", NULL);
+        }
+        if (_wcsicmp(name, L"xbrz-freescale-multipass.glsl") == 0)
+            return ShaderError("The xBRZ shader requires its companion .pass1 file.", NULL);
+    }
+#undef LOAD_GL
+
+    static const GLfloat quad[] = {
+        /* Screen pass: top row (v=0) at y=+1, bottom row (v=1) at y=-1. */
+        -1, 1, -1, -1, 1, 1, 1, -1,
+        /* Offscreen pass: keep row 0 at FBO y=0 (v=0) for the second pass. */
+        -1, -1, -1, 1, 1, -1, 1, 1,
+        /* Shared texture coordinates. */
+        0, 0, 0, 1, 1, 0, 1, 1,
+    };
+    glGenBuffers(1, &g_gl.gl.vertices);
+    glBindBuffer(GL_ARRAY_BUFFER, g_gl.gl.vertices);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+    InitTexture(&g_gl.gl.texture, filter);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glGetIntegerv(GL_MAX_VIEWPORT_DIMS, g_gl.gl.max_viewport);
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &g_gl.gl.max_texture);
+    glDisable(GL_DITHER);
     return glGetError() == GL_NO_ERROR || ShaderError("Cannot initialize the GLSL renderer.", NULL);
 }
 
@@ -350,6 +443,51 @@ static void RestoreContext(CurrentContext previous) {
     if (!wglMakeCurrent(previous.dc, previous.context)) wglMakeCurrent(NULL, NULL);
 }
 
+static bool NeedsCoreProfile(void) {
+    const char *version = (const char *)glGetString(GL_VERSION);
+    if (!version || version[0] < '0' || version[0] > '9' || version[1] != '.') return false;
+    int major = version[0] - '0';
+    int minor = (version[2] >= '0' && version[2] <= '9') ? version[2] - '0' : 0;
+    return major < 3 || (major == 3 && minor < 2);
+}
+
+static bool InitContext(void) {
+    if (!NeedsCoreProfile()) return InitShader();
+    typedef HGLRC (WINAPI *CreateContextAttribsFn)(HDC, HGLRC, const int *);
+    PROC proc = GlProc("wglCreateContextAttribsARB");
+    if (!proc) return InitShader();
+    CreateContextAttribsFn create;
+    memcpy(&create, &proc, sizeof(proc));
+    const int attributes[] = {
+        0x2091, 3, 0x2092, 2, /* WGL_CONTEXT_MAJOR_VERSION_ARB, WGL_CONTEXT_MINOR_VERSION_ARB */
+        0x2094, 2, 0x9126, 1, /* WGL_CONTEXT_FLAGS_ARB, WGL_CONTEXT_PROFILE_MASK_ARB */
+        0,
+    };
+    HGLRC core = create(g_gl.dc, NULL, attributes);
+    if (!core) return InitShader();
+    if (!wglMakeCurrent(g_gl.dc, core)) {
+        wglDeleteContext(core);
+        if (!wglMakeCurrent(g_gl.dc, g_gl.context))
+            return ShaderError("Cannot restore the compatibility OpenGL context.", NULL);
+        return InitShader();
+    }
+    g_gl.gl.core_profile = g_core_trial = true;
+    bool initialized = InitShader();
+    g_core_trial = false;
+    if (initialized) {
+        wglDeleteContext(g_gl.context);
+        g_gl.context = core;
+        return true;
+    }
+    bool restored = wglMakeCurrent(g_gl.dc, g_gl.context) != FALSE;
+    if (!restored) wglMakeCurrent(NULL, NULL);
+    wglDeleteContext(core);
+    if (!restored) return ShaderError("Cannot restore the compatibility OpenGL context.", NULL);
+    g_gl.gl = (ShaderRenderer){0};
+    g_failed = false;
+    return InitShader();
+}
+
 static bool BeginFrame(HWND window, RECT *client, CurrentContext *previous) {
     if (!*g_path || g_failed || !IsWindowVisible(window) || IsIconic(window) ||
         GetWindowThreadProcessId(window, NULL) != GetCurrentThreadId() ||
@@ -369,7 +507,7 @@ static bool BeginFrame(HWND window, RECT *client, CurrentContext *previous) {
         RestoreContext(*previous);
         return ShaderError("Cannot activate the OpenGL context.", NULL);
     }
-    if (g_gl.program || InitShader()) return true;
+    if (g_gl.gl.first.program || InitContext()) return true;
     RestoreContext(*previous);
     return false;
 }
@@ -379,6 +517,8 @@ static bool UploadFrame(const void *bits, int width, int height, LONG pitch, boo
     if (!bits || width <= 0 || height <= 0 || stride < (int64_t)width * 2 ||
         (pitch % 2) != 0 || stride / 2 > INT_MAX ||
         (height > 1 && stride > PTRDIFF_MAX / (height - 1))) return false;
+    if (width > g_gl.gl.max_texture || height > g_gl.gl.max_texture)
+        return ShaderError("The game frame is larger than the OpenGL texture limit.", NULL);
 
     size_t row_size = (size_t)width * 2;
     if (pitch < 0) {
@@ -398,35 +538,106 @@ static bool UploadFrame(const void *bits, int width, int height, LONG pitch, boo
 
     GLenum format = rgb565 ? GL_RGB : GL_BGRA;
     GLenum type = rgb565 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_SHORT_1_5_5_5_REV;
-    if (width != g_gl.width || height != g_gl.height) {
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_gl.gl.texture);
+    if (width != g_gl.gl.width || height != g_gl.gl.height) {
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, format, type, NULL);
-        g_gl.width = width;
-        g_gl.height = height;
+        g_gl.gl.width = width;
+        g_gl.gl.height = height;
     }
     glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)(stride / 2));
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, format, type, bits);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     return glGetError() == GL_NO_ERROR || ShaderError("Cannot upload the game frame.", NULL);
 }
 
-static bool FinishFrame(CurrentContext previous, bool uploaded, const RECT *client, const RECT *destination) {
-    bool presented = false;
-    if (uploaded) {
-        if (!destination) destination = client;
-        LONG width = destination->right - destination->left;
-        LONG height = destination->bottom - destination->top;
-        if (width > 0 && height > 0) {
-            /* A custom fragment shader may discard pixels anywhere in the viewport. */
-            glClear(GL_COLOR_BUFFER_BIT);
-            glViewport(destination->left, client->bottom - destination->bottom, width, height);
-            glUniform2f(g_gl.input_size, (GLfloat)g_gl.width, (GLfloat)g_gl.height);
-            glUniform2f(g_gl.texture_size, (GLfloat)g_gl.width, (GLfloat)g_gl.height);
-            glUniform2f(g_gl.output_size, (GLfloat)width, (GLfloat)height);
-            glUniform1i(g_gl.frame_count, (GLint)(++g_gl.frame & INT_MAX));
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-            presented = glGetError() == GL_NO_ERROR && SwapBuffers(g_gl.dc) != FALSE;
-            if (!presented) ShaderError("Cannot present the GLSL frame.", NULL);
-        }
+static void DrawPass(const ShaderPass *pass, int input_width, int input_height,
+                     LONG output_width, LONG output_height, GLint frame, bool offscreen) {
+    glUseProgram(pass->program);
+    glUniform2f(pass->input_size, (GLfloat)input_width, (GLfloat)input_height);
+    glUniform2f(pass->texture_size, (GLfloat)input_width, (GLfloat)input_height);
+    glUniform2f(pass->output_size, (GLfloat)output_width, (GLfloat)output_height);
+    glUniform2f(pass->original_size, (GLfloat)g_gl.gl.width, (GLfloat)g_gl.gl.height);
+    glUniform1i(pass->frame_count, frame);
+    glVertexAttribPointer((GLuint)pass->vertex, 2, GL_FLOAT, GL_FALSE, 0,
+                          offscreen ? (const void *)(8 * sizeof(GLfloat)) : NULL);
+    glEnableVertexAttribArray((GLuint)pass->vertex);
+    if (pass->tex_coord >= 0) {
+        glVertexAttribPointer((GLuint)pass->tex_coord, 2, GL_FLOAT, GL_FALSE, 0,
+                              (const void *)(16 * sizeof(GLfloat)));
+        glEnableVertexAttribArray((GLuint)pass->tex_coord);
     }
+    if (pass->color >= 0) glVertexAttrib4f((GLuint)pass->color, 1, 1, 1, 1);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray((GLuint)pass->vertex);
+    if (pass->tex_coord >= 0) glDisableVertexAttribArray((GLuint)pass->tex_coord);
+}
+
+static bool PrepareIntermediate(int width, int height) {
+    if (width == g_gl.gl.intermediate_width && height == g_gl.gl.intermediate_height) return true;
+    if (width > g_gl.gl.max_texture || height > g_gl.gl.max_texture)
+        return ShaderError("The intermediate GLSL target exceeds the OpenGL texture limit.", NULL);
+    glBindTexture(GL_TEXTURE_2D, g_gl.gl.intermediate);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_gl.gl.framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_gl.gl.intermediate, 0);
+    bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (!complete || glGetError() != GL_NO_ERROR)
+        return ShaderError("Cannot prepare the intermediate GLSL frame buffer.", NULL);
+    g_gl.gl.intermediate_width = width;
+    g_gl.gl.intermediate_height = height;
+    return true;
+}
+
+static bool DrawFrame(const RECT *client, const RECT *destination) {
+    LONG width = destination->right - destination->left;
+    LONG height = destination->bottom - destination->top;
+    if (width <= 0 || height <= 0) return false;
+    if (width > g_gl.gl.max_viewport[0] || height > g_gl.gl.max_viewport[1])
+        return ShaderError("The output is larger than the OpenGL viewport limit.", NULL);
+
+    GLint frame = (GLint)(++g_gl.frame & INT_MAX);
+    int input_width = g_gl.gl.width, input_height = g_gl.gl.height;
+    const ShaderPass *pass = &g_gl.gl.first;
+    if (g_gl.gl.second.program) {
+        int intermediate_width = g_gl.gl.second_upscales ? input_width : (int)width;
+        int intermediate_height = g_gl.gl.second_upscales ? input_height : (int)height;
+        if (!PrepareIntermediate(intermediate_width, intermediate_height)) return false;
+        glBindFramebuffer(GL_FRAMEBUFFER, g_gl.gl.framebuffer);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, g_gl.gl.texture);
+        glViewport(0, 0, intermediate_width, intermediate_height);
+        glClear(GL_COLOR_BUFFER_BIT);
+        /* Keep the first row at texture coordinate zero for the second pass. */
+        DrawPass(pass, input_width, input_height, width, height, frame, true);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, g_gl.gl.texture);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, g_gl.gl.intermediate);
+        input_width = intermediate_width;
+        input_height = intermediate_height;
+        pass = &g_gl.gl.second;
+    }
+    /* A custom fragment shader may discard pixels anywhere in the viewport. */
+    glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(destination->left, client->bottom - destination->bottom, width, height);
+    DrawPass(pass, input_width, input_height, width, height, frame, false);
+    if (g_gl.gl.second.program) {
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0);
+    }
+    return (glGetError() == GL_NO_ERROR && SwapBuffers(g_gl.dc)) ||
+           ShaderError("Cannot present the GLSL frame.", NULL);
+}
+
+static bool FinishFrame(CurrentContext previous, bool uploaded, const RECT *client, const RECT *destination) {
+    bool presented = uploaded && DrawFrame(client, destination ? destination : client);
     RestoreContext(previous);
     if (presented && !(GetWindowLongPtrW(g_gl.window, GWL_STYLE) & WS_VISIBLE))
         ShowWindow(g_gl.window, SW_SHOWNA);
@@ -435,6 +646,8 @@ static bool FinishFrame(CurrentContext previous, bool uploaded, const RECT *clie
 
 bool ShaderPresentSurface(HWND window, LPDIRECTDRAWSURFACE4 surface,
                           const RECT *source, const RECT *destination) {
+    if (source && (source->left < 0 || source->top < 0 ||
+                   source->left >= source->right || source->top >= source->bottom)) return false;
     RECT client;
     CurrentContext previous;
     if (!surface || !BeginFrame(window, &client, &previous)) return false;
@@ -449,7 +662,8 @@ bool ShaderPresentSurface(HWND window, LPDIRECTDRAWSURFACE4 surface,
         bool rgb565 = pixel->dwRBitMask == 0xF800 && pixel->dwGBitMask == 0x07E0;
         bool rgb555 = pixel->dwRBitMask == 0x7C00 && pixel->dwGBitMask == 0x03E0;
         if ((pixel->dwFlags & DDPF_RGB) && pixel->dwRGBBitCount == 16 && pixel->dwBBitMask == 0x001F &&
-            (rgb565 || rgb555) && desc.dwWidth <= INT_MAX && desc.dwHeight <= INT_MAX) {
+            (rgb565 || rgb555) && desc.dwWidth <= INT_MAX && desc.dwHeight <= INT_MAX &&
+            (!source || ((DWORD)source->right <= desc.dwWidth && (DWORD)source->bottom <= desc.dwHeight))) {
             int width = source ? source->right - source->left : (int)desc.dwWidth;
             int height = source ? source->bottom - source->top : (int)desc.dwHeight;
             uploaded = UploadFrame(desc.lpSurface, width, height, desc.lPitch, rgb565);

@@ -895,9 +895,11 @@ static HRESULT __fastcall RuntimePresent(void *renderer, void *unused_edx) {
     if (g_shader_enabled) {
         LPDIRECTDRAWSURFACE4 back =
             *(LPDIRECTDRAWSURFACE4 const *)((const uint8_t *)renderer + RENDERER_BACK_SURFACE_OFFSET);
-        RECT source = {0, 0, GAME_CLIENT_WIDTH, GAME_CLIENT_HEIGHT}, viewport;
+        RECT source = {0, 0, g_widescreen && !bink_frame ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH,
+                       GAME_CLIENT_HEIGHT};
+        RECT viewport;
         if ((!bink_frame || GetFixedViewport(window, &viewport)) &&
-            ShaderPresentSurface(window, back, bink_frame ? &source : NULL, bink_frame ? &viewport : NULL))
+            ShaderPresentSurface(window, back, &source, bink_frame ? &viewport : NULL))
             return DD_OK;
         ShaderHide();
     }
