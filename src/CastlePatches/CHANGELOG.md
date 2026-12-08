@@ -4,6 +4,18 @@
 
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，并采用[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.1] - 2026-12-08
+
+### 新增
+
+- 窗口模式支持 FSR、xBRZ 等与 cnc-ddraw 兼容的双通道 GLSL 着色器。在启动器中选择主 `.glsl` 文件，并将配套的 `.glsl.pass1` 文件放在同一目录。
+
+### 修复
+
+- 改善 GLSL 着色器与部分 OpenGL 驱动的兼容性。
+- 文件名以 `bilinear.glsl` 结尾的着色器使用双线性纹理过滤。
+- 修正窗口模式下 GLSL 着色器的取样范围，使其与普通和宽屏模式各自的有效画面尺寸一致。
+
 ## [0.3.0] - 2026-12-06
 
 ### 新增
@@ -57,6 +69,7 @@
 - 提供 Castle 游戏补丁启动器，以及配套的 32 位运行时模块。
 - 支持窗口模式、鼠标锁定、战斗结算倍率等运行时补丁。
 
+[0.3.1]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.3.0...castle-v0.3.1
 [0.3.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.2.1...castle-v0.3.0
 [0.2.1]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.2.0...castle-v0.2.1
 [0.2.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.1.0...castle-v0.2.0
