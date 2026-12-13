@@ -58,9 +58,13 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 #define GetKeyState TestKeyState
 #define QueryPerformanceCounter TestPerformanceCounter
 #define QueryPerformanceFrequency TestPerformanceFrequency
+#define ShaderPresentSurface TestShaderPresentSurface
+#define ShaderHide TestShaderHide
 #define DllMain CastleTestDllMain
 #include "../runtime/runtime_dll.c"
 #undef DllMain
+#undef ShaderHide
+#undef ShaderPresentSurface
 #undef GetTickCount
 #undef GetKeyState
 #undef QueryPerformanceCounter
@@ -219,7 +223,7 @@ static void Setup(bool rgb565) {
     g_test_tick = 1000;
     g_logic_updated = false;
     g_map_frame = g_map_frame_suppressed = g_frame_upload_prepared = 0;
-    g_map_active = g_cursor_map_active = g_bink_frame = 0;
+    g_map_active = g_cursor_map_active = 0;
     g_suppressed_ui_sprite = 0;
     g_factory_opcode = UINT32_MAX;
     g_test_mode[1] = WIDESCREEN_CLIENT_WIDTH;
@@ -535,13 +539,13 @@ static void TestSystemCursor(void) {
     TestCursorInput input = {0};
     g_original_ui_cursor_draw = TestDrawCursor;
     g_test_globals.renderer = 0;
-    g_windowed = true;
+    g_display_mode = CASTLE_WINDOWED;
     g_cursor_lock = false;
     CheckCursorDraw(&input, 100, 100, -1);
     g_cursor_lock = true;
     CheckCursorDraw(&input, 100, 100, 100);
     g_cursor_lock = false;
-    g_windowed = false;
+    g_display_mode = CASTLE_FULLSCREEN;
 
     g_original_map_sprite_draw = TestDrawMapSprite;
     g_test_globals.cursor_sprite = (uintptr_t)g_test_sprites[0];
@@ -571,6 +575,31 @@ static void TestBattleCapture(void) {
         g_test_scene[MAP_SCENE_RENDER_SUPPRESSED_OFFSET] = 1;
         PrepareWidescreenFrame();
     }
+}
+
+static void TestCursorOutputSize(void) {
+    Setup(true);
+    static const struct { int height, size; DWORD hotspot; } outputs[] = {
+        {1080, 9, 6}, {2160, 18, 13}, {1000, 8, 6},
+    };
+    /* A single pixel three places above and left of the hotspot gives a
+       4x4 sprite. Reuse it to exercise the cache across monitor changes. */
+    for (size_t i = 0; i < _countof(outputs); ++i) {
+        REQUIRE(BeginWindowedCursorFrame((uintptr_t)g_test_renderer, 100, 100));
+        size_t pixel = (BORDER_Y + 97) * PITCH + BORDER_X + 97;
+        WindowedCursorPixels(false)[pixel] = WindowedCursorPixels(true)[pixel] = 0xF800;
+        EndWindowedCursorFrame();
+        PresentWindowedCursor(NULL, outputs[i].height);
+        ICONINFO icon;
+        BITMAP bitmap;
+        REQUIRE(GetIconInfo(GetWindowedCursor(), &icon));
+        REQUIRE(GetObjectW(icon.hbmColor, sizeof(bitmap), &bitmap) == sizeof(bitmap));
+        REQUIRE(bitmap.bmWidth == outputs[i].size && bitmap.bmHeight == outputs[i].size);
+        REQUIRE(icon.xHotspot == outputs[i].hotspot && icon.yHotspot == outputs[i].hotspot);
+        DeleteObject(icon.hbmMask);
+        DeleteObject(icon.hbmColor);
+    }
+    ReleaseWindowedCursor();
 }
 
 static void TestLogicPacing(void) {
@@ -612,21 +641,24 @@ static BOOL WINAPI WriteTestScreenCursor(int x, int y) {
     return TRUE;
 }
 
+static const struct { uint32_t scale2; LONG width, wide_width, height; } sizes[] = {
+    {2, 640, 864, 480}, {3, 960, 1280, 720}, {4, 1280, 1712, 960},
+    {5, 1600, 2144, 1200}, {6, 1920, 2560, 1440}, {7, 1440, 1920, 1080},
+};
+
 static void TestScaledWindow(void) {
-    static const struct { uint32_t scale4; LONG width, height; } sizes[] = {
-        {4, 864, 480}, {6, 1280, 720}, {8, 1712, 960},
-        {10, 2144, 1200}, {12, 2560, 1440}, {9, 1920, 1080},
-    };
     HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0,
                                   NULL, NULL, GetModuleHandleW(NULL), NULL);
     REQUIRE(window != NULL);
+    g_display_mode = CASTLE_WINDOWED;
     g_widescreen = true;
+    REQUIRE(CastleScale4(1) == 4 && CastleScale4(8) == 4);
     for (size_t i = 0; i < _countof(sizes); ++i) {
         RECT client;
-        g_scale4 = sizes[i].scale4;
+        g_scale4 = CastleScale4(sizes[i].scale2);
         ResizeGameWindow(window);
         REQUIRE(GetClientRect(window, &client));
-        REQUIRE(client.right == sizes[i].width && client.bottom == sizes[i].height);
+        REQUIRE(client.right == sizes[i].wide_width && client.bottom == sizes[i].height);
     }
 
     WriteRuntimeWindow(window);
@@ -648,8 +680,337 @@ static void TestScaledWindow(void) {
     ResizeGameWindow(window);
     RECT client;
     REQUIRE(GetClientRect(window, &client) && client.right == 1440 && client.bottom == 1080);
+    origin = (POINT){0};
+    REQUIRE(ClientToScreen(window, &origin));
+    g_test_screen_cursor = (POINT){origin.x - 1, origin.y};
+    REQUIRE(RuntimeGetCursorPos(&point) && point.x == -1 && point.y == -1);
+    g_display_mode = CASTLE_FULLSCREEN;
     WriteRuntimeWindow(NULL);
     REQUIRE(DestroyWindow(window));
+}
+
+static struct {
+    SIZE screen;
+    SIZE supported;
+    DWORD bits;
+    int attempts, clears, blits, flips;
+    RECT dest, source, bars[2];
+    HRESULT blit_result;
+} g_display;
+
+static HRESULT WINAPI ReadTestMode(LPDIRECTDRAW4 draw, LPDDSURFACEDESC2 desc) {
+    (void)draw;
+    REQUIRE(desc->dwSize == sizeof(*desc));
+    desc->dwWidth = g_display.screen.cx;
+    desc->dwHeight = g_display.screen.cy;
+    return DD_OK;
+}
+
+static HRESULT WINAPI TryTestMode(LPDIRECTDRAW4 draw, DWORD width, DWORD height, DWORD bits,
+                                  DWORD frequency, DWORD flags) {
+    (void)draw;
+    REQUIRE(frequency == 0 && flags == 0);
+    ++g_display.attempts;
+    if (width != (DWORD)g_display.supported.cx || height != (DWORD)g_display.supported.cy ||
+        bits != g_display.bits) return DDERR_UNSUPPORTEDMODE;
+    g_display.screen = g_display.supported;
+    return DD_OK;
+}
+
+static IDirectDrawSurface4 g_test_surface;
+static struct {
+    LPDIRECTDRAWSURFACE4 surface;
+    RECT source, dest;
+    int calls, hides;
+    bool success, vsync;
+} g_shader;
+
+bool TestShaderPresentSurface(HWND window, LPDIRECTDRAWSURFACE4 surface,
+                              const RECT *source, const RECT *destination, bool vsync) {
+    REQUIRE(window == ReadRuntimeWindow() && source);
+    g_shader.surface = surface;
+    g_shader.source = *source;
+    g_shader.dest = destination ? *destination : (RECT){0};
+    g_shader.vsync = vsync;
+    ++g_shader.calls;
+    return g_shader.success;
+}
+
+void TestShaderHide(void) {
+    ++g_shader.hides;
+}
+
+static HRESULT WINAPI TestDisplayBlit(LPDIRECTDRAWSURFACE4 back, LPRECT dest,
+                                      LPDIRECTDRAWSURFACE4 frame, LPRECT source,
+                                      DWORD flags, LPDDBLTFX fx) {
+    REQUIRE(back != NULL && back != &g_test_surface);
+    if (flags & DDBLT_COLORFILL) {
+        REQUIRE(!frame && dest && !IsRectEmpty(dest) && !source);
+        REQUIRE(fx && fx->dwSize == sizeof(*fx) && !fx->dwFillColor);
+        g_display.bars[g_display.clears++ % 2] = *dest;
+        return DD_OK;
+    }
+    REQUIRE(frame == &g_test_surface && source && dest && flags == DDBLT_WAIT);
+    g_display.source = *source;
+    g_display.dest = *dest;
+    ++g_display.blits;
+    return g_display.blit_result;
+}
+
+static HRESULT __fastcall TestFullscreenFlip(void *renderer) {
+    REQUIRE(renderer == g_test_renderer && g_display.blits == g_display.flips + 1);
+    ++g_display.flips;
+    return DD_OK;
+}
+
+static IDirectDraw4Vtbl draw_methods = {.GetDisplayMode = ReadTestMode, .SetDisplayMode = TryTestMode};
+static IDirectDraw4 draw = {&draw_methods};
+static IDirectDrawSurface4Vtbl back_methods = {.Blt = TestDisplayBlit};
+static IDirectDrawSurface4 back = {&back_methods};
+
+static void SetupDisplay(CastleDisplayMode mode, bool shader) {
+    Setup(true);
+    memset(&g_display, 0, sizeof(g_display));
+    memset(&g_shader, 0, sizeof(g_shader));
+    g_display_mode = mode;
+    g_widescreen = g_fullscreen_vsync = g_cursor_lock = false;
+    g_shader_enabled = g_shader.success = shader;
+    g_original_present = TestFullscreenFlip;
+    g_original_get_cursor_pos = ReadTestScreenCursor;
+    g_original_set_cursor_pos = WriteTestScreenCursor;
+    if (mode == CASTLE_FULLSCREEN) {
+        SetTestPointer(g_test_renderer, RENDERER_BACK_SURFACE_OFFSET, &back);
+        SetTestPointer(g_test_renderer, RENDERER_OFFSCREEN_SURFACE_OFFSET, &g_test_surface);
+    } else {
+        SetTestPointer(g_test_renderer, RENDERER_PRIMARY_SURFACE_OFFSET, &back);
+        SetTestPointer(g_test_renderer, RENDERER_BACK_SURFACE_OFFSET, &g_test_surface);
+    }
+}
+
+static void TestFullscreen(void) {
+    SetupDisplay(CASTLE_FULLSCREEN, false);
+    POINT point;
+    REQUIRE(RuntimeSetCursorPos(77, 88) && RuntimeGetCursorPos(&point) && point.x == 77 && point.y == 88);
+    WriteRuntimeWindow(GetDesktopWindow());
+    for (int wide = 0; wide < 2; ++wide) {
+        g_widescreen = wide != 0;
+        for (size_t i = 0; i < _countof(sizes); ++i) {
+            LONG width = wide ? sizes[i].wide_width : sizes[i].width;
+            RECT full = {0, 0, width, sizes[i].height};
+            g_scale4 = CastleScale4(sizes[i].scale2);
+            g_display.supported = (SIZE){width, sizes[i].height};
+            g_display.bits = 16;
+            g_display.attempts = 0;
+            REQUIRE(SetFullscreenMode(&draw) == DD_OK && g_display.attempts == 1);
+            REQUIRE(EqualRect(&g_fullscreen.viewport, &full));
+            REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_display.clears == 0);
+            REQUIRE(EqualRect(&g_display.dest, &full));
+            REQUIRE(g_display.source.right == (wide ? 864 : 640) && g_display.source.bottom == 480);
+        }
+    }
+    REQUIRE(g_display.flips == 12);
+    g_scale4 = 8;
+    g_display.attempts = 0;
+    g_display.screen = g_display.supported = (SIZE){3440, 1440};
+    g_display.bits = 32;
+    REQUIRE(SetFullscreenMode(&draw) == DD_OK && g_display.attempts == 4);
+    RECT map = {440, 0, 3000, 1440}, video = {760, 0, 2680, 1440};
+    REQUIRE(EqualRect(&g_fullscreen.viewport, &map));
+    REQUIRE(PresentFrame(g_test_renderer, TRUE) == DD_OK && g_display.clears == 2);
+    REQUIRE(EqualRect(&g_display.dest, &video) && g_display.source.right == 640);
+    RECT left = {0, 0, 760, 1440}, right = {2680, 0, 3440, 1440};
+    REQUIRE(EqualRect(&g_display.bars[0], &left) && EqualRect(&g_display.bars[1], &right));
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_display.clears == 4);
+    REQUIRE(EqualRect(&g_display.dest, &map) && g_display.source.right == 864);
+    left.right = 440;
+    right.left = 3000;
+    REQUIRE(EqualRect(&g_display.bars[0], &left) && EqualRect(&g_display.bars[1], &right));
+
+    g_cursor_map_active = 1;
+    g_test_screen_cursor = (POINT){439, 500};
+    REQUIRE(RuntimeGetCursorPos(&point) && point.x == -1 && point.y == -1);
+    g_test_screen_cursor = (POINT){440, 0};
+    REQUIRE(RuntimeGetCursorPos(&point) && point.x == 0 && point.y == 0);
+    g_test_screen_cursor = (POINT){2999, 1439};
+    REQUIRE(RuntimeGetCursorPos(&point) && point.x == 863 && point.y == 479);
+    g_cursor_map_active = 0;
+    REQUIRE(RuntimeGetCursorPos(&point) && point.x == -1 && point.y == -1);
+    REQUIRE(RuntimeSetCursorPos(0, 0) && g_test_screen_cursor.x == 772);
+    REQUIRE(RuntimeGetCursorPos(&point) && point.x == 0 && point.y == 0);
+    REQUIRE(RuntimeSetCursorPos(639, 479) && RuntimeGetCursorPos(&point) && point.x == 639 && point.y == 479);
+
+    g_display.screen = g_display.supported = (SIZE){1024, 768};
+    REQUIRE(SetFullscreenMode(&draw) == DD_OK);
+    RECT letterbox = {0, 96, 1024, 672};
+    REQUIRE(EqualRect(&g_fullscreen.viewport, &letterbox));
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_display.clears == 6);
+    RECT top = {0, 0, 1024, 96}, bottom = {0, 672, 1024, 768};
+    REQUIRE(EqualRect(&g_display.bars[0], &top) && EqualRect(&g_display.bars[1], &bottom));
+    g_test_screen_cursor = (POINT){512, 95};
+    REQUIRE(RuntimeGetCursorPos(&point) && point.x == -1 && point.y == -1);
+    REQUIRE(RuntimeSetCursorPos(320, 1) && RuntimeGetCursorPos(&point) && point.x == 320 && point.y == 1);
+
+    /* Neither the requested size nor the desktop mode is available. */
+    g_display.supported = (SIZE){640, 480};
+    g_display.attempts = 0;
+    REQUIRE(SetFullscreenMode(&draw) == DD_OK && g_display.attempts == 6);
+    REQUIRE(RuntimeSetCursorPos(320, 479) && g_test_screen_cursor.y == 419);
+    REQUIRE(PtInRect(&g_fullscreen.viewport, g_test_screen_cursor));
+
+    g_widescreen = false;
+    g_display.screen = g_display.supported = (SIZE){1920, 1080};
+    REQUIRE(SetFullscreenMode(&draw) == DD_OK);
+    RECT normal = {240, 0, 1680, 1080};
+    REQUIRE(EqualRect(&g_fullscreen.viewport, &normal));
+    REQUIRE(RuntimeSetCursorPos(0, 0) && g_test_screen_cursor.x == 240);
+    REQUIRE(RuntimeSetCursorPos(639, 479) && RuntimeGetCursorPos(&point) && point.x == 639 && point.y == 479);
+    g_display.screen = g_display.supported = (SIZE){1441, 1080};
+    REQUIRE(SetFullscreenMode(&draw) == DD_OK);
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_display.clears == 7);
+    RECT edge = {1440, 0, 1441, 1080};
+    REQUIRE(EqualRect(&g_display.bars[0], &edge));
+    g_display.blit_result = DDERR_SURFACELOST;
+    int flips = g_display.flips;
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DDERR_SURFACELOST && g_display.flips == flips);
+    g_display.supported = (SIZE){0};
+    REQUIRE(SetFullscreenMode(&draw) == DDERR_UNSUPPORTEDMODE);
+    g_display.screen = (SIZE){640, 480};
+    g_display.attempts = 0;
+    REQUIRE(SetFullscreenMode(&draw) == DDERR_UNSUPPORTEDMODE && g_display.attempts == 4);
+    g_original_present = NULL;
+    WriteRuntimeWindow(NULL);
+}
+
+static void TestFullscreenShader(void) {
+    SetupDisplay(CASTLE_FULLSCREEN, true);
+    WriteRuntimeWindow(GetDesktopWindow());
+
+    g_scale4 = 4;
+    g_display.bits = 32;
+    g_display.supported = (SIZE){640, 480};
+    REQUIRE(SetFullscreenMode(&draw) == DD_OK && g_display.attempts == 1);
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_shader.calls == 1);
+    RECT normal = {0, 0, 640, 480};
+    REQUIRE(g_shader.surface == &g_test_surface && !g_shader.vsync);
+    REQUIRE(EqualRect(&g_shader.source, &normal) && EqualRect(&g_shader.dest, &normal));
+
+    g_widescreen = g_fullscreen_vsync = true;
+    g_scale4 = 8;
+    g_display.screen = g_display.supported = (SIZE){3440, 1440};
+    REQUIRE(SetFullscreenMode(&draw) == DD_OK);
+    RECT wide = {0, 0, 864, 480}, map = {440, 0, 3000, 1440}, video = {760, 0, 2680, 1440};
+    REQUIRE(PresentFrame(g_test_renderer, TRUE) == DD_OK && g_shader.calls == 2);
+    REQUIRE(EqualRect(&g_shader.source, &normal) && EqualRect(&g_shader.dest, &video));
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_shader.calls == 3);
+    REQUIRE(g_shader.surface == &g_test_surface && g_shader.vsync);
+    REQUIRE(EqualRect(&g_shader.source, &wide) && EqualRect(&g_shader.dest, &map));
+    REQUIRE(!g_display.clears && !g_display.blits && !g_display.flips && !g_shader.hides);
+
+    /* A failed pass must hide the GL window and present that same frame via DirectDraw. */
+    g_shader.success = false;
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_shader.hides == 1);
+    REQUIRE(EqualRect(&g_display.source, &wide) && EqualRect(&g_display.dest, &map));
+    REQUIRE(PresentFrame(g_test_renderer, TRUE) == DD_OK && g_shader.hides == 2);
+    REQUIRE(EqualRect(&g_display.source, &normal) && EqualRect(&g_display.dest, &video));
+    REQUIRE(g_display.flips == 2 && g_display.clears == 4);
+
+    WriteRuntimeWindow(NULL);
+}
+
+static void TestWindowedPresentation(void) {
+    SetupDisplay(CASTLE_WINDOWED, true);
+    g_widescreen = g_cursor_lock = true;
+    HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 10, 20, 1280, 720,
+                                  NULL, NULL, GetModuleHandleW(NULL), NULL);
+    REQUIRE(window != NULL);
+    WriteRuntimeWindow(window);
+    RECT normal = {0, 0, 640, 480}, wide = {0, 0, 864, 480};
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_shader.calls == 1);
+    REQUIRE(g_shader.surface == &g_test_surface && !g_shader.vsync && IsRectEmpty(&g_shader.dest));
+    REQUIRE(EqualRect(&g_shader.source, &wide) && !g_display.flips);
+    g_shader.success = false;
+    REQUIRE(PresentFrame(g_test_renderer, TRUE) == DD_OK && g_display.clears == 2);
+    RECT movie = {160, 0, 1120, 720}, left = {0, 0, 160, 720}, right = {1120, 0, 1280, 720};
+    REQUIRE(EqualRect(&g_shader.dest, &movie));
+    POINT origin = {0};
+    REQUIRE(ClientToScreen(window, &origin));
+    OffsetRect(&movie, origin.x, origin.y);
+    OffsetRect(&left, origin.x, origin.y);
+    OffsetRect(&right, origin.x, origin.y);
+    REQUIRE(EqualRect(&g_display.dest, &movie) && EqualRect(&g_display.source, &normal));
+    REQUIRE(EqualRect(&g_display.bars[0], &left) && EqualRect(&g_display.bars[1], &right));
+    REQUIRE(DestroyWindow(window));
+    g_display_mode = CASTLE_FULLSCREEN;
+    g_shader_enabled = g_widescreen = g_cursor_lock = false;
+    g_original_present = NULL;
+    WriteRuntimeWindow(NULL);
+}
+
+static void TestBorderless(void) {
+    SetupDisplay(CASTLE_BORDERLESS, false);
+    g_scale4 = 4;
+    REQUIRE(UsesDisplayHooks());
+    HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 640, 480,
+                                  NULL, NULL, GetModuleHandleW(NULL), NULL);
+    REQUIRE(window != NULL);
+    WriteRuntimeWindow(window);
+    MONITORINFO monitor = {.cbSize = sizeof(monitor)};
+    REQUIRE(GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor));
+    RECT actual;
+    for (size_t i = 0; i < _countof(sizes); ++i) {
+        g_scale4 = CastleScale4(sizes[i].scale2);
+        ResizeGameWindow(window);
+        REQUIRE(GetWindowRect(window, &actual) && EqualRect(&actual, &monitor.rcMonitor));
+    }
+
+    /* Vary the client size and origin without changing the desktop. */
+    static const struct { LONG width, height; bool wide; RECT viewport; } cases[] = {
+        {1920, 1080, false, {240, 0, 1680, 1080}},
+        {1920, 1080, true, {0, 0, 1920, 1080}},
+        {3440, 1440, true, {440, 0, 3000, 1440}},
+        {1024, 768, true, {0, 96, 1024, 672}},
+        {1080, 1920, false, {0, 555, 1080, 1365}},
+    };
+    for (size_t i = 0; i < _countof(cases); ++i) {
+        g_widescreen = cases[i].wide;
+        REQUIRE(MoveWindow(window, 17, 31, cases[i].width, cases[i].height, FALSE));
+        POINT origin = {0}, point;
+        REQUIRE(ClientToScreen(window, &origin));
+        RECT expected = cases[i].viewport;
+        OffsetRect(&expected, origin.x, origin.y);
+        g_shader_enabled = false;
+        int clears = g_display.clears;
+        REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
+        REQUIRE(EqualRect(&g_display.dest, &expected));
+        REQUIRE(g_display.source.right == (g_widescreen ? 864 : 640));
+        REQUIRE(g_display.clears - clears == (expected.left == origin.x && expected.top == origin.y ? 0 : 2));
+        g_shader_enabled = g_shader.success = true;
+        REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
+        REQUIRE(EqualRect(&g_shader.dest, &cases[i].viewport) && EqualRect(&g_shader.source, &g_display.source));
+        REQUIRE(g_shader.surface == &g_test_surface && !g_shader.vsync);
+        g_cursor_map_active = 1;
+        g_test_screen_cursor = (POINT){expected.left - 1, expected.top};
+        REQUIRE(RuntimeGetCursorPos(&point) && point.x == -1 && point.y == -1);
+        g_test_screen_cursor = (POINT){expected.left, expected.top - 1};
+        REQUIRE(RuntimeGetCursorPos(&point) && point.x == -1 && point.y == -1);
+        g_test_screen_cursor = (POINT){expected.left, expected.top};
+        REQUIRE(RuntimeGetCursorPos(&point) && point.x == 0 && point.y == 0);
+        g_cursor_map_active = 0;
+        REQUIRE(RuntimeSetCursorPos(320, 240) && PtInRect(&expected, g_test_screen_cursor));
+        REQUIRE(RuntimeGetCursorPos(&point) && point.x == 320 && point.y == 240);
+    }
+    REQUIRE(MoveWindow(window, 0, 0, 1920, 1080, FALSE));
+    g_shader.success = false;
+    g_widescreen = true;
+    REQUIRE(PresentFrame(g_test_renderer, TRUE) == DD_OK && g_shader.hides == 1);
+    REQUIRE(g_display.source.right == 640 && EqualRect(&g_shader.dest, &cases[0].viewport));
+    REQUIRE(EqualRect(&g_display.dest, &g_shader.dest));
+    REQUIRE(!g_display.attempts && !g_display.flips);
+    REQUIRE(DestroyWindow(window));
+    WriteRuntimeWindow(NULL);
+    g_display_mode = CASTLE_FULLSCREEN;
+    g_shader_enabled = g_widescreen = false;
+    g_original_present = NULL;
 }
 
 static int g_test_wndproc_calls;
@@ -659,7 +1020,7 @@ static LRESULT CALLBACK TestOriginalWindowProc(HWND window, UINT message, WPARAM
     return 42;
 }
 
-static void TestEncounterHotkeyGating(void) {
+static void TestWindowHotkeys(void) {
     g_test_ctrl_state = INT16_MIN;
     g_dynamic_encounter_rate = false;
     g_encounter_rate_percent = 100;
@@ -667,8 +1028,19 @@ static void TestEncounterHotkeyGating(void) {
     g_test_wndproc_calls = 0;
     REQUIRE(RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F11, 0) == 42);
     REQUIRE(g_test_wndproc_calls == 1 && g_encounter_rate_percent == 100);
-    g_original_window_proc = NULL;
     g_test_ctrl_state = 0;
+    g_display_mode = CASTLE_FULLSCREEN;
+    g_scale4 = 8;
+    REQUIRE(RuntimeWindowProcedure(NULL, WM_SYSKEYUP, VK_RETURN, 0) == 0);
+    REQUIRE(g_test_wndproc_calls == 1);
+    g_scale4 = 4;
+    REQUIRE(RuntimeWindowProcedure(NULL, WM_SYSKEYUP, VK_RETURN, 0) == 42);
+    REQUIRE(g_test_wndproc_calls == 2);
+    g_display_mode = CASTLE_BORDERLESS;
+    REQUIRE(RuntimeWindowProcedure(NULL, WM_SYSKEYUP, VK_RETURN, 0) == 0);
+    REQUIRE(g_test_wndproc_calls == 2);
+    g_display_mode = CASTLE_FULLSCREEN;
+    g_original_window_proc = NULL;
 }
 
 static void TestWindowClassAtom(void) {
@@ -699,12 +1071,17 @@ int main(void) {
     TestDialogSprites(true);
     TestUiCursorBounds();
     TestSystemCursor();
+    TestCursorOutputSize();
     TestBattleCapture();
     TestLogicPacing();
     TestScaledWindow();
+    TestFullscreen();
+    TestFullscreenShader();
+    TestWindowedPresentation();
+    TestBorderless();
     TestWindowClassAtom();
-    TestEncounterHotkeyGating();
-    puts("Castle runtime transition, cursor, pacing, and window tests passed; no game code executed");
+    TestWindowHotkeys();
+    puts("Castle transition, cursor, pacing, window and fullscreen tests passed; no game code executed");
     return 0;
 }
 
@@ -719,9 +1096,10 @@ TEST_ASM_STUB(ScriptBattleCaptureHook)
 TEST_ASM_STUB(DialogTextNameHook)
 TEST_ASM_STUB(DialogTextBodyHook)
 TEST_ASM_STUB(GlyphBlitHook)
-TEST_ASM_STUB(BinkFrameHook)
+TEST_ASM_STUB(FullscreenModeHook)
 TEST_ASM_STUB(BinkPresentCallHook)
 TEST_ASM_STUB(FullscreenVblankHook)
+TEST_ASM_STUB(ShutdownScenePopHook)
 TEST_ASM_STUB(ExperienceGainHook)
 TEST_ASM_STUB(ExperienceDisplayHook)
 TEST_ASM_STUB(MoneyGainHook)

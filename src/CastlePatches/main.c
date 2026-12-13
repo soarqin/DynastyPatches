@@ -24,22 +24,26 @@ enum { BASIC, RULES, DISPLAY };
 enum {
     ID_NO_CD, ID_MINGYU_FIX, ID_RESISTANCE_FIX, ID_ANYWHERE_SAVE,
     ID_MAX_GROWTH, ID_MAX_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE,
-    ID_WINDOWED, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN, ID_SHADER
+    ID_DISPLAY_MODE, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN, ID_SHADER
 };
 
 static const LauncherPage pages[] = {
     {L"基础补丁", L"启动游戏时，所选补丁会写入本次游戏进程。"},
     {L"成长与遇敌", L"动态遇敌率热键：Ctrl+F10 恢复 100%，Ctrl+F11 降低，Ctrl+F12 提高。"},
-    {L"画面设置", L"窗口模式支持窗口倍率、鼠标锁定、宽屏地图和 GLSL 着色器。"},
+    {L"画面设置", L"窗口化全屏使用屏幕分辨率，画面等比居中，空白处补黑边。"},
 };
 
-static const wchar_t *const scales[] = {
-    L"1×（640 × 480）", L"1.5×（960 × 720）", L"2×（1280 × 960）",
-    L"2.25×（1440 × 1080）", L"2.5×（1600 × 1200）", L"3×（1920 × 1440）",
+static const wchar_t *const display_modes[] = {
+    [CASTLE_FULLSCREEN] = L"独占全屏",
+    [CASTLE_WINDOWED] = L"窗口",
+    [CASTLE_BORDERLESS] = L"窗口化全屏",
 };
+static const LauncherRange display_range = {CASTLE_FULLSCREEN, CASTLE_BORDERLESS, display_modes};
+static void FormatScale(uint32_t scale2, wchar_t *text, size_t capacity);
 static const uint32_t scale_ini_values[] = {2, 3, 4, CASTLE_SCALE2_225, 5, 6};
-_Static_assert(_countof(scales) == _countof(scale_ini_values), "Each scale needs an INI value");
-static const LauncherRange scale_range = {0, _countof(scales) - 1, scales, scale_ini_values};
+static const LauncherRange scale_range = {
+    .last = _countof(scale_ini_values) - 1, .ini_values = scale_ini_values, .format_label = FormatScale,
+};
 static const LauncherRange multiplier_range = {1, 10, NULL};
 
 static LauncherOption settings[] = {
@@ -49,16 +53,28 @@ static LauncherOption settings[] = {
     [ID_ANYWHERE_SAVE] = {BASIC, L"随时存档", L"Patches", L"AnywhereSave", 1},
     [ID_MAX_GROWTH] = {RULES, L"最大成长", L"Patches", L"MaxGrowth"},
     [ID_MAX_LOOT] = {RULES, L"最大掉宝", L"Patches", L"MaxLoot"},
-    [ID_EXP_MULTIPLIER] = {RULES, L"经验倍率", L"Patches", L"ExperienceMultiplier", 1, &multiplier_range},
-    [ID_MONEY_MULTIPLIER] = {RULES, L"金钱倍率", L"Patches", L"MoneyMultiplier", 1, &multiplier_range},
-    [ID_DYNAMIC_ENCOUNTER_RATE] = {RULES, L"动态调整遇敌率", L"Patches", L"DynamicEncounterRate"},
-    [ID_WINDOWED] = {DISPLAY, L"窗口模式（修正鼠标坐标）", L"Display", L"Windowed"},
-    [ID_SCALE] = {DISPLAY, L"窗口倍率", L"Display", L"Scale2", 0, &scale_range, &settings[ID_WINDOWED]},
-    [ID_CURSOR_LOCK] = {DISPLAY, L"锁定鼠标在窗口内", L"Display", L"CursorLock", 0, NULL, &settings[ID_WINDOWED]},
-    [ID_WIDESCREEN] = {DISPLAY, L"宽屏地图（864 × 480）", L"Display", L"Widescreen", 0, NULL, &settings[ID_WINDOWED]},
-    [ID_SHADER] = {.page = DISPLAY, .label = L"GLSL 着色器",
-                   .depends_on = &settings[ID_WINDOWED], .shader_picker = true},
+    [ID_EXP_MULTIPLIER] = {RULES, L"经验倍率", L"Patches", L"ExperienceMultiplier", 1, &multiplier_range, .runtime_ini = true},
+    [ID_MONEY_MULTIPLIER] = {RULES, L"金钱倍率", L"Patches", L"MoneyMultiplier", 1, &multiplier_range, .runtime_ini = true},
+    [ID_DYNAMIC_ENCOUNTER_RATE] = {RULES, L"动态调整遇敌率", L"Patches", L"DynamicEncounterRate", .runtime_ini = true},
+    [ID_DISPLAY_MODE] = {DISPLAY, L"显示模式", L"Display", L"Windowed", CASTLE_FULLSCREEN, &display_range,
+                         .runtime_ini = true},
+    [ID_SCALE] = {DISPLAY, L"分辨率倍率", L"Display", L"Scale2", 0, &scale_range,
+                  .depends_on = &settings[ID_DISPLAY_MODE], .runtime_ini = true, .disabled_value = CASTLE_BORDERLESS},
+    [ID_CURSOR_LOCK] = {DISPLAY, L"锁定鼠标在窗口内", L"Display", L"CursorLock",
+                        .depends_on = &settings[ID_DISPLAY_MODE], .runtime_ini = true},
+    [ID_WIDESCREEN] = {DISPLAY, L"宽屏地图", L"Display", L"Widescreen", .runtime_ini = true},
+    [ID_SHADER] = {.page = DISPLAY, .label = L"GLSL 着色器", .shader_picker = true},
 };
+
+static void FormatScale(uint32_t scale2, wchar_t *text, size_t capacity) {
+    if (!LauncherOptionEnabled(&settings[ID_SCALE])) {
+        wcscpy_s(text, capacity, L"跟随屏幕");
+        return;
+    }
+    uint32_t scale4 = CastleScale4(scale2);
+    SIZE size = CastleOutputSize(scale4, settings[ID_WIDESCREEN].value != 0);
+    swprintf_s(text, capacity, L"%g×（%ld × %ld）", scale4 / 4.0, size.cx, size.cy);
+}
 
 typedef struct PatchSite {
     uint32_t address;
@@ -72,19 +88,6 @@ typedef struct PatchGroup {
     const PatchSite *sites;
     size_t count;
 } PatchGroup;
-
-typedef struct LaunchOptions {
-    bool no_cd;
-    bool mingyu_fix;
-    bool resistance_fix;
-    bool anywhere_save;
-    bool max_growth;
-    bool max_loot;
-    bool windowed;
-    uint32_t experience_multiplier;
-    uint32_t money_multiplier;
-    bool dynamic_encounter_rate;
-} LaunchOptions;
 
 static DWORD g_runtime_start_result;
 
@@ -349,23 +352,29 @@ static bool InjectRuntimeDll(HANDLE process) {
     return true;
 }
 
-static void ApplySelectedPatches(HANDLE process,
-                                 const LaunchOptions *options) {
-    const PatchGroup *groups[6];
-    size_t count = 0;
-
-    if (options->no_cd) groups[count++] = &kNoCdGroup;
-    if (options->mingyu_fix) groups[count++] = &kMingyuGroup;
-    if (options->resistance_fix) groups[count++] = &kResistanceGroup;
-    if (options->anywhere_save) groups[count++] = &kAnywhereSaveGroup;
-    if (options->max_growth) groups[count++] = &kMaxGrowthGroup;
-    if (options->max_loot) groups[count++] = &kMaxLootGroup;
-    for (size_t index = 0; index < count; ++index) {
+static void ApplySelectedPatches(HANDLE process) {
+    static const PatchGroup *const groups[] = {
+        [ID_NO_CD] = &kNoCdGroup, [ID_MINGYU_FIX] = &kMingyuGroup,
+        [ID_RESISTANCE_FIX] = &kResistanceGroup, [ID_ANYWHERE_SAVE] = &kAnywhereSaveGroup,
+        [ID_MAX_GROWTH] = &kMaxGrowthGroup, [ID_MAX_LOOT] = &kMaxLootGroup,
+    };
+    for (size_t index = 0; index < _countof(groups); ++index) {
         /* These patches are intentionally best-effort.  A disk image may
            already contain one of them from an earlier offline patcher; the
            runtime process can still start with the remaining selections. */
-        (void)ApplyPatchGroup(process, groups[index]);
+        if (groups[index] && settings[index].value) (void)ApplyPatchGroup(process, groups[index]);
     }
+}
+
+static bool NeedsRuntime(void) {
+    for (size_t i = 0; i < _countof(settings); ++i) {
+        const LauncherOption *option = &settings[i];
+        if ((option->runtime_ini || option->shader_picker) && option->value != option->default_value &&
+            LauncherOptionEnabled(option)) return true;
+    }
+    /* FullscreenVSync is an INI-only setting and can be the only active patch. */
+    const wchar_t *ini = LauncherConfigPath();
+    return *ini && GetPrivateProfileIntW(L"Display", L"FullscreenVSync", 0, ini) != 0;
 }
 
 static void Launch(HWND owner) {
@@ -383,18 +392,6 @@ static void Launch(HWND owner) {
     }
 
     if (!LauncherSaveForLaunch()) return;
-    LaunchOptions options = {
-        .no_cd = settings[ID_NO_CD].value != 0,
-        .mingyu_fix = settings[ID_MINGYU_FIX].value != 0,
-        .resistance_fix = settings[ID_RESISTANCE_FIX].value != 0,
-        .anywhere_save = settings[ID_ANYWHERE_SAVE].value != 0,
-        .max_growth = settings[ID_MAX_GROWTH].value != 0,
-        .max_loot = settings[ID_MAX_LOOT].value != 0,
-        .windowed = settings[ID_WINDOWED].value != 0,
-        .experience_multiplier = settings[ID_EXP_MULTIPLIER].value,
-        .money_multiplier = settings[ID_MONEY_MULTIPLIER].value,
-        .dynamic_encounter_rate = settings[ID_DYNAMIC_ENCOUNTER_RATE].value != 0,
-    };
 
     PROCESS_INFORMATION process_info;
     if (!LauncherCreateSuspendedProcess(path, &process_info)) {
@@ -402,11 +399,9 @@ static void Launch(HWND owner) {
         return;
     }
 
-    ApplySelectedPatches(process_info.hProcess, &options);
+    ApplySelectedPatches(process_info.hProcess);
 
-    if ((options.windowed || options.experience_multiplier != 1 || options.money_multiplier != 1 ||
-         options.dynamic_encounter_rate) &&
-        !InjectRuntimeDll(process_info.hProcess)) {
+    if (NeedsRuntime() && !InjectRuntimeDll(process_info.hProcess)) {
         DWORD error = GetLastError();
         TerminateProcess(process_info.hProcess, 1);
         CloseHandle(process_info.hThread);

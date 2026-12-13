@@ -3,11 +3,12 @@ BITS 32
 %include "runtime_hook_addresses.inc"
 
 extern _ApplySurfaceFormat
+extern _SetFullscreenMode
 extern _ApplyWidescreenRendererWidth
 extern _MarkMapFrame
 extern _CaptureCurrentMapBackdrop
 extern _AdjustBattleCapture
-extern _MarkBinkFrame
+extern _PresentFrame
 extern _ApplyEncounterInitialRate
 extern _ApplyEncounterThresholdRate
 
@@ -20,12 +21,11 @@ extern _g_original_script_battle_capture
 extern _g_original_dialog_name
 extern _g_original_dialog_body
 extern _g_original_glyph_blit
-extern _g_original_bink_frame
 extern _g_original_fullscreen_vblank
+extern _g_original_shutdown_scene_pop
 extern _g_original_encounter_initial
 extern _g_experience_multiplier
 extern _g_money_multiplier
-extern _g_runtime_shutting_down
 extern _PrepareFrameTimer
 extern _ShouldRunGameLogic
 extern _g_original_timer_setup
@@ -40,9 +40,10 @@ global _ScriptBattleCaptureHook
 global _DialogTextNameHook
 global _DialogTextBodyHook
 global _GlyphBlitHook
-global _BinkFrameHook
+global _FullscreenModeHook
 global _BinkPresentCallHook
 global _FullscreenVblankHook
+global _ShutdownScenePopHook
 global _ExperienceGainHook
 global _ExperienceDisplayHook
 global _MoneyGainHook
@@ -126,11 +127,14 @@ _GlyphBlitHook:
     xor eax, eax
     ret
 
-_BinkFrameHook:
-    pushad
-    call _MarkBinkFrame
-    popad
-    jmp [_g_original_bink_frame]
+_FullscreenModeHook:
+    ; Replace only the SetDisplayMode call. The renderer descriptor stays
+    ; at the logical resolution and the game checks the HRESULT in eax.
+    push dword [esi]
+    call _SetFullscreenMode
+    add esp, 4
+    mov edx, CASTLE_FULLSCREEN_MODE_CONTINUE_ADDRESS
+    jmp edx
 
 _BinkPresentCallHook:
     ; MH_CreateHook replaces this call site with JMP, so [esp] is the
@@ -140,16 +144,21 @@ _BinkPresentCallHook:
     push dword [esp+4]
     mov eax, CASTLE_BINK_UNLOCK_FUNCTION_ADDRESS
     call eax
-    cmp dword [_g_runtime_shutting_down], 0
-    jne .bink_skip_present
-    mov ecx, esi
-    mov eax, CASTLE_WINDOWED_PRESENT_FUNCTION_ADDRESS
-    call eax
-.bink_skip_present:
+    push 1                  ; Bink frame
+    push esi
+    call _PresentFrame
+    add esp, 8
     pop esi
     add esp, 4
     mov eax, CASTLE_BINK_PRESENT_CONTINUE_ADDRESS
     jmp eax
+
+_ShutdownScenePopHook:
+    ; The teardown loop needs one request per pending scene. The normal
+    ; game tick is already stopped and cannot issue the next request.
+    mov eax, CASTLE_REQUEST_SCENE_POP_ADDRESS
+    call eax
+    jmp [_g_original_shutdown_scene_pop]
 
 _FullscreenVblankHook:
     pushad

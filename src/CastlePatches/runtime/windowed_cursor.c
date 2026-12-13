@@ -1,14 +1,13 @@
 #include "windowed_cursor.h"
 #include "../castle_addresses.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 enum {
     CURSOR_RADIUS = 48,
     CURSOR_DIAMETER = 2 * CURSOR_RADIUS,
     RENDERER_MAX_PIXELS = (WIDESCREEN_CLIENT_WIDTH + 128) * (GAME_CLIENT_HEIGHT + 96),
-    CURSOR_MAX_SCALE = 3,
-    CURSOR_MAX_WIDTH = CURSOR_DIAMETER * CURSOR_MAX_SCALE,
 };
 
 static uint16_t g_black_buffer[RENDERER_MAX_PIXELS];
@@ -22,6 +21,7 @@ static struct {
 static uint32_t g_candidate[CURSOR_DIAMETER][CURSOR_DIAMETER];
 static uint32_t g_pending[CURSOR_DIAMETER][CURSOR_DIAMETER];
 static uint32_t g_displayed[CURSOR_DIAMETER][CURSOR_DIAMETER];
+static int g_displayed_height;
 static RECT g_pending_bounds;
 static bool g_has_pending;
 static HCURSOR g_cursor;
@@ -111,10 +111,11 @@ void EndWindowedCursorFrame(void) {
     }
 }
 
-static HCURSOR CreateSpriteCursor(int scale4) {
+static HCURSOR CreateSpriteCursor(int output_height) {
     const RECT *bounds = &g_pending_bounds;
-    int width = ((bounds->right - bounds->left) * scale4 + 2) / 4;
-    int height = ((bounds->bottom - bounds->top) * scale4 + 2) / 4;
+    int width = MulDiv(bounds->right - bounds->left, output_height, GAME_CLIENT_HEIGHT);
+    int height = MulDiv(bounds->bottom - bounds->top, output_height, GAME_CLIENT_HEIGHT);
+    if (width <= 0 || height <= 0) return NULL;
     BITMAPINFO bitmap = {
         .bmiHeader = {
             .biSize = sizeof(BITMAPINFOHEADER),
@@ -129,24 +130,29 @@ static HCURSOR CreateSpriteCursor(int scale4) {
     HBITMAP color = CreateDIBSection(NULL, &bitmap, DIB_RGB_COLORS, &pixels, NULL, 0);
     if (color == NULL) return NULL;
 
-    uint8_t mask_bits[((CURSOR_MAX_WIDTH + 15) / 16) * 2 * CURSOR_MAX_WIDTH];
+    /* A borderless viewport can exceed the launcher's largest 3x preset. */
     int mask_stride = ((width + 15) / 16) * 2;
-    memset(mask_bits, 0, (size_t)mask_stride * (size_t)height);
+    uint8_t *mask_bits = calloc((size_t)height, (size_t)mask_stride);
+    if (!mask_bits) {
+        DeleteObject(color);
+        return NULL;
+    }
     for (int y = 0; y < height; ++y) {
-        int source_y = bounds->top + y * 4 / scale4;
+        int source_y = bounds->top + y * GAME_CLIENT_HEIGHT / output_height;
         for (int x = 0; x < width; ++x) {
-            int source_x = bounds->left + x * 4 / scale4;
+            int source_x = bounds->left + x * GAME_CLIENT_HEIGHT / output_height;
             uint32_t pixel = g_pending[source_y][source_x];
             ((uint32_t *)pixels)[(size_t)y * (size_t)width + (size_t)x] = pixel;
             if (pixel == 0) mask_bits[y * mask_stride + x / 8] |= (uint8_t)(0x80u >> (x % 8));
         }
     }
     HBITMAP mask = CreateBitmap(width, height, 1, 1, mask_bits);
+    free(mask_bits);
     HCURSOR cursor = NULL;
     if (mask != NULL) {
         ICONINFO icon = {
-            .xHotspot = (DWORD)((CURSOR_RADIUS - bounds->left) * scale4 / 4),
-            .yHotspot = (DWORD)((CURSOR_RADIUS - bounds->top) * scale4 / 4),
+            .xHotspot = (DWORD)((CURSOR_RADIUS - bounds->left) * output_height / GAME_CLIENT_HEIGHT),
+            .yHotspot = (DWORD)((CURSOR_RADIUS - bounds->top) * output_height / GAME_CLIENT_HEIGHT),
             .hbmMask = mask,
             .hbmColor = color,
         };
@@ -166,18 +172,20 @@ static bool IsOverGameClient(HWND window) {
            PtInRect(&client, cursor.ptScreenPos);
 }
 
-void PresentWindowedCursor(HWND window, uint32_t scale4) {
+void PresentWindowedCursor(HWND window, int output_height) {
     if (!g_has_pending) return;
     g_has_pending = false;
-    if (scale4 < 4u || scale4 > 4u * CURSOR_MAX_SCALE ||
-        (g_cursor != NULL && memcmp(g_displayed, g_pending, sizeof(g_displayed)) == 0)) {
+    if (output_height <= 0 ||
+        (g_cursor != NULL && g_displayed_height == output_height &&
+         memcmp(g_displayed, g_pending, sizeof(g_displayed)) == 0)) {
         return;
     }
 
-    HCURSOR cursor = CreateSpriteCursor((int)scale4);
+    HCURSOR cursor = CreateSpriteCursor(output_height);
     if (cursor == NULL) return;
     HCURSOR previous = g_cursor;
     g_cursor = cursor;
+    g_displayed_height = output_height;
     memcpy(g_displayed, g_pending, sizeof(g_displayed));
     if (IsOverGameClient(window)) {
         SetCursor(cursor);

@@ -19,6 +19,7 @@ configure_file(../CastlePatchesVersion.rc.in CastleRuntimeVersion.rc @ONLY)
 
 add_library(CastleRuntime SHARED
     runtime_dll.c
+    display_mode.c
     windowed_cursor.c
     widescreen_backdrop.c
     widescreen_transition.c

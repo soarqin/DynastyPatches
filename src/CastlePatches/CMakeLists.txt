@@ -21,6 +21,8 @@ add_executable(CastlePatches WIN32
 
 dynasty_add_x86_runtime(CastleRuntime CastleRuntime.dll runtime_x86 RUNTIME_X86_DLL
     runtime/runtime_dll.c
+    runtime/display_mode.c
+    runtime/display_mode.h
     runtime/windowed_cursor.c
     runtime/windowed_cursor.h
     runtime/widescreen_backdrop.c
@@ -68,6 +70,7 @@ if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     include(Dependencies)
     add_executable(CastleRuntimeTransitionTest
         tests/runtime_transition_test.c
+        runtime/display_mode.c
         runtime/windowed_cursor.c
         runtime/widescreen_transition.c
         runtime/widescreen_backdrop.c

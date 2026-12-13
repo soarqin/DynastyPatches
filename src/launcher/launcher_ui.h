@@ -14,6 +14,7 @@ typedef struct {
     uint32_t first, last;
     const wchar_t *const *labels; /* NULL for numeric multipliers. */
     const uint32_t *ini_values; /* Optional INI values in display order. */
+    void (*format_label)(uint32_t ini_value, wchar_t *text, size_t capacity);
 } LauncherRange;
 
 typedef struct LauncherOption {
@@ -27,7 +28,13 @@ typedef struct LauncherOption {
     bool clear_when_disabled;
     uint32_t value; /* UI value in the range, translated on load and save if mapped. */
     bool shader_picker;
+    bool runtime_ini; /* The runtime reads this option from disk at startup. */
+    uint32_t disabled_value; /* Value of depends_on that disables this option. */
 } LauncherOption;
+
+static inline bool LauncherOptionEnabled(const LauncherOption *option) {
+    return !option->depends_on || option->depends_on->value != option->disabled_value;
+}
 
 typedef struct {
     const wchar_t *window_class;
@@ -45,6 +52,7 @@ typedef struct {
 int LauncherRun(HINSTANCE instance, int show, const LauncherSpec *spec);
 void LauncherSetStatus(const wchar_t *message);
 bool LauncherSaveForLaunch(void);
+const wchar_t *LauncherConfigPath(void);
 bool LauncherFileExists(const wchar_t *path);
 bool LauncherFilePath(const wchar_t *name, wchar_t *path, size_t capacity);
 bool LauncherSelectGamePath(HWND owner, const wchar_t *const *candidates, size_t candidate_count,

@@ -330,11 +330,6 @@ static bool InitShader(void) {
         bind_array(array);
     }
 
-    BOOL (WINAPI *swap_interval)(int);
-    PROC swap_proc = GlProc("wglSwapIntervalEXT");
-    memcpy(&swap_interval, &swap_proc, sizeof(swap_proc));
-    if (swap_interval) swap_interval(0);
-
     if (!InitPass(&g_gl.gl.first, g_path)) return false;
     const wchar_t *name = g_path;
     for (const wchar_t *p = g_path; *p; ++p)
@@ -488,7 +483,7 @@ static bool InitContext(void) {
     return InitShader();
 }
 
-static bool BeginFrame(HWND window, RECT *client, CurrentContext *previous) {
+static bool BeginFrame(HWND window, RECT *client, CurrentContext *previous, bool vsync) {
     if (!*g_path || g_failed || !IsWindowVisible(window) || IsIconic(window) ||
         GetWindowThreadProcessId(window, NULL) != GetCurrentThreadId() ||
         !GetClientRect(window, client) || client->right <= 0 || client->bottom <= 0) return false;
@@ -507,9 +502,16 @@ static bool BeginFrame(HWND window, RECT *client, CurrentContext *previous) {
         RestoreContext(*previous);
         return ShaderError("Cannot activate the OpenGL context.", NULL);
     }
-    if (g_gl.gl.first.program || InitContext()) return true;
-    RestoreContext(*previous);
-    return false;
+    if (g_gl.gl.first.program) return true;
+    if (!InitContext()) {
+        RestoreContext(*previous);
+        return false;
+    }
+    BOOL (WINAPI *swap_interval)(int);
+    PROC swap_proc = GlProc("wglSwapIntervalEXT");
+    memcpy(&swap_interval, &swap_proc, sizeof(swap_proc));
+    if (swap_interval) swap_interval(vsync ? 1 : 0);
+    return true;
 }
 
 static bool UploadFrame(const void *bits, int width, int height, LONG pitch, bool rgb565) {
@@ -645,12 +647,12 @@ static bool FinishFrame(CurrentContext previous, bool uploaded, const RECT *clie
 }
 
 bool ShaderPresentSurface(HWND window, LPDIRECTDRAWSURFACE4 surface,
-                          const RECT *source, const RECT *destination) {
+                          const RECT *source, const RECT *destination, bool vsync) {
     if (source && (source->left < 0 || source->top < 0 ||
                    source->left >= source->right || source->top >= source->bottom)) return false;
     RECT client;
     CurrentContext previous;
-    if (!surface || !BeginFrame(window, &client, &previous)) return false;
+    if (!surface || !BeginFrame(window, &client, &previous, vsync)) return false;
 
     DDSURFACEDESC2 desc = {.dwSize = sizeof(desc)};
     RECT crop;
@@ -688,7 +690,7 @@ bool ShaderPresentDib(HWND window, const void *bits, const BITMAPINFOHEADER *inf
 
     RECT client;
     CurrentContext previous;
-    if (!BeginFrame(window, &client, &previous)) return false;
+    if (!BeginFrame(window, &client, &previous, false)) return false;
     bool uploaded = UploadFrame(bits, info->biWidth, height, pitch, false);
     return FinishFrame(previous, uploaded, &client, NULL);
 }

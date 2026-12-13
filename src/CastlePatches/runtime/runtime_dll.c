@@ -7,6 +7,7 @@
 #include "../castle_addresses.h"
 #include "../window_scale.h"
 #include "../../display/glsl_shader.h"
+#include "display_mode.h"
 #include "widescreen_backdrop.h"
 #include "widescreen_transition.h"
 #include "windowed_cursor.h"
@@ -51,9 +52,10 @@ void ScriptBattleCaptureHook(void);
 void DialogTextNameHook(void);
 void DialogTextBodyHook(void);
 void GlyphBlitHook(void);
-void BinkFrameHook(void);
+void FullscreenModeHook(void);
 void BinkPresentCallHook(void);
 void FullscreenVblankHook(void);
+void ShutdownScenePopHook(void);
 void ExperienceGainHook(void);
 void ExperienceDisplayHook(void);
 void MoneyGainHook(void);
@@ -69,7 +71,6 @@ static HINSTANCE g_instance;
 static GetCursorPosFn g_original_get_cursor_pos;
 static SetCursorPosFn g_original_set_cursor_pos;
 static CreateWindowExAFn g_original_create_window_ex_a;
-static volatile LONG g_cursor_hooks_installed;
 static uint32_t g_scale4 = 4;
 uint32_t g_experience_multiplier = 1;
 uint32_t g_money_multiplier = 1;
@@ -85,10 +86,10 @@ static MapUiSpriteFn g_original_map_ui_sprite;
 void *g_original_dialog_name;
 void *g_original_dialog_body;
 void *g_original_glyph_blit;
-void *g_original_bink_frame;
 void *g_original_fullscreen_vblank;
+void *g_original_shutdown_scene_pop;
 void *g_original_encounter_initial;
-PresentFn g_original_present;
+static PresentFn g_original_present;
 TimerSetupFn g_original_timer_setup;
 GameLogicTickFn g_original_game_logic_tick;
 static UiCursorDrawFn g_original_ui_cursor_draw;
@@ -124,7 +125,9 @@ static CastleTransition g_transition;
 static uint32_t g_factory_opcode = UINT32_MAX;
 static CastleFrameLayout g_frame_layout;
 static bool g_dynamic_encounter_rate;
-static bool g_windowed;
+static CastleDisplayMode g_display_mode;
+static CastleFullscreen g_fullscreen;
+static bool g_fullscreen_vsync;
 static bool g_shader_enabled;
 static bool g_widescreen;
 static bool g_encounter_map_enabled;
@@ -145,13 +148,11 @@ static volatile LONG g_map_frame_suppressed;
 static volatile LONG g_frame_upload_prepared;
 static volatile LONG g_map_active;
 static volatile LONG g_cursor_map_active;
-static volatile LONG g_bink_frame;
-volatile LONG g_runtime_shutting_down;
+static volatile LONG g_runtime_shutting_down;
 static volatile LONG g_shutdown_watchdog_armed;
 
 static void ResizeGameWindow(HWND window);
 static void UpdateCursorLock(HWND window, bool active);
-static bool InstallCursorHooks(void);
 static bool InstallRuntimeWindowProcedure(void);
 
 enum {
@@ -168,13 +169,6 @@ static bool GetConfigPath(wchar_t *path, size_t capacity) {
     if (slash == NULL) return false;
     slash[1] = L'\0';
     return wcscat_s(path, capacity, L"CastlePatches.ini") == 0;
-}
-
-static uint32_t LoadScale4(const wchar_t *ini) {
-    if (!ini[0]) return 4;
-    uint32_t value = GetPrivateProfileIntW(L"Display", L"Scale2", 2, ini);
-    if (value == CASTLE_SCALE2_225) return 9;
-    return value >= 2u && value <= 6u ? value * 2u : 4u;
 }
 
 static uint32_t LoadMultiplier(const wchar_t *ini, const wchar_t *key) {
@@ -195,10 +189,6 @@ static HWND ReadRuntimeWindow(void) {
 
 static void WriteRuntimeWindow(HWND window) {
     InterlockedExchangePointer((PVOID volatile *)&g_window, window);
-}
-
-static HWND ReadGameWindow(void) {
-    return *(HWND *)(uintptr_t)GAME_WINDOW_HANDLE_ADDRESS;
 }
 
 static bool IsRuntimeShuttingDown(void) {
@@ -312,90 +302,77 @@ static int __fastcall RuntimeMapUiSprite(int32_t *position, void *unused_edx, ui
     return DrawMapUiSprite((uintptr_t)_ReturnAddress(), position, map, mode, a, b, c);
 }
 
-static bool GetClientBounds(HWND window, RECT *client) {
-    return GetClientRect(window, client) && client->right > 0 && client->bottom > 0;
+HRESULT __cdecl SetFullscreenMode(LPDIRECTDRAW4 draw) {
+    return CastleSetFullscreenMode(&g_fullscreen, draw, g_scale4, g_widescreen, g_shader_enabled);
 }
 
-static bool GetFixedViewport(HWND window, RECT *viewport) {
-    RECT client;
-    if (!GetClientBounds(window, &client)) return false;
-    LONG client_width = client.right - client.left;
-    LONG client_height = client.bottom - client.top;
+static bool UsesDisplayHooks(void) {
+    return g_display_mode != CASTLE_FULLSCREEN || g_widescreen || g_scale4 != 4 || g_shader_enabled;
+}
 
-    LONG width;
-    LONG height;
-    if ((int64_t)client_width * 3 >= (int64_t)client_height * 4) {
-        height = client_height;
-        width = (LONG)(((int64_t)height * 4) / 3);
+/* Keep drawing and input in the same client coordinates. Only DirectDraw's
+   primary surface and the system cursor need the screen-space origin. */
+static bool GetFrameArea(HWND window, bool movie, RECT *bounds, RECT *viewport) {
+    if (g_display_mode == CASTLE_FULLSCREEN) {
+        *bounds = (RECT){0, 0, g_fullscreen.screen.cx, g_fullscreen.screen.cy};
+        *viewport = g_fullscreen.viewport;
     } else {
-        width = client_width;
-        height = (LONG)(((int64_t)width * 3) / 4);
+        if (!GetClientRect(window, bounds) || IsRectEmpty(bounds)) return false;
+        *viewport = *bounds;
     }
-    viewport->left = (client_width - width) / 2;
-    viewport->top = (client_height - height) / 2;
-    viewport->right = viewport->left + width;
-    viewport->bottom = viewport->top + height;
-    return true;
+    if (g_display_mode == CASTLE_BORDERLESS || (movie && g_widescreen))
+        *viewport = CastleFitViewport((SIZE){bounds->right, bounds->bottom}, g_widescreen && !movie);
+    return !IsRectEmpty(viewport);
+}
+
+static bool GetCursorViewport(HWND window, RECT *viewport) {
+    RECT bounds;
+    if (!GetFrameArea(window, false, &bounds, viewport)) return false;
+    if (g_display_mode == CASTLE_FULLSCREEN) return true;
+    POINT origin = {0};
+    return ClientToScreen(window, &origin) && OffsetRect(viewport, origin.x, origin.y);
 }
 
 static BOOL WINAPI RuntimeGetCursorPos(LPPOINT point) {
     if (g_original_get_cursor_pos == NULL || point == NULL || !g_original_get_cursor_pos(point)) return FALSE;
-    if (IsRuntimeShuttingDown()) return TRUE;
     HWND window = ReadRuntimeWindow();
-    if (window == NULL) window = ReadGameWindow();
-    if (window == NULL || !IsWindow(window) || !ScreenToClient(window, point)) return FALSE;
-
-    if (g_widescreen) {
-        RECT client;
-        if (!GetClientBounds(window, &client)) return FALSE;
-        bool game_cursor = (uintptr_t)_ReturnAddress() == CURSOR_UPDATE_GET_CURSOR_RETURN_ADDRESS;
-        bool fixed_ui = !game_cursor && !IsCursorMapActive();
-        bool outside_client = fixed_ui && !PtInRect(&client, *point);
-        point->x = (LONG)((int64_t)point->x * WIDESCREEN_CLIENT_WIDTH / client.right);
-        point->y = (LONG)((int64_t)point->y * WIDESCREEN_CLIENT_HEIGHT / client.bottom);
-        if (fixed_ui) {
-            point->x -= (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
-            if (outside_client || point->x < 0 || point->x >= GAME_CLIENT_WIDTH)
-                *point = (POINT){-1, -1};
-        }
+    if (window == NULL || IsRuntimeShuttingDown()) return TRUE;
+    RECT viewport;
+    if (!GetCursorViewport(window, &viewport)) return FALSE;
+    bool fixed_ui = g_widescreen && (uintptr_t)_ReturnAddress() != CURSOR_UPDATE_GET_CURSOR_RETURN_ADDRESS &&
+                    !IsCursorMapActive();
+    if (!PtInRect(&viewport, *point)) {
+        *point = (POINT){-1, -1};
         return TRUE;
     }
-
-    point->x = (LONG)(((int64_t)point->x * 4) / (int64_t)g_scale4);
-    point->y = (LONG)(((int64_t)point->y * 4) / (int64_t)g_scale4);
+    LONG width = g_widescreen ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
+    point->x = (LONG)(((int64_t)point->x - viewport.left) * width / (viewport.right - viewport.left));
+    point->y = (LONG)(((int64_t)point->y - viewport.top) * GAME_CLIENT_HEIGHT / (viewport.bottom - viewport.top));
+    if (fixed_ui) {
+        point->x -= (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
+        if (point->x < 0 || point->x >= GAME_CLIENT_WIDTH) *point = (POINT){-1, -1};
+    }
     return TRUE;
+}
+
+static LONG FirstOutputPixel(int64_t pixel, LONG extent, LONG logical) {
+    /* GetCursorPos truncates to a source pixel, so round the inverse up. */
+    LONG output = (LONG)((pixel * extent + (pixel > 0 ? logical - 1 : 0)) / logical);
+    /* A downscaled frame may have no separate pixel for the last source row. */
+    return pixel < logical && output == extent ? extent - 1 : output;
 }
 
 static BOOL WINAPI RuntimeSetCursorPos(int x, int y) {
     if (g_original_set_cursor_pos == NULL) return FALSE;
-    if (IsRuntimeShuttingDown()) return g_original_set_cursor_pos(x, y);
     HWND window = ReadRuntimeWindow();
-    if (window == NULL) window = ReadGameWindow();
-    if (window == NULL || !IsWindow(window)) return FALSE;
-    POINT point;
-    if (g_widescreen) {
-        RECT client;
-        if (!GetClientBounds(window, &client)) return FALSE;
-        int64_t wide_x = (int64_t)x + (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
-        int64_t scaled_x = wide_x * client.right;
-        /* GetCursorPos truncates to a source pixel. Place the cursor at its first output pixel. */
-        point.x = (LONG)((scaled_x + (scaled_x > 0 ? WIDESCREEN_CLIENT_WIDTH - 1 : 0)) /
-                         WIDESCREEN_CLIENT_WIDTH);
-        point.y = (LONG)((int64_t)y * client.bottom / WIDESCREEN_CLIENT_HEIGHT);
-    } else {
-        point.x = (LONG)(((int64_t)x * g_scale4) / 4);
-        point.y = (LONG)(((int64_t)y * g_scale4) / 4);
-    }
-    return ClientToScreen(window, &point) && g_original_set_cursor_pos(point.x, point.y);
-}
-
-static bool InstallCursorHooks(void) {
-    if (InterlockedCompareExchange(&g_cursor_hooks_installed, 1, 0) != 0) return true;
-    return MH_CreateHookApi(L"user32.dll", "SetCursorPos", HOOK_ADDRESS(RuntimeSetCursorPos),
-                            (LPVOID *)&g_original_set_cursor_pos) == MH_OK &&
-           MH_CreateHookApi(L"user32.dll", "GetCursorPos", HOOK_ADDRESS(RuntimeGetCursorPos),
-                            (LPVOID *)&g_original_get_cursor_pos) == MH_OK &&
-           MH_EnableHook(MH_ALL_HOOKS) == MH_OK;
+    if (window == NULL || IsRuntimeShuttingDown()) return g_original_set_cursor_pos(x, y);
+    RECT viewport;
+    if (!GetCursorViewport(window, &viewport)) return FALSE;
+    LONG width = g_widescreen ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
+    int64_t centered_x = (int64_t)x + (width - GAME_CLIENT_WIDTH) / 2;
+    return g_original_set_cursor_pos(
+        viewport.left + FirstOutputPixel(centered_x, viewport.right - viewport.left, width),
+        viewport.top + FirstOutputPixel(y, viewport.bottom - viewport.top, GAME_CLIENT_HEIGHT));
 }
 
 static HWND WINAPI RuntimeCreateWindowExA(DWORD ex_style, LPCSTR class_name, LPCSTR title,
@@ -409,9 +386,8 @@ static HWND WINAPI RuntimeCreateWindowExA(DWORD ex_style, LPCSTR class_name, LPC
         InterlockedExchange(&g_runtime_shutting_down, 0);
         WriteRuntimeWindow(window);
         InstallRuntimeWindowProcedure();
-        if (g_windowed) ResizeGameWindow(window);
+        if (g_display_mode != CASTLE_FULLSCREEN) ResizeGameWindow(window);
         UpdateCursorLock(window, true);
-        if (g_windowed) InstallCursorHooks();
     }
     return window;
 }
@@ -423,6 +399,14 @@ static bool InstallCreateWindowHook(void) {
                sizeof(video_close_expected)) != 0) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
+    }
+    /* Fail startup if input cannot follow the display. Until MainWnd exists
+       the cursor hooks pass the original screen coordinates through. */
+    if (UsesDisplayHooks()) {
+        if (MH_CreateHookApi(L"user32.dll", "SetCursorPos", HOOK_ADDRESS(RuntimeSetCursorPos),
+                             (LPVOID *)&g_original_set_cursor_pos) != MH_OK ||
+            MH_CreateHookApi(L"user32.dll", "GetCursorPos", HOOK_ADDRESS(RuntimeGetCursorPos),
+                             (LPVOID *)&g_original_get_cursor_pos) != MH_OK) return false;
     }
     return MH_CreateHookApi(L"user32.dll", "CreateWindowExA", HOOK_ADDRESS(RuntimeCreateWindowExA),
                             (LPVOID *)&g_original_create_window_ex_a) == MH_OK &&
@@ -464,6 +448,18 @@ static bool InstallGameHook(uintptr_t address,
         return false;
     }
     return MH_EnableHook((LPVOID)address) == MH_OK;
+}
+
+/* The scene destructor can also run with the original 640x480 renderer. */
+static bool InstallShutdownHook(void) {
+    static const uint8_t request[] = {0xC6, 0x05, 0x08, 0xED, 0x8D, 0x00, 0x01, 0xC3};
+    static const uint8_t pop[] = {0xE8, 0x48, 0xFF, 0xFF, 0xFF, 0xEB, 0xC0};
+    if (memcmp((const void *)REQUEST_SCENE_POP_ADDRESS, request, sizeof(request)) != 0) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    return InstallGameHook(SHUTDOWN_SCENE_POP_CALL_ADDRESS, pop, sizeof(pop),
+                           HOOK_ADDRESS(ShutdownScenePopHook), &g_original_shutdown_scene_pop);
 }
 
 static bool InstallFramePacingHooks(void) {
@@ -807,41 +803,6 @@ static uint8_t __fastcall RuntimeSaveLoad(void *state, void *unused_edx, const c
     return result;
 }
 
-void __cdecl MarkBinkFrame(void) {
-    InterlockedExchange(&g_bink_frame, 1);
-}
-
-static bool PresentBinkCentered(uintptr_t renderer) {
-    LPDIRECTDRAWSURFACE4 primary =
-        (LPDIRECTDRAWSURFACE4)*(volatile uintptr_t *)(renderer + RENDERER_PRIMARY_SURFACE_OFFSET);
-    LPDIRECTDRAWSURFACE4 back =
-        (LPDIRECTDRAWSURFACE4)*(volatile uintptr_t *)(renderer + RENDERER_BACK_SURFACE_OFFSET);
-    HWND window = ReadRuntimeWindow();
-    RECT viewport;
-    POINT top_left;
-    POINT bottom_right;
-    RECT source = {0, 0, GAME_CLIENT_WIDTH, GAME_CLIENT_HEIGHT};
-    RECT destination;
-    if (primary == NULL || back == NULL || window == NULL ||
-        !GetFixedViewport(window, &viewport)) return false;
-
-    top_left.x = viewport.left;
-    top_left.y = viewport.top;
-    bottom_right.x = viewport.right;
-    bottom_right.y = viewport.bottom;
-    if (!ClientToScreen(window, &top_left) || !ClientToScreen(window, &bottom_right)) return false;
-    destination.left = top_left.x;
-    destination.top = top_left.y;
-    destination.right = bottom_right.x;
-    destination.bottom = bottom_right.y;
-    return SUCCEEDED(IDirectDrawSurface4_Blt(primary,
-                                              &destination,
-                                              back,
-                                              &source,
-                                              DDBLT_WAIT,
-                                              NULL));
-}
-
 static void PrepareWidescreenFrame(void) {
     bool map_frame = InterlockedExchange(&g_map_frame, 0) != 0;
     bool map_suppressed = InterlockedExchange(&g_map_frame_suppressed, 0) != 0;
@@ -881,7 +842,7 @@ static uint16_t *__cdecl RuntimeFrameCopy(int32_t source_width, int32_t source_h
         PrepareWidescreenFrame();
     }
     uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
-    if (!IsMapActive() && InterlockedCompareExchange(&g_bink_frame, 0, 0) == 0 &&
+    if (!IsMapActive() &&
         renderer != 0 && conversion == 15 && destination_x == 0 && destination_y == 0 &&
         right == WIDESCREEN_CLIENT_WIDTH - 1 && bottom == GAME_CLIENT_HEIGHT - 1 &&
         (uintptr_t)source == *(const uintptr_t *)(renderer + RENDERER_PIXELS_OFFSET) &&
@@ -897,31 +858,50 @@ static uint16_t *__cdecl RuntimeFrameCopy(int32_t source_width, int32_t source_h
                                  destination_x, destination_y, right, bottom, pitch, conversion);
 }
 
-static HRESULT __fastcall RuntimePresent(void *renderer, void *unused_edx) {
-    (void)unused_edx;
+HRESULT __cdecl PresentFrame(void *renderer, BOOL movie) {
     if (IsRuntimeShuttingDown()) return DD_OK;
     HWND window = ReadRuntimeWindow();
-    if (g_windowed && !g_cursor_lock) PresentWindowedCursor(window, g_scale4);
 
-    bool bink_frame = false;
-    if (g_widescreen) {
-        /* Bink can present without sub_406330; retain state updates for that path. */
-        if (InterlockedExchange(&g_frame_upload_prepared, 0) == 0) PrepareWidescreenFrame();
-        bink_frame = InterlockedExchange(&g_bink_frame, 0) != 0;
-    }
+    /* Bink can present without the normal upload in sub_406330. */
+    if (g_widescreen && InterlockedExchange(&g_frame_upload_prepared, 0) == 0)
+        PrepareWidescreenFrame();
+
+    bool windowed = g_display_mode != CASTLE_FULLSCREEN;
+    bool original_blt = g_display_mode == CASTLE_WINDOWED && !(movie && g_widescreen);
+    RECT bounds, viewport;
+    if (windowed && IsIconic(window)) return DD_OK;
+    if (!GetFrameArea(window, movie != FALSE, &bounds, &viewport)) return E_FAIL;
+    if (windowed && !g_cursor_lock) PresentWindowedCursor(window, viewport.bottom - viewport.top);
+    if (original_blt && !g_shader_enabled) return g_original_present(renderer);
+
+    const uint8_t *base = (const uint8_t *)renderer;
+    LPDIRECTDRAWSURFACE4 back = *(LPDIRECTDRAWSURFACE4 const *)(base + RENDERER_BACK_SURFACE_OFFSET);
+    LPDIRECTDRAWSURFACE4 frame = windowed ? back :
+        *(LPDIRECTDRAWSURFACE4 const *)(base + RENDERER_OFFSCREEN_SURFACE_OFFSET);
+    RECT source = {0, 0, g_widescreen && !movie ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH,
+                   GAME_CLIENT_HEIGHT};
     if (g_shader_enabled) {
-        LPDIRECTDRAWSURFACE4 back =
-            *(LPDIRECTDRAWSURFACE4 const *)((const uint8_t *)renderer + RENDERER_BACK_SURFACE_OFFSET);
-        RECT source = {0, 0, g_widescreen && !bink_frame ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH,
-                       GAME_CLIENT_HEIGHT};
-        RECT viewport;
-        if ((!bink_frame || GetFixedViewport(window, &viewport)) &&
-            ShaderPresentSurface(window, back, &source, bink_frame ? &viewport : NULL))
-            return DD_OK;
+        const RECT *dest = original_blt ? NULL : &viewport;
+        if (ShaderPresentSurface(window, frame, &source, dest, g_fullscreen_vsync)) return DD_OK;
         ShaderHide();
     }
-    if (bink_frame) return PresentBinkCentered((uintptr_t)renderer) ? DD_OK : E_FAIL;
-    return g_original_present != NULL ? g_original_present(renderer) : DD_OK;
+    if (!windowed) {
+        HRESULT result = CastleBlitFrame(back, frame, source, viewport, bounds);
+        return FAILED(result) ? result : g_original_present(renderer);
+    }
+    if (original_blt) return g_original_present(renderer);
+
+    POINT origin = {0};
+    if (!ClientToScreen(window, &origin)) return E_FAIL;
+    OffsetRect(&bounds, origin.x, origin.y);
+    OffsetRect(&viewport, origin.x, origin.y);
+    LPDIRECTDRAWSURFACE4 primary = *(LPDIRECTDRAWSURFACE4 const *)(base + RENDERER_PRIMARY_SURFACE_OFFSET);
+    return CastleBlitFrame(primary, frame, source, viewport, bounds);
+}
+
+static HRESULT __fastcall RuntimePresent(void *renderer, void *unused_edx) {
+    (void)unused_edx;
+    return PresentFrame(renderer, FALSE);
 }
 
 /* When the map scene draws in a frame, that frame is presented without the
@@ -942,7 +922,7 @@ static void __fastcall RuntimeUiCursorDraw(void *input_manager, void *unused_edx
         InterlockedCompareExchange(&g_map_frame, 0, 0) != 0 &&
         *(const uintptr_t *)ORDINARY_MENU_OBJECT_ADDRESS == 0;
     if (shift) cursor->x = x + (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
-    if (g_windowed && !g_cursor_lock) {
+    if (g_display_mode != CASTLE_FULLSCREEN && !g_cursor_lock) {
         uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
         if (BeginWindowedCursorFrame(renderer, cursor->x, cursor->y)) {
             g_ui_cursor_target = *(const uintptr_t *)(renderer + RENDERER_PIXELS_OFFSET);
@@ -1064,9 +1044,6 @@ static bool InstallWidescreenHooks(void) {
     static const uint8_t frame_copy_expected[] = {
         0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10, 0x53, 0x56, 0x57,
     };
-    static const uint8_t bink_frame_expected[] = {
-        0x56, 0x8B, 0xF1, 0x8A, 0x46, 0x08, 0x84, 0xC0,
-    };
     static const uint8_t dialog_text_name_call_expected[] = {0xE8, 0xF5, 0xE5, 0xFF, 0xFF};
     static const uint8_t dialog_text_body_call_expected[] = {0xE8, 0xDC, 0xE4, 0xFF, 0xFF};
     static const uint8_t glyph_blit_expected[] = {
@@ -1103,8 +1080,6 @@ static bool InstallWidescreenHooks(void) {
         {MAP_SCENE_RELEASE_FUNCTION_ADDRESS, map_scene_release_expected,
          sizeof(map_scene_release_expected), HOOK_ADDRESS(RuntimeMapSceneRelease),
          (LPVOID *)&g_original_map_scene_release},
-        {PRESENT_FUNCTION_ADDRESS, present_expected, sizeof(present_expected),
-         HOOK_ADDRESS(RuntimePresent), (LPVOID *)&g_original_present},
         {FRAME_COPY_FUNCTION_ADDRESS, frame_copy_expected, sizeof(frame_copy_expected),
          HOOK_ADDRESS(RuntimeFrameCopy), (LPVOID *)&g_original_frame_copy},
         {DIALOG_TEXT_NAME_CALL_ADDRESS, dialog_text_name_call_expected,
@@ -1115,8 +1090,6 @@ static bool InstallWidescreenHooks(void) {
          &g_original_dialog_body},
         {GLYPH_BLIT_HOOK_ADDRESS, glyph_blit_expected, sizeof(glyph_blit_expected),
          HOOK_ADDRESS(GlyphBlitHook), &g_original_glyph_blit},
-        {BINK_FRAME_FUNCTION_ADDRESS, bink_frame_expected, sizeof(bink_frame_expected),
-         HOOK_ADDRESS(BinkFrameHook), &g_original_bink_frame},
     };
 
     if (memcmp((const void *)MAP_CAMERA_LEFT_ADDRESS, camera_left_expected,
@@ -1159,80 +1132,56 @@ static bool InstallWidescreenHooks(void) {
     return InstallTransitionHooks();
 }
 
+static bool PatchSurfaceOperand(uintptr_t address, const uint8_t expected[3], uint8_t offset) {
+    if (memcmp((const void *)address, expected, 3) != 0) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    return WriteCode(address + 2, &offset, sizeof(offset));
+}
+
+static bool InstallFullscreenHooks(void) {
+    static const uint8_t mode_expected[] = {
+        0x8B, 0x46, 0x28, 0x8B, 0x0E, 0x6A, 0x00, 0x6A, 0x00, 0x8B, 0x78, 0x0C,
+        0x8B, 0x11, 0x57, 0x8B, 0x78, 0x08, 0x8B, 0x40, 0x04, 0x57, 0x50, 0x51,
+        0xFF, 0x52, 0x54,
+    };
+    _Static_assert(sizeof(mode_expected) == FULLSCREEN_MODE_CONTINUE_ADDRESS - FULLSCREEN_MODE_HOOK_ADDRESS,
+                   "SetDisplayMode hook must end at the HRESULT check");
+    /* The flip chain follows the display size. Query the pitch and lock/unlock
+       the original logical offscreen surface, including after surface recovery. */
+    static const uint8_t back[] = {0x8B, 0x46, RENDERER_BACK_SURFACE_OFFSET};
+    return InstallGameHook(FULLSCREEN_MODE_HOOK_ADDRESS, mode_expected, sizeof(mode_expected),
+                           HOOK_ADDRESS(FullscreenModeHook), NULL) &&
+           PatchSurfaceOperand(FULLSCREEN_UPLOAD_DESC_ADDRESS, back, RENDERER_OFFSCREEN_SURFACE_OFFSET) &&
+           PatchSurfaceOperand(FULLSCREEN_UPLOAD_LOCK_ADDRESS, back, RENDERER_OFFSCREEN_SURFACE_OFFSET) &&
+           PatchSurfaceOperand(FULLSCREEN_UPLOAD_UNLOCK_ADDRESS, back, RENDERER_OFFSCREEN_SURFACE_OFFSET);
+}
+
 static bool InstallWindowedHooks(void) {
-    static const uint8_t map_ui_sprite_expected[] = {
-        0x51, 0x56, 0x8B, 0xF1, 0xC7, 0x44, 0x24, 0x04, 0x00, 0x00, 0x00, 0x00,
-    };
-    static const uint8_t empty_name_expected[] = {0xE8, 0x06, 0x2C, 0x00, 0x00};
-    static const uint8_t entry_mask_expected[] = {
-        0xE8, 0x3A, 0x15, 0xFF, 0xFF, 0x68, 0x88, 0x05, 0x00, 0x00,
-    };
     static const uint8_t windowed_style_expected[] = {0x68, 0x00, 0x00, 0x00, 0x80};
     static const uint8_t windowed_style_replacement[] = {0x68, 0x00, 0x00, 0xCA, 0x00};
     static const uint8_t cursor_hide_expected[] = {0x6A, 0x00, 0xFF, 0x15, 0xCC, 0x01, 0x46, 0x00};
     static const uint8_t cursor_show_replacement[] = {0x6A, 0x01, 0xFF, 0x15, 0xCC, 0x01, 0x46, 0x00};
     static const uint8_t windowed_renderer_expected[] = {0x8A, 0x46, 0x30, 0x84, 0xC0};
     static const uint8_t windowed_renderer_replacement[] = {0x30, 0xC0, 0x88, 0x46, 0x30};
-    static const uint8_t surface_format_expected[] = {0x8B, 0x10, 0x51, 0x50, 0xFF, 0x52, 0x18};
     static const uint8_t upload_clear_expected[] = {
         0x8B, 0x46, 0x08, 0x8B, 0x56, 0x14, 0x6A, 0x00, 0x68, 0x00, 0x00, 0x00,
         0x01, 0x8B, 0x08, 0x6A, 0x00, 0x52, 0x6A, 0x00, 0x50, 0xFF, 0x51, 0x14,
         0x8B, 0x46, 0x08, 0x8B, 0xCE,
     };
-    static const uint8_t bink_lock_expected[] = {0x8B, 0x69, 0x04};
-    static const uint8_t bink_lock_replacement[] = {0x8B, 0x69, 0x08};
-    static const uint8_t bink_unlock_expected[] = {0x8B, 0x41, 0x04};
-    static const uint8_t bink_unlock_replacement[] = {0x8B, 0x41, 0x08};
-    static const uint8_t bink_format_expected[] = {0xBF, 0x09, 0x00, 0x00, 0x00};
-    static const uint8_t bink_format_replacement[] = {0xBF, 0x0A, 0x00, 0x00, 0x00};
-    static const uint8_t bink_pitch_expected[] = {0x8B, 0x49, 0x40};
-    static const uint8_t bink_pitch_replacement[] = {0x8B, 0x49, 0x20};
-    static const uint8_t bink_call_expected[] = {0xE8, 0x9C, 0x46, 0x00, 0x00};
-    static const uint8_t ui_cursor_draw_expected[] = {
-        0x8A, 0x81, 0x48, 0x02, 0x00, 0x00, 0x84, 0xC0, 0x74, 0x30,
-    };
     static const uint8_t map_sprite_draw_expected[] = {0x8B, 0xC1, 0x8B, 0x48, 0x6C, 0x85, 0xC9};
 
-    if (memcmp((const void *)DIALOG_EMPTY_NAME_CALL_ADDRESS, empty_name_expected,
-               sizeof(empty_name_expected)) != 0) {
-        SetLastError(ERROR_REVISION_MISMATCH);
-        return false;
-    }
-    if (!InstallGameHook(MAP_UI_SPRITE_HOOK_ADDRESS, map_ui_sprite_expected,
-                         sizeof(map_ui_sprite_expected), HOOK_ADDRESS(RuntimeMapUiSprite),
-                         (LPVOID *)&g_original_map_ui_sprite) ||
-        /* The map already faded out. Leave FANOUT idle so the menu hides it
-           on its first update. FANIN and other callers still run normally. */
-        !InstallGameHook(SYSTEM_MENU_ENTRY_MASK_CALL_ADDRESS, entry_mask_expected,
-                         sizeof(entry_mask_expected), (LPVOID)SYSTEM_MENU_ENTRY_MASK_CONTINUE_ADDRESS, NULL) ||
-        !ApplyCodePatch(WINDOWED_STYLE_ADDRESS, windowed_style_expected,
-                        windowed_style_replacement, sizeof(windowed_style_expected)) ||
+    /* Borderless uses the game's original WS_POPUP with the windowed renderer. */
+    if ((g_display_mode == CASTLE_WINDOWED &&
+         !ApplyCodePatch(WINDOWED_STYLE_ADDRESS, windowed_style_expected,
+                         windowed_style_replacement, sizeof(windowed_style_expected))) ||
         !ApplyCodePatch(WINDOWED_RENDERER_MODE_ADDRESS, windowed_renderer_expected,
                         windowed_renderer_replacement, sizeof(windowed_renderer_expected)) ||
-        !ApplyCodePatch(BINK_LOCK_DEFAULT_SURFACE_ADDRESS, bink_lock_expected,
-                        bink_lock_replacement, sizeof(bink_lock_expected)) ||
-        !ApplyCodePatch(BINK_UNLOCK_DEFAULT_SURFACE_ADDRESS, bink_unlock_expected,
-                        bink_unlock_replacement, sizeof(bink_unlock_expected)) ||
-        !ApplyCodePatch(BINK_SURFACE_FORMAT_ADDRESS, bink_format_expected,
-                        bink_format_replacement, sizeof(bink_format_expected)) ||
-        !ApplyCodePatch(BINK_PITCH_ADDRESS, bink_pitch_expected,
-                        bink_pitch_replacement, sizeof(bink_pitch_expected)) ||
-        !InstallGameHook(SURFACE_FORMAT_HOOK_ADDRESS, surface_format_expected,
-                         sizeof(surface_format_expected), HOOK_ADDRESS(SurfaceFormatHook),
-                         &g_original_surface_format) ||
         /* The following upload overwrites every pixel of this windowed back surface. */
         !InstallGameHook(WINDOWED_UPLOAD_CLEAR_ADDRESS, upload_clear_expected,
-                         sizeof(upload_clear_expected), (LPVOID)WINDOWED_UPLOAD_LOCK_ADDRESS, NULL) ||
-        !InstallGameHook(BINK_UNLOCK_CALL_ADDRESS, bink_call_expected,
-                         sizeof(bink_call_expected), HOOK_ADDRESS(BinkPresentCallHook), NULL) ||
-        !InstallGameHook(UI_CURSOR_DRAW_HOOK_ADDRESS, ui_cursor_draw_expected,
-                         sizeof(ui_cursor_draw_expected), HOOK_ADDRESS(RuntimeUiCursorDraw),
-                         (LPVOID *)&g_original_ui_cursor_draw)) {
+                         sizeof(upload_clear_expected), (LPVOID)WINDOWED_UPLOAD_LOCK_ADDRESS, NULL))
         return false;
-    }
-    if (!g_widescreen && (!g_cursor_lock || g_shader_enabled) &&
-        !InstallGameHook(PRESENT_FUNCTION_ADDRESS, present_expected, sizeof(present_expected),
-                         HOOK_ADDRESS(RuntimePresent), (LPVOID *)&g_original_present)) return false;
 
     /* Build a native cursor from the original sprites in unlocked window mode. */
     return g_cursor_lock ||
@@ -1245,6 +1194,62 @@ static bool InstallWindowedHooks(void) {
              InstallGameHook(UI_SPRITE_BLIT_FUNCTION_ADDRESS, ui_blit_expected,
                              sizeof(ui_blit_expected), HOOK_ADDRESS(RuntimeUiSpriteBlit),
                              (LPVOID *)&g_original_ui_sprite_blit)));
+}
+
+static bool InstallDisplayHooks(void) {
+    static const uint8_t map_ui_sprite_expected[] = {
+        0x51, 0x56, 0x8B, 0xF1, 0xC7, 0x44, 0x24, 0x04, 0x00, 0x00, 0x00, 0x00,
+    };
+    static const uint8_t empty_name_expected[] = {0xE8, 0x06, 0x2C, 0x00, 0x00};
+    static const uint8_t entry_mask_expected[] = {
+        0xE8, 0x3A, 0x15, 0xFF, 0xFF, 0x68, 0x88, 0x05, 0x00, 0x00,
+    };
+    static const uint8_t surface_format_expected[] = {0x8B, 0x10, 0x51, 0x50, 0xFF, 0x52, 0x18};
+    static const uint8_t bink_lock_expected[] = {0x8B, 0x69, 0x04};
+    static const uint8_t bink_unlock_expected[] = {0x8B, 0x41, 0x04};
+    static const uint8_t bink_format_expected[] = {0xBF, 0x09, 0x00, 0x00, 0x00};
+    static const uint8_t bink_format_replacement[] = {0xBF, 0x0A, 0x00, 0x00, 0x00};
+    static const uint8_t bink_pitch_expected[] = {0x8B, 0x49, 0x40};
+    static const uint8_t bink_pitch_replacement[] = {0x8B, 0x49, 0x20};
+    static const uint8_t bink_call_expected[] = {0xE8, 0x9C, 0x46, 0x00, 0x00};
+    static const uint8_t ui_cursor_draw_expected[] = {
+        0x8A, 0x81, 0x48, 0x02, 0x00, 0x00, 0x84, 0xC0, 0x74, 0x30,
+    };
+
+    if (memcmp((const void *)DIALOG_EMPTY_NAME_CALL_ADDRESS, empty_name_expected,
+               sizeof(empty_name_expected)) != 0) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    uint8_t upload = g_display_mode == CASTLE_FULLSCREEN ? RENDERER_OFFSCREEN_SURFACE_OFFSET
+                                                         : RENDERER_BACK_SURFACE_OFFSET;
+    if (!InstallGameHook(MAP_UI_SPRITE_HOOK_ADDRESS, map_ui_sprite_expected,
+                         sizeof(map_ui_sprite_expected), HOOK_ADDRESS(RuntimeMapUiSprite),
+                         (LPVOID *)&g_original_map_ui_sprite) ||
+        /* The map already faded out. Leave FANOUT idle so the menu hides it
+           on its first update. FANIN and other callers still run normally. */
+        !InstallGameHook(SYSTEM_MENU_ENTRY_MASK_CALL_ADDRESS, entry_mask_expected,
+                         sizeof(entry_mask_expected), (LPVOID)SYSTEM_MENU_ENTRY_MASK_CONTINUE_ADDRESS, NULL) ||
+        !PatchSurfaceOperand(BINK_LOCK_DEFAULT_SURFACE_ADDRESS, bink_lock_expected, upload) ||
+        !PatchSurfaceOperand(BINK_UNLOCK_DEFAULT_SURFACE_ADDRESS, bink_unlock_expected, upload) ||
+        !ApplyCodePatch(BINK_SURFACE_FORMAT_ADDRESS, bink_format_expected,
+                        bink_format_replacement, sizeof(bink_format_expected)) ||
+        !ApplyCodePatch(BINK_PITCH_ADDRESS, bink_pitch_expected,
+                        bink_pitch_replacement, sizeof(bink_pitch_expected)) ||
+        !InstallGameHook(SURFACE_FORMAT_HOOK_ADDRESS, surface_format_expected,
+                         sizeof(surface_format_expected), HOOK_ADDRESS(SurfaceFormatHook),
+                         &g_original_surface_format) ||
+        !InstallGameHook(BINK_UNLOCK_CALL_ADDRESS, bink_call_expected,
+                         sizeof(bink_call_expected), HOOK_ADDRESS(BinkPresentCallHook), NULL) ||
+        !InstallGameHook(UI_CURSOR_DRAW_HOOK_ADDRESS, ui_cursor_draw_expected,
+                         sizeof(ui_cursor_draw_expected), HOOK_ADDRESS(RuntimeUiCursorDraw),
+                         (LPVOID *)&g_original_ui_cursor_draw) ||
+        !InstallGameHook(PRESENT_FUNCTION_ADDRESS, present_expected, sizeof(present_expected),
+                         HOOK_ADDRESS(RuntimePresent), (LPVOID *)&g_original_present)) {
+        return false;
+    }
+
+    return g_display_mode == CASTLE_FULLSCREEN ? InstallFullscreenHooks() : InstallWindowedHooks();
 }
 
 static bool InstallFullscreenVblankHook(void) {
@@ -1369,12 +1374,19 @@ static DWORD InstallSettlementHooks(void) {
 }
 
 static void ResizeGameWindow(HWND window) {
-    uint32_t logical_height = g_widescreen ? WIDESCREEN_CLIENT_HEIGHT : GAME_CLIENT_HEIGHT;
-    LONG client_height = (LONG)(((uint64_t)logical_height * g_scale4 + 2u) / 4u);
-    /* ceil((height * 16 / 9) / 16) * 16, with the division kept exact until rounding. */
-    LONG client_width = g_widescreen ? ((client_height + 8) / 9) * 16 :
-        (LONG)(((uint64_t)GAME_CLIENT_WIDTH * g_scale4 + 2u) / 4u);
-    RECT rect = {0, 0, client_width, client_height};
+    if (g_display_mode == CASTLE_BORDERLESS) {
+        MONITORINFO monitor = {.cbSize = sizeof(monitor)};
+        RECT current;
+        if (IsIconic(window) ||
+            !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+        const RECT *screen = &monitor.rcMonitor;
+        if (GetWindowRect(window, &current) && EqualRect(&current, screen)) return;
+        SetWindowPos(window, NULL, screen->left, screen->top, screen->right - screen->left,
+                     screen->bottom - screen->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return;
+    }
+    SIZE size = CastleOutputSize(g_scale4, g_widescreen);
+    RECT rect = {0, 0, size.cx, size.cy};
     if (!AdjustWindowRectEx(&rect, (DWORD)GetWindowLongA(window, GWL_STYLE), GetMenu(window) != NULL,
                             (DWORD)GetWindowLongA(window, GWL_EXSTYLE))) return;
     LONG width = rect.right - rect.left;
@@ -1387,16 +1399,14 @@ static void ResizeGameWindow(HWND window) {
 }
 
 static void UpdateCursorLock(HWND window, bool active) {
-    RECT client;
-    POINT origin = {0, 0};
-    if (!g_cursor_lock || !active || window == NULL || !IsWindow(window)) {
+    if (!g_cursor_lock) return;
+    if (!active || window == NULL || IsIconic(window)) {
         ClipCursor(NULL);
         return;
     }
-    if (!GetClientRect(window, &client) || !ClientToScreen(window, &origin)) return;
-    OffsetRect(&client, origin.x, origin.y);
-    RECT current;
-    if (!GetClipCursor(&current) || !EqualRect(&current, &client)) ClipCursor(&client);
+    RECT current, viewport;
+    if (GetForegroundWindow() != window || !GetCursorViewport(window, &viewport)) return;
+    if (!GetClipCursor(&current) || !EqualRect(&current, &viewport)) ClipCursor(&viewport);
 }
 
 static const uint32_t kEncounterRates[] = {0, 50, 75, 100, 150, 200, 300};
@@ -1429,7 +1439,7 @@ static uint32_t ScaleEncounterStateValue(uint32_t value,
 }
 
 static void ShowEncounterRateFeedback(uint32_t rate) {
-    if (g_windowed) {
+    if (g_display_mode == CASTLE_WINDOWED) {
         HWND window = ReadRuntimeWindow();
         wchar_t title[256];
         _snwprintf_s(title,
@@ -1497,6 +1507,9 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
                                                UINT message,
                                                WPARAM w_param,
                                                LPARAM l_param) {
+    /* The game's toggle would rebuild surfaces for a different presentation path. */
+    if (message == WM_SYSKEYUP && w_param == VK_RETURN &&
+        g_display_mode != CASTLE_WINDOWED && UsesDisplayHooks()) return 0;
     if (message == WM_SETCURSOR && (HWND)w_param == window &&
         LOWORD(l_param) == HTCLIENT && GetForegroundWindow() == window) {
         HCURSOR cursor = GetWindowedCursor();
@@ -1553,7 +1566,7 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
     }
     if (message == WM_NCDESTROY) {
         ReleaseWindowedCursor();
-        ClipCursor(NULL);
+        UpdateCursorLock(window, false);
         KillTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID);
         InterlockedExchange(&g_window_proc_installed, WINDOW_PROC_DESTROYED);
         WriteRuntimeWindow(NULL);
@@ -1561,6 +1574,9 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
     if (active_message && !active) UpdateCursorLock(window, false);
     if (g_original_window_proc == NULL) return DefWindowProcW(window, message, w_param, l_param);
     LRESULT result = CallWindowProcW(g_original_window_proc, window, message, w_param, l_param);
+    if (g_display_mode == CASTLE_BORDERLESS &&
+        (message == WM_DISPLAYCHANGE || message == WM_DPICHANGED ||
+         (message == WM_SIZE && w_param == SIZE_RESTORED))) ResizeGameWindow(window);
     if (active_message && active) UpdateCursorLock(window, true);
     return result;
 }
@@ -1588,17 +1604,23 @@ static bool InstallRuntimeWindowProcedure(void) {
 __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     wchar_t ini[MAX_PATH] = L"";
     if (!GetConfigPath(ini, _countof(ini))) ini[0] = L'\0';
-    g_scale4 = LoadScale4(ini);
-    g_windowed = LoadIniBool(ini, L"Display", L"Windowed", false);
-    g_widescreen = g_windowed && LoadIniBool(ini, L"Display", L"Widescreen", false);
-    g_cursor_lock = g_windowed && LoadIniBool(ini, L"Display", L"CursorLock", false);
-    g_shader_enabled = g_windowed && ShaderLoadConfig(g_instance, L"CastlePatches.ini");
+    UINT mode = *ini ? GetPrivateProfileIntW(L"Display", L"Windowed", CASTLE_FULLSCREEN, ini) : CASTLE_FULLSCREEN;
+    g_display_mode = mode <= CASTLE_BORDERLESS ? (CastleDisplayMode)mode : CASTLE_FULLSCREEN;
+    if (g_display_mode != CASTLE_BORDERLESS && *ini)
+        g_scale4 = CastleScale4(GetPrivateProfileIntW(L"Display", L"Scale2", 2, ini));
+    g_widescreen = LoadIniBool(ini, L"Display", L"Widescreen", false);
+    g_shader_enabled = ShaderLoadConfig(g_instance, L"CastlePatches.ini");
+    g_fullscreen_vsync = g_display_mode == CASTLE_FULLSCREEN &&
+                         LoadIniBool(ini, L"Display", L"FullscreenVSync", false);
+    g_cursor_lock = g_display_mode != CASTLE_FULLSCREEN &&
+                    LoadIniBool(ini, L"Display", L"CursorLock", false);
     g_previous_exception_filter = SetUnhandledExceptionFilter(RuntimeUnhandledExceptionFilter);
     g_experience_multiplier = LoadMultiplier(ini, L"ExperienceMultiplier");
     g_money_multiplier = LoadMultiplier(ini, L"MoneyMultiplier");
     g_dynamic_encounter_rate = LoadIniBool(ini, L"Patches", L"DynamicEncounterRate", false);
     g_frame_pacing = LoadIniBool(ini, L"Patches", L"FramePacing60", true);
     if (MH_Initialize() != MH_OK) return 243;
+    if (!InstallShutdownHook()) return 247;
     if (g_frame_pacing && !InstallFramePacingHooks()) return 246;
     DWORD settlement_result = InstallSettlementHooks();
     if (settlement_result != 1) return settlement_result;
@@ -1607,10 +1629,12 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
         if (encounter_result != 1) return encounter_result;
     }
     if (g_widescreen && !InstallWidescreenHooks()) return 241;
-    if (g_windowed && !InstallWindowedHooks()) return 244;
-    if (!g_windowed && LoadIniBool(ini, L"Display", L"FullscreenVSync", false) &&
-        !InstallFullscreenVblankHook()) return 245;
-    if (g_windowed || g_dynamic_encounter_rate || g_frame_pacing) {
+    if (UsesDisplayHooks()) {
+        if (g_display_mode != CASTLE_WINDOWED) SetProcessDPIAware();
+        if (!InstallDisplayHooks()) return 244;
+    }
+    if (g_fullscreen_vsync && !InstallFullscreenVblankHook()) return 245;
+    if (UsesDisplayHooks() || g_dynamic_encounter_rate || g_frame_pacing) {
         if (!InstallCreateWindowHook()) return 242;
     }
     return 1;

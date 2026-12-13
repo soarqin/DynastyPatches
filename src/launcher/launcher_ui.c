@@ -36,33 +36,31 @@ static int Px(int logical) {
     return MulDiv(logical, ui.dpi, 96);
 }
 
-static bool Enabled(const LauncherOption *option) {
-    return !option->depends_on || option->depends_on->value != 0;
-}
-
 static uint32_t IniValue(const LauncherRange *range, uint32_t value) {
     return range && range->ini_values ? range->ini_values[value - range->first] : value;
+}
+
+static uint32_t SavedValue(const LauncherOption *option) {
+    const LauncherRange *range = option->range;
+    uint32_t value = IniValue(range, option->default_value);
+    if (ui.ini[0])
+        value = GetPrivateProfileIntW(option->section, option->key, (INT)value, ui.ini);
+    if (!range) return value != 0;
+    if (range->ini_values) {
+        for (uint32_t i = range->first; i <= range->last; ++i)
+            if (IniValue(range, i) == value) return i;
+        return option->default_value;
+    }
+    if (value >= range->first && value <= range->last) return value;
+    /* Legacy multiplier edits clamp; an unknown choice falls back to its default. */
+    if (range->labels) return option->default_value;
+    return (int32_t)value < (int32_t)range->first ? range->first : range->last;
 }
 
 static void LoadOptions(void) {
     for (int i = 0; i < ui.spec->option_count; ++i) {
         LauncherOption *option = &ui.spec->options[i];
-        if (option->shader_picker) continue;
-        const LauncherRange *range = option->range;
-        uint32_t value = IniValue(range, option->default_value);
-        if (ui.ini[0])
-            value = GetPrivateProfileIntW(option->section, option->key, (INT)value, ui.ini);
-        if (!range) value = value != 0;
-        else if (range->ini_values) {
-            uint32_t choice = range->first;
-            while (choice <= range->last && IniValue(range, choice) != value) ++choice;
-            value = choice <= range->last ? choice : option->default_value;
-        } else if (value < range->first || value > range->last) {
-            /* Legacy multiplier edits clamp; an unknown choice falls back to its default. */
-            value = range->labels ? option->default_value :
-                    value < range->first ? range->first : range->last;
-        }
-        option->value = value;
+        if (!option->shader_picker) option->value = SavedValue(option);
     }
 }
 
@@ -92,20 +90,30 @@ static bool SaveOptions(void) {
     return true;
 }
 
+const wchar_t *LauncherConfigPath(void) {
+    return ui.ini;
+}
+
 bool LauncherSaveForLaunch(void) {
     if (SaveOptions()) return true;
 
-    /* The runtimes read the shader from the INI. Keep legacy launches working
-       from read-only directories when the saved shader already matches. */
+    /* A read-only directory is fine if the DLL will see the selected values. */
+    for (int i = 0; i < ui.spec->option_count; ++i) {
+        const LauncherOption *option = &ui.spec->options[i];
+        if (option->runtime_ini && LauncherOptionEnabled(option) && option->value != SavedValue(option)) return false;
+    }
     wchar_t saved_shader[MAX_PATH];
     ReadShaderPath(ui.ini, saved_shader);
     return wcscmp(ui.shader_path, saved_shader) == 0;
 }
 
-static const wchar_t *ValueText(const LauncherRange *range, uint32_t value, wchar_t number[16]) {
+enum { VALUE_CAPACITY = 32 };
+
+static const wchar_t *ValueText(const LauncherRange *range, uint32_t value, wchar_t text[VALUE_CAPACITY]) {
     if (range->labels) return range->labels[value - range->first];
-    swprintf_s(number, 16, L"%u 倍", value);
-    return number;
+    if (range->format_label) range->format_label(IniValue(range, value), text, VALUE_CAPACITY);
+    else swprintf_s(text, VALUE_CAPACITY, L"%u 倍", value);
+    return text;
 }
 
 static const wchar_t *ShaderName(const wchar_t *path) {
@@ -118,17 +126,18 @@ static const wchar_t *ShaderName(const wchar_t *path) {
 static void RefreshOptions(void) {
     for (int i = 0; i < ui.spec->option_count; ++i) {
         LauncherOption *option = &ui.spec->options[i];
-        bool enabled = Enabled(option);
+        bool enabled = LauncherOptionEnabled(option);
         if (!enabled && option->clear_when_disabled) option->value = option->default_value;
         HWND row = Child(ROW + i);
         EnableWindow(row, enabled);
         if (option->shader_picker) {
+            option->value = *ui.shader_path != L'\0';
             wchar_t name[MAX_PATH + 32];
             swprintf_s(name, ARRAYSIZE(name), L"%ls　%ls", option->label, ShaderName(ui.shader_path));
             SetWindowTextW(row, name);
-            EnableWindow(Child(MORE + i), enabled && *ui.shader_path);
+            EnableWindow(Child(MORE + i), enabled && option->value);
         } else if (option->range) {
-            wchar_t name[128], number[16];
+            wchar_t name[128], number[VALUE_CAPACITY];
             swprintf_s(name, ARRAYSIZE(name), L"%ls　%ls", option->label,
                        ValueText(option->range, option->value, number));
             SetWindowTextW(row, name);
@@ -143,7 +152,7 @@ static void RefreshOptions(void) {
 
 static void SetValue(int index, uint32_t value) {
     LauncherOption *option = &ui.spec->options[index];
-    if (!Enabled(option) || option->value == value) return;
+    if (!LauncherOptionEnabled(option) || option->value == value) return;
     option->value = value;
     RefreshOptions();
     LauncherSetStatus(L"设置已更改，尚未保存。");
@@ -164,7 +173,7 @@ static void ChooseValue(int index) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     for (uint32_t value = range->first; value <= range->last; ++value) {
-        wchar_t number[16];
+        wchar_t number[VALUE_CAPACITY];
         AppendMenuW(menu, MF_STRING, value - range->first + 1, ValueText(range, value, number));
     }
     CheckMenuRadioItem(menu, 1, range->last - range->first + 1,
@@ -369,7 +378,7 @@ static void DrawButton(const NMCUSTOMDRAW *draw) {
     } else if (id >= ROW) {
         const LauncherOption *option = &ui.spec->options[id - ROW];
         RECT value = label;
-        wchar_t number[16];
+        wchar_t number[VALUE_CAPACITY];
         const wchar_t *text;
         if (option->shader_picker) {
             text = ShaderName(ui.shader_path);
@@ -452,7 +461,7 @@ static bool HandleKey(const MSG *msg) {
         int count = ui.spec->option_count, i = id - ROW;
         for (int tries = 0; tries < count; ++tries) {
             i = (i + count + step) % count;
-            if (ui.spec->options[i].page == ui.page && Enabled(&ui.spec->options[i])) {
+            if (ui.spec->options[i].page == ui.page && LauncherOptionEnabled(&ui.spec->options[i])) {
                 SetFocus(Child(ROW + i));
                 break;
             }
@@ -531,7 +540,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) 
         break;
     }
     case WM_COMMAND:
-        if (lp && HIWORD(wp) == BN_CLICKED) ButtonClicked(LOWORD(wp));
+        if (lp && HIWORD(wp) == BN_CLICKED && IsWindowEnabled((HWND)lp)) ButtonClicked(LOWORD(wp));
         return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
