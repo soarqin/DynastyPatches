@@ -34,6 +34,8 @@ typedef void (__fastcall *TimerSetupFn)(void *timer, void *unused_edx);
 typedef void (__cdecl *GameLogicTickFn)(void);
 typedef void (__fastcall *UiCursorDrawFn)(void *input_manager);
 typedef void (__fastcall *MapSpriteDrawFn)(void *sprite, void *unused_edx, int mode);
+typedef int (__fastcall *MapUiSpriteFn)(int32_t *position, void *unused_edx, uintptr_t map,
+                                      int mode, int a, int b, int c);
 typedef void (__fastcall *VideoCloseFn)(void *video, void *unused_edx);
 typedef void (__fastcall *MapSceneReleaseFn)(void *scene);
 typedef uint16_t *(__cdecl *FrameCopyFn)(int32_t, int32_t, const uint16_t *,
@@ -46,7 +48,6 @@ void MapRenderHook(void);
 void MapBackdropCaptureHook(void);
 void EncounterBattleCaptureHook(void);
 void ScriptBattleCaptureHook(void);
-void MapUiSpriteHook(void);
 void DialogTextNameHook(void);
 void DialogTextBodyHook(void);
 void GlyphBlitHook(void);
@@ -80,7 +81,7 @@ void *g_original_map_render;
 void *g_original_map_backdrop_capture;
 void *g_original_encounter_battle_capture;
 void *g_original_script_battle_capture;
-void *g_original_map_ui_sprite;
+static MapUiSpriteFn g_original_map_ui_sprite;
 void *g_original_dialog_name;
 void *g_original_dialog_body;
 void *g_original_glyph_blit;
@@ -290,9 +291,25 @@ void __cdecl ApplySurfaceFormat(void *descriptor) {
     *(uint32_t *)(surface + 0x60u) = 0x001Fu;
 }
 
-void __cdecl OffsetMapUiSpriteX(uintptr_t object, uintptr_t caller) {
-    if (!g_widescreen || caller < 0x00404800u || caller >= 0x00404A46u) return;
-    *(int32_t *)object += (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
+static int DrawMapUiSprite(uintptr_t caller, int32_t *position, uintptr_t map,
+                           int mode, int a, int b, int c) {
+    /* Only stages 1..3 call this site. The name text is drawn from stage 4. */
+    if (caller == DIALOG_EMPTY_NAME_RETURN_ADDRESS) return 0;
+    if (!g_widescreen || caller < DIALOG_DRAW_ADDRESS || caller >= DIALOG_DRAW_END_ADDRESS)
+        return g_original_map_ui_sprite(position, NULL, map, mode, a, b, c);
+
+    /* Multiple draws can share a single position update. */
+    int32_t x = position[0];
+    position[0] = x + (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
+    int result = g_original_map_ui_sprite(position, NULL, map, mode, a, b, c);
+    position[0] = x;
+    return result;
+}
+
+static int __fastcall RuntimeMapUiSprite(int32_t *position, void *unused_edx, uintptr_t map,
+                                        int mode, int a, int b, int c) {
+    (void)unused_edx;
+    return DrawMapUiSprite((uintptr_t)_ReturnAddress(), position, map, mode, a, b, c);
 }
 
 static bool GetClientBounds(HWND window, RECT *client) {
@@ -1050,9 +1067,6 @@ static bool InstallWidescreenHooks(void) {
     static const uint8_t bink_frame_expected[] = {
         0x56, 0x8B, 0xF1, 0x8A, 0x46, 0x08, 0x84, 0xC0,
     };
-    static const uint8_t map_ui_sprite_expected[] = {
-        0x51, 0x56, 0x8B, 0xF1, 0xC7, 0x44, 0x24, 0x04, 0x00, 0x00, 0x00, 0x00,
-    };
     static const uint8_t dialog_text_name_call_expected[] = {0xE8, 0xF5, 0xE5, 0xFF, 0xFF};
     static const uint8_t dialog_text_body_call_expected[] = {0xE8, 0xDC, 0xE4, 0xFF, 0xFF};
     static const uint8_t glyph_blit_expected[] = {
@@ -1093,8 +1107,6 @@ static bool InstallWidescreenHooks(void) {
          HOOK_ADDRESS(RuntimePresent), (LPVOID *)&g_original_present},
         {FRAME_COPY_FUNCTION_ADDRESS, frame_copy_expected, sizeof(frame_copy_expected),
          HOOK_ADDRESS(RuntimeFrameCopy), (LPVOID *)&g_original_frame_copy},
-        {MAP_UI_SPRITE_HOOK_ADDRESS, map_ui_sprite_expected, sizeof(map_ui_sprite_expected),
-         HOOK_ADDRESS(MapUiSpriteHook), &g_original_map_ui_sprite},
         {DIALOG_TEXT_NAME_CALL_ADDRESS, dialog_text_name_call_expected,
          sizeof(dialog_text_name_call_expected), HOOK_ADDRESS(DialogTextNameHook),
          &g_original_dialog_name},
@@ -1148,6 +1160,13 @@ static bool InstallWidescreenHooks(void) {
 }
 
 static bool InstallWindowedHooks(void) {
+    static const uint8_t map_ui_sprite_expected[] = {
+        0x51, 0x56, 0x8B, 0xF1, 0xC7, 0x44, 0x24, 0x04, 0x00, 0x00, 0x00, 0x00,
+    };
+    static const uint8_t empty_name_expected[] = {0xE8, 0x06, 0x2C, 0x00, 0x00};
+    static const uint8_t entry_mask_expected[] = {
+        0xE8, 0x3A, 0x15, 0xFF, 0xFF, 0x68, 0x88, 0x05, 0x00, 0x00,
+    };
     static const uint8_t windowed_style_expected[] = {0x68, 0x00, 0x00, 0x00, 0x80};
     static const uint8_t windowed_style_replacement[] = {0x68, 0x00, 0x00, 0xCA, 0x00};
     static const uint8_t cursor_hide_expected[] = {0x6A, 0x00, 0xFF, 0x15, 0xCC, 0x01, 0x46, 0x00};
@@ -1174,7 +1193,19 @@ static bool InstallWindowedHooks(void) {
     };
     static const uint8_t map_sprite_draw_expected[] = {0x8B, 0xC1, 0x8B, 0x48, 0x6C, 0x85, 0xC9};
 
-    if (!ApplyCodePatch(WINDOWED_STYLE_ADDRESS, windowed_style_expected,
+    if (memcmp((const void *)DIALOG_EMPTY_NAME_CALL_ADDRESS, empty_name_expected,
+               sizeof(empty_name_expected)) != 0) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    if (!InstallGameHook(MAP_UI_SPRITE_HOOK_ADDRESS, map_ui_sprite_expected,
+                         sizeof(map_ui_sprite_expected), HOOK_ADDRESS(RuntimeMapUiSprite),
+                         (LPVOID *)&g_original_map_ui_sprite) ||
+        /* The map already faded out. Leave FANOUT idle so the menu hides it
+           on its first update. FANIN and other callers still run normally. */
+        !InstallGameHook(SYSTEM_MENU_ENTRY_MASK_CALL_ADDRESS, entry_mask_expected,
+                         sizeof(entry_mask_expected), (LPVOID)SYSTEM_MENU_ENTRY_MASK_CONTINUE_ADDRESS, NULL) ||
+        !ApplyCodePatch(WINDOWED_STYLE_ADDRESS, windowed_style_expected,
                         windowed_style_replacement, sizeof(windowed_style_expected)) ||
         !ApplyCodePatch(WINDOWED_RENDERER_MODE_ADDRESS, windowed_renderer_expected,
                         windowed_renderer_replacement, sizeof(windowed_renderer_expected)) ||

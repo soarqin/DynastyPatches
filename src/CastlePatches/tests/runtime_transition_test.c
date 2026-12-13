@@ -434,6 +434,49 @@ static void TestOriginalDestinations(void) {
     CheckGrayFrame(true, false);
 }
 
+static int g_dialog_draws;
+
+static int __fastcall TestMapUiSprite(int32_t *position, void *unused_edx, uintptr_t map,
+                                     int mode, int a, int b, int c) {
+    (void)unused_edx;
+    REQUIRE(map == 0 && b == 0 && c == 0);
+    REQUIRE((mode == -1 && a == 0) || (mode == 1 && a == 14));
+    REQUIRE(position[1] == 345);
+    ++g_dialog_draws;
+    return position[0];
+}
+
+static void TestDialogSprites(bool wide) {
+    g_widescreen = wide;
+    g_original_map_ui_sprite = TestMapUiSprite;
+    /* Return sites for the named plate and the portrait in sub_404800. */
+    const uintptr_t plate = DIALOG_DRAW_ADDRESS + 0x9Eu;
+    const uintptr_t portrait = DIALOG_DRAW_ADDRESS + 0x5Eu;
+    static const int32_t x[][4] = {{0, 2, -96, -131}, {456, 454, 552, 587}};
+    static const int opacity[] = {0, 14, 10, 4};
+    for (size_t side = 0; side < _countof(x); ++side) {
+        int32_t position[] = {x[side][0], 345};
+        g_dialog_draws = 0;
+        for (int draw = 0; draw < 3; ++draw) {
+            REQUIRE(DrawMapUiSprite(plate, position, 0, -1, 0, 0, 0)
+                    == x[side][0] + (wide ? SIDE : 0));
+            REQUIRE(position[0] == x[side][0]);
+        }
+        for (int stage = 1; stage <= 3; ++stage) {
+            position[0] = x[side][stage];
+            REQUIRE(DrawMapUiSprite(DIALOG_EMPTY_NAME_RETURN_ADDRESS, position,
+                                    0, 1, opacity[stage], 0, 0) == 0);
+            REQUIRE(position[0] == x[side][stage]);
+        }
+        REQUIRE(g_dialog_draws == 3);
+        position[0] = 100;
+        REQUIRE(DrawMapUiSprite(portrait, position, 0, 1, 14, 0, 0) == 100 + (wide ? SIDE : 0));
+        REQUIRE(RuntimeMapUiSprite(position, NULL, 0, -1, 0, 0, 0) == 100);
+        REQUIRE(position[0] == 100 && g_dialog_draws == 5);
+    }
+    g_widescreen = false;
+}
+
 typedef struct TestCursorInput {
     uint8_t padding[UI_CURSOR_POSITION_OFFSET];
     POINT position;
@@ -652,6 +695,8 @@ int main(void) {
     TestOrdinaryMenuReturn(false);
     TestOrdinaryMenuReturn(true);
     TestOriginalDestinations();
+    TestDialogSprites(false);
+    TestDialogSprites(true);
     TestUiCursorBounds();
     TestSystemCursor();
     TestBattleCapture();
@@ -671,7 +716,6 @@ TEST_ASM_STUB(MapRenderHook)
 TEST_ASM_STUB(MapBackdropCaptureHook)
 TEST_ASM_STUB(EncounterBattleCaptureHook)
 TEST_ASM_STUB(ScriptBattleCaptureHook)
-TEST_ASM_STUB(MapUiSpriteHook)
 TEST_ASM_STUB(DialogTextNameHook)
 TEST_ASM_STUB(DialogTextBodyHook)
 TEST_ASM_STUB(GlyphBlitHook)

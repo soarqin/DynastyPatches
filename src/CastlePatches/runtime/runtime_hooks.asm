@@ -8,7 +8,6 @@ extern _MarkMapFrame
 extern _CaptureCurrentMapBackdrop
 extern _AdjustBattleCapture
 extern _MarkBinkFrame
-extern _OffsetMapUiSpriteX
 extern _ApplyEncounterInitialRate
 extern _ApplyEncounterThresholdRate
 
@@ -18,7 +17,6 @@ extern _g_original_map_render
 extern _g_original_map_backdrop_capture
 extern _g_original_encounter_battle_capture
 extern _g_original_script_battle_capture
-extern _g_original_map_ui_sprite
 extern _g_original_dialog_name
 extern _g_original_dialog_body
 extern _g_original_glyph_blit
@@ -39,7 +37,6 @@ global _MapRenderHook
 global _MapBackdropCaptureHook
 global _EncounterBattleCaptureHook
 global _ScriptBattleCaptureHook
-global _MapUiSpriteHook
 global _DialogTextNameHook
 global _DialogTextBodyHook
 global _GlyphBlitHook
@@ -108,17 +105,6 @@ AdjustBattleCaptureArguments:
     call _AdjustBattleCapture
     add esp, 8
     ret
-
-_MapUiSpriteHook:
-    pushad
-    mov eax, [esp+18h]
-    mov edx, [esp+0Ch]
-    push dword [edx]
-    push eax
-    call _OffsetMapUiSpriteX
-    add esp, 8
-    popad
-    jmp [_g_original_map_ui_sprite]
 
 _DialogTextNameHook:
     add dword [esp+0Ch], 70h
