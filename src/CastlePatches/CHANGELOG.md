@@ -4,6 +4,19 @@
 
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，并采用[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.1] - 2026-12-18
+
+### 修复
+
+- 修复 Windows 7 下使用 GLSL 着色器时，独占全屏有声无画面、窗口化全屏截图全黑的问题。兼容绘制保留着色器效果。
+- 解决未加载着色器时，2.25× 宽屏独占全屏因 GDI 同时缩放和转换色深而卡顿的问题。
+- DirectDraw 不支持拉伸时，尝试用 GDI 显示同一帧。
+
+### 设置
+
+- Windows 7 默认启用兼容绘制。其他系统如有类似问题，可在 `CastlePatches.ini` 的 `[Display]` 下设置 `GdiScaling=1`。设置 `GdiScaling=0` 可切回原显示方式，删除该项可恢复自动选择。
+- 设置 `DisplayLog=1` 可在 `CastlePatches.display.log` 中查看兼容绘制的方式、尺寸、返回码和各阶段平均耗时。
+
 ## [0.4.0] - 2026-12-13
 
 ### 新增
@@ -90,6 +103,7 @@
 - 提供 Castle 游戏补丁启动器，以及配套的 32 位运行时模块。
 - 支持窗口模式、鼠标锁定、战斗结算倍率等运行时补丁。
 
+[0.4.1]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.4.0...castle-v0.4.1
 [0.4.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.3.1...castle-v0.4.0
 [0.3.1]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.3.0...castle-v0.3.1
 [0.3.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.2.1...castle-v0.3.0
