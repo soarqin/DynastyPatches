@@ -693,9 +693,12 @@ static struct {
     SIZE screen;
     SIZE supported;
     DWORD bits;
-    int attempts, clears, blits, flips;
+    int attempts, clears, blits, draws, flips;
     RECT dest, source, bars[2];
-    HRESULT blit_result;
+    HRESULT blit_result, lock_result, dc_result;
+    DDSURFACEDESC2 frame;
+    HDC dc;
+    int locks, unlocks, releases;
 } g_display;
 
 static HRESULT WINAPI ReadTestMode(LPDIRECTDRAW4 draw, LPDDSURFACEDESC2 desc) {
@@ -721,13 +724,19 @@ static IDirectDrawSurface4 g_test_surface;
 static struct {
     LPDIRECTDRAWSURFACE4 surface;
     RECT source, dest;
+    const void *bgra;
     int calls, hides;
     bool success, vsync;
 } g_shader;
 
 bool TestShaderPresentSurface(HWND window, LPDIRECTDRAWSURFACE4 surface,
-                              const RECT *source, const RECT *destination, bool vsync) {
+                              const RECT *source, const RECT *destination, bool vsync, const void **bgra) {
     REQUIRE(window == ReadRuntimeWindow() && source);
+    REQUIRE((bgra != NULL) == g_gdi_scaling);
+    if (bgra && g_shader.success) {
+        REQUIRE(g_shader.bgra && !vsync);
+        *bgra = g_shader.bgra;
+    }
     g_shader.surface = surface;
     g_shader.source = *source;
     g_shader.dest = destination ? *destination : (RECT){0};
@@ -754,18 +763,52 @@ static HRESULT WINAPI TestDisplayBlit(LPDIRECTDRAWSURFACE4 back, LPRECT dest,
     g_display.source = *source;
     g_display.dest = *dest;
     ++g_display.blits;
+    if (SUCCEEDED(g_display.blit_result)) ++g_display.draws;
     return g_display.blit_result;
 }
 
+static HRESULT WINAPI TestFrameLock(LPDIRECTDRAWSURFACE4 surface, LPRECT rect,
+                                    LPDDSURFACEDESC2 desc, DWORD flags, HANDLE event) {
+    REQUIRE(surface == &g_test_surface && !rect && !event && desc->dwSize == sizeof(*desc));
+    REQUIRE(flags == (DDLOCK_READONLY | DDLOCK_WAIT) && g_display.locks == g_display.unlocks);
+    if (FAILED(g_display.lock_result)) return g_display.lock_result;
+    *desc = g_display.frame;
+    ++g_display.locks;
+    return DD_OK;
+}
+
+static HRESULT WINAPI TestFrameUnlock(LPDIRECTDRAWSURFACE4 surface, LPRECT rect) {
+    REQUIRE(surface == &g_test_surface && !rect && g_display.locks == g_display.unlocks + 1);
+    ++g_display.unlocks;
+    return DD_OK;
+}
+
+static HRESULT WINAPI TestBackDC(LPDIRECTDRAWSURFACE4 surface, HDC *dc) {
+    REQUIRE(surface != &g_test_surface && g_display.locks == g_display.unlocks);
+    REQUIRE(g_display_mode == CASTLE_FULLSCREEN && g_display.dc);
+    *dc = g_display.dc;
+    return g_display.dc_result;
+}
+
+static HRESULT WINAPI TestReleaseBackDC(LPDIRECTDRAWSURFACE4 surface, HDC dc) {
+    REQUIRE(surface != &g_test_surface && dc == g_display.dc);
+    ++g_display.releases;
+    ++g_display.draws;
+    return DD_OK;
+}
+
 static HRESULT __fastcall TestFullscreenFlip(void *renderer) {
-    REQUIRE(renderer == g_test_renderer && g_display.blits == g_display.flips + 1);
+    REQUIRE(renderer == g_test_renderer && g_display.draws == g_display.flips + 1);
     ++g_display.flips;
     return DD_OK;
 }
 
 static IDirectDraw4Vtbl draw_methods = {.GetDisplayMode = ReadTestMode, .SetDisplayMode = TryTestMode};
 static IDirectDraw4 draw = {&draw_methods};
-static IDirectDrawSurface4Vtbl back_methods = {.Blt = TestDisplayBlit};
+static IDirectDrawSurface4Vtbl back_methods = {
+    .Blt = TestDisplayBlit, .GetDC = TestBackDC, .ReleaseDC = TestReleaseBackDC
+};
+static IDirectDrawSurface4Vtbl frame_methods = {.Lock = TestFrameLock, .Unlock = TestFrameUnlock};
 static IDirectDrawSurface4 back = {&back_methods};
 
 static void SetupDisplay(CastleDisplayMode mode, bool shader) {
@@ -773,6 +816,8 @@ static void SetupDisplay(CastleDisplayMode mode, bool shader) {
     memset(&g_display, 0, sizeof(g_display));
     memset(&g_shader, 0, sizeof(g_shader));
     g_display_mode = mode;
+    g_gdi_scaling = false;
+    g_test_surface.lpVtbl = &frame_methods;
     g_widescreen = g_fullscreen_vsync = g_cursor_lock = false;
     g_shader_enabled = g_shader.success = shader;
     g_original_present = TestFullscreenFlip;
@@ -879,6 +924,134 @@ static void TestFullscreen(void) {
     REQUIRE(SetFullscreenMode(&draw) == DDERR_UNSUPPORTEDMODE && g_display.attempts == 4);
     g_original_present = NULL;
     WriteRuntimeWindow(NULL);
+}
+
+static void SetupGdiFrame(void) {
+    g_gdi_scaling = true;
+    DDSURFACEDESC2 *frame = &g_display.frame;
+    frame->dwSize = sizeof(*frame);
+    frame->dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT;
+    frame->ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN;
+    frame->dwWidth = WIDESCREEN_CLIENT_WIDTH;
+    frame->dwHeight = GAME_CLIENT_HEIGHT;
+    frame->lPitch = sizeof(g_test_map[0]);
+    frame->lpSurface = &g_test_map[BORDER_Y][BORDER_X];
+    ApplySurfaceFormat(frame);
+    REQUIRE((frame->dwFlags & DDSD_PIXELFORMAT) && (frame->ddsCaps.dwCaps & DDSCAPS_SYSTEMMEMORY));
+    ClearVisibleMap(0x07E0);
+    for (int y = 0; y < GAME_CLIENT_HEIGHT; ++y) {
+        for (int x = 0; x < GAME_CLIENT_WIDTH; ++x)
+            g_test_map[BORDER_Y + y][BORDER_X + x] = y < 240 ? 0xF800 : 0x001F;
+    }
+}
+
+static void CheckScaledPixels(HDC dc) {
+    /* A line and a column marker every few pixels expose even one-pixel
+       errors in non-integer sampling, repeated rows or the Bink crop. */
+    SetupGdiFrame();
+    g_display.blit_result = DD_OK;
+    for (int y = 0; y < GAME_CLIENT_HEIGHT; ++y) {
+        for (int x = 0; x < WIDESCREEN_CLIENT_WIDTH; ++x) {
+            g_test_map[BORDER_Y + y][BORDER_X + x] =
+                (uint16_t)(((x & 31) << 11) | ((y & 63) << 5) | ((x + y) & 31));
+        }
+    }
+    static const struct { LONG input, width, height; } cases[] = {
+        {864, 1920, 1080}, {640, 1440, 1080}, {864, 640, 360}, {864, 1281, 721},
+    };
+    for (size_t i = 0; i < ARRAYSIZE(cases); ++i) {
+        RECT source = {0, 0, cases[i].input, GAME_CLIENT_HEIGHT};
+        RECT dest = {0, 0, cases[i].width, cases[i].height};
+        REQUIRE(CastleBlitFrame(NULL, &back, &g_test_surface, source, dest, dest, true, NULL) == DD_OK);
+        for (LONG y = 0; y < dest.bottom; y += 17) {
+            for (LONG x = 0; x < dest.right; x += 13) {
+                LONG sx = x * source.right / dest.right, sy = y * source.bottom / dest.bottom;
+                int r = sx & 31, g = sy & 63, b = (sx + sy) & 31;
+                REQUIRE(GetPixel(dc, x, y) == RGB(r * 8 + r / 4, g * 4 + g / 16, b * 8 + b / 4));
+            }
+        }
+        if (i == 1) CastleReleaseScaleBuffer();
+    }
+    CastleReleaseScaleBuffer();
+}
+
+static void TestGdiScaling(void) {
+    SetupDisplay(CASTLE_FULLSCREEN, false);
+    SetupGdiFrame();
+    DDSURFACEDESC2 primary = {.dwFlags = DDSD_CAPS, .ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE};
+    ApplySurfaceFormat(&primary);
+    REQUIRE(primary.dwFlags == DDSD_CAPS && primary.ddsCaps.dwCaps == DDSCAPS_PRIMARYSURFACE);
+    g_widescreen = true;
+    g_scale4 = CastleScale4(CASTLE_SCALE2_225);
+    g_display.supported = (SIZE){1920, 1080};
+    g_display.bits = 32;
+    REQUIRE(SetFullscreenMode(&draw) == DD_OK && g_display.attempts == 1);
+    HDC dc = g_display.dc = CreateCompatibleDC(NULL);
+    BITMAPINFO info = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = 1920,
+        .biHeight = -1080, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB}};
+    void *bits;
+    HBITMAP output = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    REQUIRE(dc && output);
+    HGDIOBJ old = SelectObject(dc, output);
+    REQUIRE(old);
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
+    REQUIRE(GetPixel(dc, 0, 0) == RGB(255, 0, 0) && GetPixel(dc, 0, 1079) == RGB(0, 0, 255));
+    REQUIRE(GetPixel(dc, 1919, 1079) == RGB(0, 255, 0));
+
+    /* Crop the padded wide surface for video and clear both bars. */
+    REQUIRE(PresentFrame(g_test_renderer, TRUE) == DD_OK);
+    REQUIRE(GetPixel(dc, 239, 0) == 0 && GetPixel(dc, 1680, 1079) == 0);
+    REQUIRE(GetPixel(dc, 240, 0) == RGB(255, 0, 0) && GetPixel(dc, 1679, 1079) == RGB(0, 0, 255));
+    REQUIRE(!g_display.blits && g_display.flips == 2 && g_display.releases == 2);
+
+    /* Reproduce a failed hardware stretch. Draw and flip this very frame. */
+    g_gdi_scaling = false;
+    g_display.blit_result = DDERR_NOSTRETCHHW;
+    g_display.frame.lpSurface = &g_test_map[BORDER_Y + GAME_CLIENT_HEIGHT - 1][BORDER_X];
+    g_display.frame.lPitch = -g_display.frame.lPitch;
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
+    REQUIRE(GetPixel(dc, 0, 0) == RGB(0, 0, 255) && GetPixel(dc, 0, 1079) == RGB(255, 0, 0));
+    REQUIRE(g_display.blits == 1 && g_display.flips == 3 && g_display.releases == 3);
+
+    g_gdi_scaling = true;
+    g_display.blit_result = DD_OK;
+    g_display.dc_result = DDERR_UNSUPPORTED;
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
+    REQUIRE(g_display.blits == 2 && g_display.flips == 4 && g_display.releases == 3);
+    g_display.lock_result = DDERR_SURFACELOST;
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DDERR_SURFACELOST);
+    REQUIRE(g_display.flips == 4 && g_display.locks == 4 && g_display.unlocks == 4);
+
+    /* Invalid source pitch and failed DirectDraw fallback must never flip stale pixels. */
+    g_display.lock_result = DD_OK;
+    g_display.frame.lPitch = 8;
+    g_display.blit_result = DDERR_UNSUPPORTED;
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DDERR_UNSUPPORTED);
+    REQUIRE(g_display.unlocks == 5 && g_display.releases == 3 && g_display.flips == 4);
+
+    /* A shaded frame is already scaled. Keep it out of the window swap chain,
+       and present the bottom-up BGRA pixels with exactly one original Flip. */
+    g_shader_enabled = g_shader.success = g_fullscreen_vsync = true;
+    uint32_t *shaded = calloc(1440 * 1080, sizeof(*shaded));
+    REQUIRE(shaded);
+    shaded[1079 * 1440] = 0x00FF0000;
+    shaded[1439] = 0x000000FF;
+    g_shader.bgra = shaded;
+    g_display.dc_result = DD_OK;
+    REQUIRE(PresentFrame(g_test_renderer, TRUE) == DD_OK);
+    REQUIRE(GetPixel(dc, 239, 0) == 0 && GetPixel(dc, 1680, 1079) == 0);
+    REQUIRE(GetPixel(dc, 240, 0) == RGB(255, 0, 0) && GetPixel(dc, 1679, 1079) == RGB(0, 0, 255));
+    REQUIRE(g_display.locks == 5 && g_display.releases == 4 && g_display.flips == 5);
+    free(shaded);
+    g_shader_enabled = g_fullscreen_vsync = false;
+
+    g_widescreen = false;
+    g_display.attempts = 0;
+    g_display.supported = (SIZE){1440, 1080};
+    g_display.bits = 16;
+    REQUIRE(SetFullscreenMode(&draw) == DD_OK && g_display.attempts == 2);
+    CheckScaledPixels(dc);
+    REQUIRE(SelectObject(dc, old) && DeleteObject(output) && DeleteDC(dc));
 }
 
 static void TestFullscreenShader(void) {
@@ -1006,6 +1179,19 @@ static void TestBorderless(void) {
     REQUIRE(g_display.source.right == 640 && EqualRect(&g_shader.dest, &cases[0].viewport));
     REQUIRE(EqualRect(&g_display.dest, &g_shader.dest));
     REQUIRE(!g_display.attempts && !g_display.flips);
+    SetupGdiFrame();
+    int blits = g_display.blits;
+    REQUIRE(PresentFrame(g_test_renderer, TRUE) == DD_OK);
+    REQUIRE(g_display.locks == 1 && g_display.unlocks == 1 && g_display.blits == blits);
+    g_shader.success = true;
+    void *shaded = calloc(1920 * 1080, sizeof(uint32_t));
+    REQUIRE(shaded);
+    g_shader.bgra = shaded;
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
+    free(shaded);
+    REQUIRE(g_display.locks == 1 && g_display.blits == blits && !g_display.flips);
+    CastleReleaseScaleBuffer();
+    g_gdi_scaling = false;
     REQUIRE(DestroyWindow(window));
     WriteRuntimeWindow(NULL);
     g_display_mode = CASTLE_FULLSCREEN;
@@ -1076,6 +1262,7 @@ int main(void) {
     TestLogicPacing();
     TestScaledWindow();
     TestFullscreen();
+    TestGdiScaling();
     TestFullscreenShader();
     TestWindowedPresentation();
     TestBorderless();

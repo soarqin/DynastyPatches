@@ -74,7 +74,9 @@ call CreateWindowExA
 
 窗口化全屏保留配置文件中的 `Scale2`，启动时忽略该值。运行时使用 `MonitorFromWindow` 和 `GetMonitorInfoW` 取得显示器的完整矩形 `rcMonitor`，包括任务栏区域。在主窗口创建、分辨率变化或窗口恢复时按该矩形调整位置和尺寸。DirectDraw 走窗口分支，不切换显示模式。
 
-全屏缩放保留独占协作级别。游戏绘图与显示器分辨率分开处理，避免在宽屏下按物理分辨率计算游戏缓冲区的行距。GLSL 成功绘制时由 OpenGL 交换缓冲区，未启用或绘制失败时走原有 DirectDraw 翻页。位点、退回桌面分辨率的规则及实机结果见 [全屏渲染与退出验证](analysis/castle_widescreen_transition.md#全屏渲染与退出验证)。
+全屏缩放保留独占协作级别。游戏绘图与显示器分辨率分开处理，避免在宽屏下按物理分辨率计算游戏缓冲区的行距。通常由 OpenGL 子窗口显示 GLSL 画面，未启用着色器或绘制失败时走原有 DirectDraw 翻页。位点、退回桌面分辨率的规则及实机结果见 [全屏渲染与退出验证](analysis/castle_widescreen_transition.md#全屏渲染与退出验证)。
+
+Windows 7 默认启用 `GdiScaling`。GLSL 画面从离屏帧缓冲读回，窗口化全屏直接画到客户区，独占全屏画到后备表面后调用原有的 `Flip`。详见 [Windows 7 全屏黑屏排查](analysis/castle_widescreen_transition.md#windows-7-全屏黑屏排查)。
 
 运行时使用 MinHook 按 API 名称挂钩 `GetCursorPos` 和 `SetCursorPos`。在主窗口创建前和销毁期间，保留系统坐标。`GetFrameArea` 为 DirectDraw、GLSL、鼠标坐标换算和鼠标锁定提供相同的显示区域。两种窗口模式用 `ClientToScreen` 将该区域换算为屏幕坐标。未锁定鼠标时，系统光标和热点按实际画面高度缩放，支持超过 3× 的桌面尺寸。
 

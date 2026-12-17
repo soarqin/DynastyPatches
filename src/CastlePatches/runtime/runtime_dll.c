@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <versionhelpers.h>
 #include <intrin.h>
 #include <ddraw.h>
 #include <dbghelp.h>
@@ -128,6 +129,7 @@ static bool g_dynamic_encounter_rate;
 static CastleDisplayMode g_display_mode;
 static CastleFullscreen g_fullscreen;
 static bool g_fullscreen_vsync;
+static bool g_gdi_scaling;
 static bool g_shader_enabled;
 static bool g_widescreen;
 static bool g_encounter_map_enabled;
@@ -268,17 +270,16 @@ static bool IsCursorMapActive(void) {
 }
 
 void __cdecl ApplySurfaceFormat(void *descriptor) {
-    if (descriptor == NULL || (*(const uint32_t *)((const uint8_t *)descriptor + 0x68u) & 0x40u) == 0) {
-        return;
-    }
-    uint8_t *surface = (uint8_t *)descriptor;
-    *(uint32_t *)(surface + 0x04u) |= 0x1000u;
-    *(uint32_t *)(surface + 0x48u) = 0x20u;
-    *(uint32_t *)(surface + 0x4Cu) = 0x40u;
-    *(uint32_t *)(surface + 0x54u) = 16u;
-    *(uint32_t *)(surface + 0x58u) = 0xF800u;
-    *(uint32_t *)(surface + 0x5Cu) = 0x07E0u;
-    *(uint32_t *)(surface + 0x60u) = 0x001Fu;
+    DDSURFACEDESC2 *surface = descriptor;
+    if (!surface || !(surface->ddsCaps.dwCaps & DDSCAPS_OFFSCREENPLAIN)) return;
+    /* The compatibility path reads the uploaded pixels every frame. Keep
+       these logical surfaces in RAM, leaving the flip chain alone. */
+    if (g_gdi_scaling) surface->ddsCaps.dwCaps |= DDSCAPS_SYSTEMMEMORY;
+    surface->dwFlags |= DDSD_PIXELFORMAT;
+    surface->ddpfPixelFormat = (DDPIXELFORMAT){
+        .dwSize = sizeof(DDPIXELFORMAT), .dwFlags = DDPF_RGB, .dwRGBBitCount = 16,
+        .dwRBitMask = 0xF800, .dwGBitMask = 0x07E0, .dwBBitMask = 0x001F
+    };
 }
 
 static int DrawMapUiSprite(uintptr_t caller, int32_t *position, uintptr_t map,
@@ -303,7 +304,8 @@ static int __fastcall RuntimeMapUiSprite(int32_t *position, void *unused_edx, ui
 }
 
 HRESULT __cdecl SetFullscreenMode(LPDIRECTDRAW4 draw) {
-    return CastleSetFullscreenMode(&g_fullscreen, draw, g_scale4, g_widescreen, g_shader_enabled);
+    return CastleSetFullscreenMode(&g_fullscreen, draw, g_scale4, g_widescreen,
+                                   g_shader_enabled || g_gdi_scaling);
 }
 
 static bool UsesDisplayHooks(void) {
@@ -880,23 +882,27 @@ HRESULT __cdecl PresentFrame(void *renderer, BOOL movie) {
         *(LPDIRECTDRAWSURFACE4 const *)(base + RENDERER_OFFSCREEN_SURFACE_OFFSET);
     RECT source = {0, 0, g_widescreen && !movie ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH,
                    GAME_CLIENT_HEIGHT};
+    const void *shader_bgra = NULL;
+    bool timing = g_gdi_scaling && !movie;
+    if (timing) CastleTimeFrame(FRAME_START);
     if (g_shader_enabled) {
         const RECT *dest = original_blt ? NULL : &viewport;
-        if (ShaderPresentSurface(window, frame, &source, dest, g_fullscreen_vsync)) return DD_OK;
-        ShaderHide();
-    }
-    if (!windowed) {
-        HRESULT result = CastleBlitFrame(back, frame, source, viewport, bounds);
-        return FAILED(result) ? result : g_original_present(renderer);
+        if (ShaderPresentSurface(window, frame, &source, dest, g_fullscreen_vsync && !g_gdi_scaling,
+                                 g_gdi_scaling ? &shader_bgra : NULL)) {
+            if (!g_gdi_scaling) return DD_OK;
+        } else {
+            ShaderHide();
+        }
     }
     if (original_blt) return g_original_present(renderer);
-
-    POINT origin = {0};
-    if (!ClientToScreen(window, &origin)) return E_FAIL;
-    OffsetRect(&bounds, origin.x, origin.y);
-    OffsetRect(&viewport, origin.x, origin.y);
-    LPDIRECTDRAWSURFACE4 primary = *(LPDIRECTDRAWSURFACE4 const *)(base + RENDERER_PRIMARY_SURFACE_OFFSET);
-    return CastleBlitFrame(primary, frame, source, viewport, bounds);
+    if (timing) CastleTimeFrame(FRAME_SHADER);
+    LPDIRECTDRAWSURFACE4 target = windowed ?
+        *(LPDIRECTDRAWSURFACE4 const *)(base + RENDERER_PRIMARY_SURFACE_OFFSET) : back;
+    HRESULT result = CastleBlitFrame(windowed ? window : NULL, target, frame, source,
+                                     viewport, bounds, g_gdi_scaling, shader_bgra);
+    if (!windowed && SUCCEEDED(result)) result = g_original_present(renderer);
+    if (timing && SUCCEEDED(result)) CastleTimeFrame(FRAME_FLIP);
+    return result;
 }
 
 static HRESULT __fastcall RuntimePresent(void *renderer, void *unused_edx) {
@@ -1565,6 +1571,7 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
         InterlockedExchange(&g_runtime_shutting_down, 1);
     }
     if (message == WM_NCDESTROY) {
+        CastleReleaseScaleBuffer();
         ReleaseWindowedCursor();
         UpdateCursorLock(window, false);
         KillTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID);
@@ -1610,6 +1617,9 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
         g_scale4 = CastleScale4(GetPrivateProfileIntW(L"Display", L"Scale2", 2, ini));
     g_widescreen = LoadIniBool(ini, L"Display", L"Widescreen", false);
     g_shader_enabled = ShaderLoadConfig(g_instance, L"CastlePatches.ini");
+    g_gdi_scaling = g_display_mode != CASTLE_WINDOWED && UsesDisplayHooks() &&
+                    LoadIniBool(ini, L"Display", L"GdiScaling", !IsWindows8OrGreater());
+    if (LoadIniBool(ini, L"Display", L"DisplayLog", false)) CastleEnableDisplayLog(g_instance);
     g_fullscreen_vsync = g_display_mode == CASTLE_FULLSCREEN &&
                          LoadIniBool(ini, L"Display", L"FullscreenVSync", false);
     g_cursor_lock = g_display_mode != CASTLE_FULLSCREEN &&

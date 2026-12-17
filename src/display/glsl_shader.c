@@ -80,12 +80,17 @@ typedef struct {
 } ShaderPass;
 
 typedef struct {
+    GLuint texture, framebuffer;
+    int width, height;
+} ShaderTarget;
+
+typedef struct {
     ShaderPass first, second;
-    GLuint vertices, texture, intermediate, framebuffer;
+    GLuint vertices, texture;
+    ShaderTarget intermediate, output;
     GLint max_viewport[2];
     GLint max_texture;
     int width, height;
-    int intermediate_width, intermediate_height;
     bool second_upscales, core_profile;
 } ShaderRenderer;
 
@@ -310,6 +315,21 @@ static void InitTexture(GLuint *texture, GLint filter) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
+static bool InitTarget(ShaderTarget *target, GLint filter) {
+#define LOAD_FBO(type, name, args) \
+    { \
+        PROC proc = GlProc("gl" #name); \
+        if (!proc) proc = GlProc("gl" #name "EXT"); \
+        if (!proc) return ShaderError("The OpenGL driver lacks framebuffer support.", "gl" #name); \
+        memcpy(&gl##name, &proc, sizeof(proc)); \
+    }
+    FRAMEBUFFER_GL_FUNCTIONS(LOAD_FBO)
+#undef LOAD_FBO
+    glGenFramebuffers(1, &target->framebuffer);
+    InitTexture(&target->texture, filter);
+    return (target->framebuffer && target->texture) || ShaderError("Cannot create a GLSL render target.", NULL);
+}
+
 static bool InitShader(void) {
 #define LOAD_GL(type, name, args) \
     { \
@@ -343,12 +363,9 @@ static bool InitShader(void) {
     swprintf_s(companion, ARRAYSIZE(companion), L"%ls.pass1", g_path);
     DWORD attributes = GetFileAttributesW(companion);
     if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        FRAMEBUFFER_GL_FUNCTIONS(LOAD_GL)
-        if (!InitPass(&g_gl.gl.second, companion)) return false;
+        if (!InitPass(&g_gl.gl.second, companion) || !InitTarget(&g_gl.gl.intermediate, filter)) return false;
         g_gl.gl.second_upscales = _wcsicmp(name, L"xbrz-freescale-multipass.glsl") == 0 ||
                                   ContainsIgnoreCaseW(name, L"-pass1scale");
-        glGenFramebuffers(1, &g_gl.gl.framebuffer);
-        InitTexture(&g_gl.gl.intermediate, filter);
     } else {
         if (attributes == INVALID_FILE_ATTRIBUTES) {
             DWORD error = GetLastError();
@@ -514,6 +531,15 @@ static bool BeginFrame(HWND window, RECT *client, CurrentContext *previous, bool
     return true;
 }
 
+static bool ReserveRows(size_t size) {
+    if (size <= g_gl.rows_capacity) return true;
+    uint8_t *rows = realloc(g_gl.rows, size);
+    if (!rows) return ShaderError("Cannot allocate the pixel transfer buffer.", NULL);
+    g_gl.rows = rows;
+    g_gl.rows_capacity = size;
+    return true;
+}
+
 static bool UploadFrame(const void *bits, int width, int height, LONG pitch, bool rgb565) {
     int64_t stride = pitch < 0 ? -(int64_t)pitch : pitch;
     if (!bits || width <= 0 || height <= 0 || stride < (int64_t)width * 2 ||
@@ -525,13 +551,7 @@ static bool UploadFrame(const void *bits, int width, int height, LONG pitch, boo
     size_t row_size = (size_t)width * 2;
     if (pitch < 0) {
         if (row_size > SIZE_MAX / (size_t)height) return false;
-        size_t length = row_size * (size_t)height;
-        if (g_gl.rows_capacity < length) {
-            uint8_t *rows = realloc(g_gl.rows, length);
-            if (!rows) return ShaderError("Cannot allocate the pixel upload buffer.", NULL);
-            g_gl.rows = rows;
-            g_gl.rows_capacity = length;
-        }
+        if (!ReserveRows(row_size * (size_t)height)) return false;
         for (int y = 0; y < height; ++y)
             memcpy(g_gl.rows + (size_t)y * row_size, (const uint8_t *)bits + (ptrdiff_t)y * pitch, row_size);
         bits = g_gl.rows;
@@ -576,29 +596,36 @@ static void DrawPass(const ShaderPass *pass, int input_width, int input_height,
     if (pass->tex_coord >= 0) glDisableVertexAttribArray((GLuint)pass->tex_coord);
 }
 
-static bool PrepareIntermediate(int width, int height) {
-    if (width == g_gl.gl.intermediate_width && height == g_gl.gl.intermediate_height) return true;
+static bool PrepareTarget(ShaderTarget *target, int width, int height) {
+    if (width == target->width && height == target->height) return true;
     if (width > g_gl.gl.max_texture || height > g_gl.gl.max_texture)
-        return ShaderError("The intermediate GLSL target exceeds the OpenGL texture limit.", NULL);
-    glBindTexture(GL_TEXTURE_2D, g_gl.gl.intermediate);
+        return ShaderError("The GLSL target exceeds the OpenGL texture limit.", NULL);
+    if (!target->texture && !InitTarget(target, GL_NEAREST)) return false;
+    glBindTexture(GL_TEXTURE_2D, target->texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glBindFramebuffer(GL_FRAMEBUFFER, g_gl.gl.framebuffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_gl.gl.intermediate, 0);
+    glBindTexture(GL_TEXTURE_2D, g_gl.gl.texture);
+    glBindFramebuffer(GL_FRAMEBUFFER, target->framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target->texture, 0);
     bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     if (!complete || glGetError() != GL_NO_ERROR)
-        return ShaderError("Cannot prepare the intermediate GLSL frame buffer.", NULL);
-    g_gl.gl.intermediate_width = width;
-    g_gl.gl.intermediate_height = height;
+        return ShaderError("Cannot prepare the GLSL frame buffer.", NULL);
+    target->width = width;
+    target->height = height;
     return true;
 }
 
-static bool DrawFrame(const RECT *client, const RECT *destination) {
+static bool DrawFrame(const RECT *client, const RECT *destination, const void **bgra) {
     LONG width = destination->right - destination->left;
     LONG height = destination->bottom - destination->top;
     if (width <= 0 || height <= 0) return false;
     if (width > g_gl.gl.max_viewport[0] || height > g_gl.gl.max_viewport[1])
         return ShaderError("The output is larger than the OpenGL viewport limit.", NULL);
+    if (bgra) {
+        if ((size_t)width > SIZE_MAX / 4 / (size_t)height ||
+            !PrepareTarget(&g_gl.gl.output, width, height) ||
+            !ReserveRows((size_t)width * height * 4)) return false;
+    }
 
     GLint frame = (GLint)(++g_gl.frame & INT_MAX);
     int input_width = g_gl.gl.width, input_height = g_gl.gl.height;
@@ -606,8 +633,8 @@ static bool DrawFrame(const RECT *client, const RECT *destination) {
     if (g_gl.gl.second.program) {
         int intermediate_width = g_gl.gl.second_upscales ? input_width : (int)width;
         int intermediate_height = g_gl.gl.second_upscales ? input_height : (int)height;
-        if (!PrepareIntermediate(intermediate_width, intermediate_height)) return false;
-        glBindFramebuffer(GL_FRAMEBUFFER, g_gl.gl.framebuffer);
+        if (!PrepareTarget(&g_gl.gl.intermediate, intermediate_width, intermediate_height)) return false;
+        glBindFramebuffer(GL_FRAMEBUFFER, g_gl.gl.intermediate.framebuffer);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE0);
@@ -620,34 +647,46 @@ static bool DrawFrame(const RECT *client, const RECT *destination) {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, g_gl.gl.texture);
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, g_gl.gl.intermediate);
+        glBindTexture(GL_TEXTURE_2D, g_gl.gl.intermediate.texture);
         input_width = intermediate_width;
         input_height = intermediate_height;
         pass = &g_gl.gl.second;
     }
     /* A custom fragment shader may discard pixels anywhere in the viewport. */
+    if (bgra) glBindFramebuffer(GL_FRAMEBUFFER, g_gl.gl.output.framebuffer);
     glClear(GL_COLOR_BUFFER_BIT);
-    glViewport(destination->left, client->bottom - destination->bottom, width, height);
+    glViewport(bgra ? 0 : destination->left, bgra ? 0 : client->bottom - destination->bottom, width, height);
     DrawPass(pass, input_width, input_height, width, height, frame, false);
     if (g_gl.gl.second.program) {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE0);
     }
+    if (bgra) {
+        /* The hidden WGL window owns only the context. Never depend on its
+           visibility or swap chain when DirectDraw owns the display. */
+        glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, g_gl.rows);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (glGetError() != GL_NO_ERROR) return ShaderError("Cannot read back the GLSL frame.", NULL);
+        *bgra = g_gl.rows;
+        return true;
+    }
     return (glGetError() == GL_NO_ERROR && SwapBuffers(g_gl.dc)) ||
            ShaderError("Cannot present the GLSL frame.", NULL);
 }
 
-static bool FinishFrame(CurrentContext previous, bool uploaded, const RECT *client, const RECT *destination) {
-    bool presented = uploaded && DrawFrame(client, destination ? destination : client);
+static bool FinishFrame(CurrentContext previous, bool uploaded, const RECT *client,
+                        const RECT *destination, const void **bgra) {
+    bool presented = uploaded && DrawFrame(client, destination ? destination : client, bgra);
     RestoreContext(previous);
-    if (presented && !(GetWindowLongPtrW(g_gl.window, GWL_STYLE) & WS_VISIBLE))
+    if (presented && !bgra && !(GetWindowLongPtrW(g_gl.window, GWL_STYLE) & WS_VISIBLE))
         ShowWindow(g_gl.window, SW_SHOWNA);
     return presented;
 }
 
 bool ShaderPresentSurface(HWND window, LPDIRECTDRAWSURFACE4 surface,
-                          const RECT *source, const RECT *destination, bool vsync) {
+                          const RECT *source, const RECT *destination, bool vsync, const void **bgra) {
+    if (bgra) *bgra = NULL;
     if (source && (source->left < 0 || source->top < 0 ||
                    source->left >= source->right || source->top >= source->bottom)) return false;
     RECT client;
@@ -672,7 +711,7 @@ bool ShaderPresentSurface(HWND window, LPDIRECTDRAWSURFACE4 surface,
         }
         if (FAILED(IDirectDrawSurface4_Unlock(surface, lock_rect))) uploaded = false;
     }
-    return FinishFrame(previous, uploaded, &client, destination);
+    return FinishFrame(previous, uploaded, &client, destination, bgra);
 }
 
 bool ShaderPresentDib(HWND window, const void *bits, const BITMAPINFOHEADER *info) {
@@ -692,5 +731,5 @@ bool ShaderPresentDib(HWND window, const void *bits, const BITMAPINFOHEADER *inf
     CurrentContext previous;
     if (!BeginFrame(window, &client, &previous, false)) return false;
     bool uploaded = UploadFrame(bits, info->biWidth, height, pitch, false);
-    return FinishFrame(previous, uploaded, &client, NULL);
+    return FinishFrame(previous, uploaded, &client, NULL, NULL);
 }
