@@ -1,5 +1,6 @@
 #include "../castle_addresses.h"
 #include "widescreen_backdrop.h"
+#include "widescreen_map.h"
 #include "widescreen_transition.h"
 
 #include <stddef.h>
@@ -84,6 +85,17 @@ static bool GetRendererBuffer(uintptr_t renderer, int32_t min_width, bool requir
 
 static bool GetMapBuffer(uintptr_t renderer, MapBuffer *buffer) {
     return GetRendererBuffer(renderer, WIDESCREEN_CLIENT_WIDTH, true, buffer);
+}
+
+bool GetMapTarget(uintptr_t renderer, const int32_t *camera, CastleMapTarget *target) {
+    MapBuffer buffer;
+    if (!GetMapBuffer(renderer, &buffer)) return false;
+    *target = (CastleMapTarget){
+        (uint16_t *)buffer.source, buffer.pitch,
+        *(const int32_t *)(renderer + RENDERER_BUFFER_HEIGHT_OFFSET),
+        buffer.x, buffer.y, camera[0], camera[1], buffer.rgb565
+    };
+    return true;
 }
 
 void CaptureMapBackdrop(uintptr_t renderer, uintptr_t scene) {

@@ -26,7 +26,7 @@ TARGETS = (
 )
 
 
-def find_ida():
+def find_ida(version="9.4"):
     uninstall = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
     for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
         for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
@@ -39,7 +39,7 @@ def find_ida():
                                 location = winreg.QueryValueEx(entry, "InstallLocation")[0]
                             except OSError:
                                 continue
-                            if "IDA" in name and "9.4" in name and (Path(location) / "idalib.dll").is_file():
+                            if "IDA" in name and version in name and (Path(location) / "idalib.dll").is_file():
                                 return location
             except OSError:
                 continue

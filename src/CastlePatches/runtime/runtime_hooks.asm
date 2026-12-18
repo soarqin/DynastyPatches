@@ -18,9 +18,11 @@ extern _g_original_map_render
 extern _g_original_map_backdrop_capture
 extern _g_original_encounter_battle_capture
 extern _g_original_script_battle_capture
+extern _g_original_screenshot_capture
 extern _g_original_dialog_name
 extern _g_original_dialog_body
 extern _g_original_glyph_blit
+extern _g_original_color_glyph_blit
 extern _g_original_fullscreen_vblank
 extern _g_original_shutdown_scene_pop
 extern _g_original_encounter_initial
@@ -37,9 +39,11 @@ global _MapRenderHook
 global _MapBackdropCaptureHook
 global _EncounterBattleCaptureHook
 global _ScriptBattleCaptureHook
+global _ScreenshotCaptureHook
 global _DialogTextNameHook
 global _DialogTextBodyHook
 global _GlyphBlitHook
+global _ColorGlyphBlitHook
 global _FullscreenModeHook
 global _BinkPresentCallHook
 global _FullscreenVblankHook
@@ -96,6 +100,10 @@ _ScriptBattleCaptureHook:
     call AdjustBattleCaptureArguments
     jmp [_g_original_script_battle_capture]
 
+_ScreenshotCaptureHook:
+    call AdjustBattleCaptureArguments
+    jmp [_g_original_screenshot_capture]
+
 AdjustBattleCaptureArguments:
     ; The detour replaces the CALL, so the native arguments are directly
     ; below the return address from this helper's CALL.
@@ -115,17 +123,29 @@ _DialogTextBodyHook:
     add dword [esp+0Ch], 70h
     jmp [_g_original_dialog_body]
 
-_GlyphBlitHook:
-    mov eax, [esp+10h]
-    cmp eax, [esp+1Ch]
-    je .glyph_invalid
-    mov eax, [esp+14h]
-    cmp eax, [esp+20h]
-    je .glyph_invalid
-    jmp [_g_original_glyph_blit]
+; Both glyph loops decrement a clipped count before checking for zero.
+%macro guarded_glyph 1
+    cmp dword [esp+4], 0
+    jle .glyph_invalid
+    cmp dword [esp+8], 0
+    jle .glyph_invalid
+    mov eax, [esp+1Ch]
+    cmp eax, [esp+10h]
+    jae .glyph_invalid
+    mov eax, [esp+20h]
+    cmp eax, [esp+14h]
+    jae .glyph_invalid
+    jmp [%1]
 .glyph_invalid:
     xor eax, eax
     ret
+%endmacro
+
+_GlyphBlitHook:
+    guarded_glyph _g_original_glyph_blit
+
+_ColorGlyphBlitHook:
+    guarded_glyph _g_original_color_glyph_blit
 
 _FullscreenModeHook:
     ; Replace only the SetDisplayMode call. The renderer descriptor stays

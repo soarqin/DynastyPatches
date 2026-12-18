@@ -10,6 +10,7 @@
 #include "../../display/glsl_shader.h"
 #include "display_mode.h"
 #include "widescreen_backdrop.h"
+#include "widescreen_map.h"
 #include "widescreen_transition.h"
 #include "windowed_cursor.h"
 
@@ -40,6 +41,7 @@ typedef int (__fastcall *MapUiSpriteFn)(int32_t *position, void *unused_edx, uin
                                       int mode, int a, int b, int c);
 typedef void (__fastcall *VideoCloseFn)(void *video, void *unused_edx);
 typedef void (__fastcall *MapSceneReleaseFn)(void *scene);
+typedef uintptr_t (__cdecl *MapBoundsFn)(int, int, int, int, int, int);
 typedef uint16_t *(__cdecl *FrameCopyFn)(int32_t, int32_t, const uint16_t *,
                                        int32_t, int32_t, int32_t, int32_t, uint16_t *,
                                        int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
@@ -50,9 +52,11 @@ void MapRenderHook(void);
 void MapBackdropCaptureHook(void);
 void EncounterBattleCaptureHook(void);
 void ScriptBattleCaptureHook(void);
+void ScreenshotCaptureHook(void);
 void DialogTextNameHook(void);
 void DialogTextBodyHook(void);
 void GlyphBlitHook(void);
+void ColorGlyphBlitHook(void);
 void FullscreenModeHook(void);
 void BinkPresentCallHook(void);
 void FullscreenVblankHook(void);
@@ -83,10 +87,13 @@ void *g_original_map_render;
 void *g_original_map_backdrop_capture;
 void *g_original_encounter_battle_capture;
 void *g_original_script_battle_capture;
+void *g_original_screenshot_capture;
+static MapBoundsFn g_original_map_bounds;
 static MapUiSpriteFn g_original_map_ui_sprite;
 void *g_original_dialog_name;
 void *g_original_dialog_body;
 void *g_original_glyph_blit;
+void *g_original_color_glyph_blit;
 void *g_original_fullscreen_vblank;
 void *g_original_shutdown_scene_pop;
 void *g_original_encounter_initial;
@@ -146,6 +153,7 @@ static volatile LONG g_encounter_rate_percent = 100;
 static volatile LONG g_title_restore_due;
 static volatile LONG g_window_proc_installed;
 static volatile LONG g_map_frame;
+static bool g_jiuquan_night;
 static volatile LONG g_map_frame_suppressed;
 static volatile LONG g_frame_upload_prepared;
 static volatile LONG g_map_active;
@@ -553,6 +561,7 @@ void __cdecl ApplyWidescreenRendererWidth(void) {
 }
 
 void __cdecl MarkMapFrame(uintptr_t scene) {
+    g_jiuquan_night = false;
     if (*(const uint8_t *)(scene + MAP_SCENE_RENDER_SUPPRESSED_OFFSET) == 0) {
         InterlockedExchange(&g_map_frame, 1);
     } else {
@@ -576,6 +585,43 @@ void __cdecl AdjustBattleCapture(int32_t *source_stride, int32_t *source_x) {
     if (x < 0 || width < GAME_CLIENT_WIDTH || x > width - GAME_CLIENT_WIDTH) return;
     *source_stride = width;
     *source_x = x;
+}
+
+static uintptr_t __cdecl RuntimeMapBounds(int left, int top, int right, int bottom,
+                                          int width, int height) {
+    /* The native camera applies the right clamp last. Give a narrow map a
+       single centered camera position, including when resuming from a menu. */
+    int span = right - left;
+    if (span > 0 && span < width) {
+        left -= (width - span) / 2;
+        right = left + width;
+    }
+    return g_original_map_bounds(left, top, right, bottom, width, height);
+}
+
+static bool CurrentMapTarget(CastleMapTarget *target) {
+    return GetMapTarget(*(const uintptr_t *)RENDERER_GLOBAL_ADDRESS,
+                        (const int32_t *)MAP_CAMERA_POSITION_ADDRESS, target);
+}
+
+static void __fastcall RuntimeMapLayer(const CastleMapLayer *layer) {
+    CastleMapTarget target;
+    if (CurrentMapTarget(&target)) DrawMapLayer(&target, layer);
+}
+
+static void __fastcall RuntimeMapMask(const CastleMapTiles *tiles, void *unused_edx,
+                                      const CastleMapLayer *layer) {
+    (void)unused_edx;
+    CastleMapTarget target;
+    if (CurrentMapTarget(&target))
+        DrawMapMask(&target, tiles, layer, g_jiuquan_night, (CastleMaskBlit)MAP_MASK_BLIT_FUNCTION_ADDRESS);
+}
+
+static void __fastcall RuntimeMapTiles(const CastleMapTiles *tiles) {
+    CastleMapTarget target;
+    if (CurrentMapTarget(&target))
+        DrawMapTiles(&target, tiles, *(const int *)MAP_CAMERA_DELTA_X_ADDRESS,
+                     (CastleTileBlit)MAP_TILE_BLIT_FUNCTION_ADDRESS);
 }
 
 static void __fastcall RuntimeMapSceneRelease(void *scene, void *unused_edx) {
@@ -946,9 +992,34 @@ static void __fastcall RuntimeUiCursorDraw(void *input_manager, void *unused_edx
     if (shift) cursor->x = x;
 }
 
+static bool PrepareJiuquanSprite(const void *sprite) {
+    static const char night[] = "Mp0801a\\pool1a.SF2";
+    static const char tree1[] = "Mp0801a\\nn0801a-01.SF2";
+    static const char tree2[] = "Mp0801a\\nn0801a-02.SF2";
+    uintptr_t record = *(const uintptr_t *)((uintptr_t)sprite + MAP_SPRITE_RECORD_OFFSET);
+    if (!record) return true;
+    const char *path = (const char *)(record + MAP_RECORD_SPRITE_PATH_OFFSET);
+    if (g_jiuquan_night) {
+        /* Both trees are already in the background. Their daytime foreground
+           sprites otherwise add bright stippled pixels across the night image. */
+        return _strnicmp(path, tree1, sizeof(tree1)) != 0 &&
+               _strnicmp(path, tree2, sizeof(tree2)) != 0;
+    }
+    if (_strnicmp(path, night, sizeof(night)) == 0) {
+        CastleMapTarget target;
+        if (CurrentMapTarget(&target)) {
+            DarkenJiuquanMap(&target);
+            g_jiuquan_night = true;
+        }
+    }
+    return true;
+}
+
 static void __fastcall RuntimeMapSpriteDraw(void *sprite, void *unused_edx, int mode) {
     const uintptr_t cursor_sprite = *(const uintptr_t *)MAP_CURSOR_SPRITE_POINTER_ADDRESS;
-    if (cursor_sprite == 0 || (uintptr_t)sprite != cursor_sprite) {
+    bool cursor = cursor_sprite != 0 && (uintptr_t)sprite == cursor_sprite;
+    if (!cursor && g_widescreen && !PrepareJiuquanSprite(sprite)) return;
+    if (!cursor || g_display_mode == CASTLE_FULLSCREEN || g_cursor_lock) {
         g_original_map_sprite_draw(sprite, unused_edx, mode);
         return;
     }
@@ -1044,6 +1115,27 @@ static bool InstallWidescreenHooks(void) {
     static const uint8_t map_backdrop_capture_expected[] = {0xE8, 0x1E, 0xBD, 0xFF, 0xFF};
     static const uint8_t encounter_battle_capture_expected[] = {0xE8, 0x2A, 0xAE, 0x04, 0x00};
     static const uint8_t script_battle_capture_expected[] = {0xE8, 0xD2, 0x11, 0x04, 0x00};
+    static const uint8_t screenshot_expected[] = {0xE8, 0x1E, 0x3C, 0x00, 0x00};
+    /* sub_44AE30 emits "MB" for the F7 bitmap on little-endian x86. */
+    static const uint8_t signature_expected[] = {0x66, 0xC7, 0x44, 0x24, 0x2C, 'M', 'B'};
+    static const uint8_t signature[] = {'B', 'M'};
+    static const uint8_t bounds_expected[] = {
+        0x8B, 0x44, 0x24, 0x04, 0x8B, 0x4C, 0x24, 0x08, 0x8B, 0x54, 0x24, 0x0C,
+        0xA3, 0x24, 0x85, 0x97, 0x00,
+    };
+    static const uint8_t layer_expected[] = {0x53, 0x55, 0x56, 0x8B, 0xF1, 0x57, 0x8B, 0x46, 0x10};
+    static const uint8_t clear_expected[] = {
+        0x57, 0xB9, 0x2A, 0, 0, 0, 0x33, 0xC0, 0xBF, 0xE8, 0xF6, 0x89, 0,
+    };
+    static const uint8_t mark_expected[] = {0x53, 0x8B, 0x5C, 0x24, 0x10, 0x83, 0xFB, 0x0C};
+    static const uint8_t mask_expected[] = {0x83, 0xEC, 0x20, 0xA1, 0xC0, 0xF6, 0x89, 0};
+    static const uint8_t tiles_expected[] = {0x83, 0xEC, 0x1C, 0xA1, 0xC0, 0xF6, 0x89, 0};
+    static const uint8_t mask_blit_expected[] = {
+        0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x04, 0x53, 0x56, 0x57, 0x8B, 0x45, 0x28, 0xF7, 0x65, 0x18,
+    };
+    static const uint8_t tile_blit_expected[] = {
+        0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x53, 0x56, 0x57, 0x8B, 0x45, 0x24, 0xF7, 0x65, 0x14,
+    };
     static const uint8_t map_scene_release_expected[] = {
         0x56, 0x57, 0x8B, 0xF9, 0x8B, 0xB7, 0x80, 0x02, 0x00, 0x00,
     };
@@ -1056,6 +1148,14 @@ static bool InstallWidescreenHooks(void) {
         0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10, 0x53, 0x56,
         0x57, 0x8B, 0x45, 0x14, 0x2B, 0x45, 0x20,
     };
+    static const uint8_t color_glyph_expected[] = {
+        0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14, 0x53, 0x56,
+        0x57, 0x8B, 0x45, 0x14, 0x2B, 0x45, 0x20,
+    };
+    static const uint8_t choice_left[] = {0xC7, 0x05, 0x30, 0xF6, 0x46, 0, 0x6E, 0, 0, 0};
+    static const uint8_t choice_right[] = {0xC7, 0x05, 0x38, 0xF6, 0x46, 0, 0x80, 0x02, 0, 0};
+    const int32_t side = (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
+    const int32_t choice_x1 = 110 + side, choice_x2 = 640 + side;
     static const uint8_t camera_left_expected[] = {0x00, 0x01, 0x00, 0x00};
     static const uint8_t camera_right_expected[] = {0x80, 0x01, 0x00, 0x00};
     static const uint8_t camera_left_reposition_expected[] = {0x00, 0xFF, 0xFF, 0xFF};
@@ -1083,6 +1183,20 @@ static bool InstallWidescreenHooks(void) {
         {SCRIPT_BATTLE_CAPTURE_CALL_ADDRESS, script_battle_capture_expected,
          sizeof(script_battle_capture_expected), HOOK_ADDRESS(ScriptBattleCaptureHook),
          &g_original_script_battle_capture},
+        {SCREENSHOT_CAPTURE_CALL_ADDRESS, screenshot_expected, sizeof(screenshot_expected),
+         HOOK_ADDRESS(ScreenshotCaptureHook), &g_original_screenshot_capture},
+        {MAP_BOUNDS_FUNCTION_ADDRESS, bounds_expected, sizeof(bounds_expected),
+         HOOK_ADDRESS(RuntimeMapBounds), (LPVOID *)&g_original_map_bounds},
+        {MAP_LAYER_DRAW_FUNCTION_ADDRESS, layer_expected, sizeof(layer_expected),
+         HOOK_ADDRESS(RuntimeMapLayer), NULL},
+        {MAP_MASK_CLEAR_FUNCTION_ADDRESS, clear_expected, sizeof(clear_expected),
+         HOOK_ADDRESS(ClearMapMask), NULL},
+        {MAP_MASK_MARK_FUNCTION_ADDRESS, mark_expected, sizeof(mark_expected),
+         HOOK_ADDRESS(MarkMapMask), NULL},
+        {MAP_MASK_DRAW_FUNCTION_ADDRESS, mask_expected, sizeof(mask_expected),
+         HOOK_ADDRESS(RuntimeMapMask), NULL},
+        {MAP_TILE_LAYER_DRAW_FUNCTION_ADDRESS, tiles_expected, sizeof(tiles_expected),
+         HOOK_ADDRESS(RuntimeMapTiles), NULL},
         {MAP_SCENE_RELEASE_FUNCTION_ADDRESS, map_scene_release_expected,
          sizeof(map_scene_release_expected), HOOK_ADDRESS(RuntimeMapSceneRelease),
          (LPVOID *)&g_original_map_scene_release},
@@ -1096,9 +1210,19 @@ static bool InstallWidescreenHooks(void) {
          &g_original_dialog_body},
         {GLYPH_BLIT_HOOK_ADDRESS, glyph_blit_expected, sizeof(glyph_blit_expected),
          HOOK_ADDRESS(GlyphBlitHook), &g_original_glyph_blit},
+        {COLOR_GLYPH_BLIT_HOOK_ADDRESS, color_glyph_expected, sizeof(color_glyph_expected),
+         HOOK_ADDRESS(ColorGlyphBlitHook), &g_original_color_glyph_blit},
     };
 
-    if (memcmp((const void *)MAP_CAMERA_LEFT_ADDRESS, camera_left_expected,
+    if (memcmp((const void *)SCREENSHOT_SIGNATURE_ADDRESS, signature_expected,
+               sizeof(signature_expected)) != 0 ||
+        memcmp((const void *)MAP_MASK_BLIT_FUNCTION_ADDRESS, mask_blit_expected,
+               sizeof(mask_blit_expected)) != 0 ||
+        memcmp((const void *)MAP_TILE_BLIT_FUNCTION_ADDRESS, tile_blit_expected,
+               sizeof(tile_blit_expected)) != 0 ||
+        memcmp((const void *)DIALOG_CHOICE_LEFT_ADDRESS, choice_left, sizeof(choice_left)) != 0 ||
+        memcmp((const void *)DIALOG_CHOICE_RIGHT_ADDRESS, choice_right, sizeof(choice_right)) != 0 ||
+        memcmp((const void *)MAP_CAMERA_LEFT_ADDRESS, camera_left_expected,
                sizeof(camera_left_expected)) != 0 ||
         memcmp((const void *)MAP_CAMERA_RIGHT_ADDRESS, camera_right_expected,
                sizeof(camera_right_expected)) != 0 ||
@@ -1116,7 +1240,10 @@ static bool InstallWidescreenHooks(void) {
         }
     }
 
-    if (!WriteCode(MAP_CAMERA_RIGHT_ADDRESS, camera_right_replacement,
+    if (!WriteCode(SCREENSHOT_SIGNATURE_ADDRESS + 5, signature, sizeof(signature)) ||
+        !WriteCode(DIALOG_CHOICE_LEFT_ADDRESS + 6, &choice_x1, sizeof(choice_x1)) ||
+        !WriteCode(DIALOG_CHOICE_RIGHT_ADDRESS + 6, &choice_x2, sizeof(choice_x2)) ||
+        !WriteCode(MAP_CAMERA_RIGHT_ADDRESS, camera_right_replacement,
                    sizeof(camera_right_replacement)) ||
         !WriteCode(MAP_CAMERA_RIGHT_REPOSITION_ADDRESS, camera_right_reposition_replacement,
                    sizeof(camera_right_reposition_replacement))) {
@@ -1130,9 +1257,13 @@ static bool InstallWidescreenHooks(void) {
         !PatchEffectStride(EFFECT_STRIDE_2_ADDRESS) ||
         !PatchEffectStride(EFFECT_STRIDE_3_ADDRESS) ||
         !PatchEffectStride(EFFECT_STRIDE_4_ADDRESS) ||
+        !PatchEffectStride(MAP_FLASH_565_STRIDE_ADDRESS) ||
+        !PatchEffectStride(MAP_FLASH_555_STRIDE_ADDRESS) ||
         !PatchEffectRight(EFFECT_RIGHT_1_ADDRESS) ||
         !PatchEffectRight(EFFECT_RIGHT_2_ADDRESS) ||
-        !PatchEffectRight(EFFECT_RIGHT_3_ADDRESS)) {
+        !PatchEffectRight(EFFECT_RIGHT_3_ADDRESS) ||
+        !PatchEffectRight(MAP_FLASH_565_RIGHT_ADDRESS) ||
+        !PatchEffectRight(MAP_FLASH_555_RIGHT_ADDRESS)) {
         return false;
     }
     return InstallTransitionHooks();
@@ -1176,7 +1307,6 @@ static bool InstallWindowedHooks(void) {
         0x01, 0x8B, 0x08, 0x6A, 0x00, 0x52, 0x6A, 0x00, 0x50, 0xFF, 0x51, 0x14,
         0x8B, 0x46, 0x08, 0x8B, 0xCE,
     };
-    static const uint8_t map_sprite_draw_expected[] = {0x8B, 0xC1, 0x8B, 0x48, 0x6C, 0x85, 0xC9};
 
     /* Borderless uses the game's original WS_POPUP with the windowed renderer. */
     if ((g_display_mode == CASTLE_WINDOWED &&
@@ -1193,9 +1323,6 @@ static bool InstallWindowedHooks(void) {
     return g_cursor_lock ||
            (ApplyCodePatch(GAME_CURSOR_HIDE_ADDRESS, cursor_hide_expected,
                            cursor_show_replacement, sizeof(cursor_hide_expected)) &&
-            InstallGameHook(MAP_SPRITE_DRAW_FUNCTION_ADDRESS, map_sprite_draw_expected,
-                            sizeof(map_sprite_draw_expected), HOOK_ADDRESS(RuntimeMapSpriteDraw),
-                            (LPVOID *)&g_original_map_sprite_draw) &&
             (g_widescreen ||
              InstallGameHook(UI_SPRITE_BLIT_FUNCTION_ADDRESS, ui_blit_expected,
                              sizeof(ui_blit_expected), HOOK_ADDRESS(RuntimeUiSpriteBlit),
@@ -1203,6 +1330,7 @@ static bool InstallWindowedHooks(void) {
 }
 
 static bool InstallDisplayHooks(void) {
+    static const uint8_t map_sprite_draw_expected[] = {0x8B, 0xC1, 0x8B, 0x48, 0x6C, 0x85, 0xC9};
     static const uint8_t map_ui_sprite_expected[] = {
         0x51, 0x56, 0x8B, 0xF1, 0xC7, 0x44, 0x24, 0x04, 0x00, 0x00, 0x00, 0x00,
     };
@@ -1227,6 +1355,10 @@ static bool InstallDisplayHooks(void) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
+    if ((g_widescreen || (g_display_mode != CASTLE_FULLSCREEN && !g_cursor_lock)) &&
+        !InstallGameHook(MAP_SPRITE_DRAW_FUNCTION_ADDRESS, map_sprite_draw_expected,
+                         sizeof(map_sprite_draw_expected), HOOK_ADDRESS(RuntimeMapSpriteDraw),
+                         (LPVOID *)&g_original_map_sprite_draw)) return false;
     uint8_t upload = g_display_mode == CASTLE_FULLSCREEN ? RENDERER_OFFSCREEN_SURFACE_OFFSET
                                                          : RENDERER_BACK_SURFACE_OFFSET;
     if (!InstallGameHook(MAP_UI_SPRITE_HOOK_ADDRESS, map_ui_sprite_expected,

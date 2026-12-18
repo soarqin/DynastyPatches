@@ -6,6 +6,7 @@
 static struct {
     uintptr_t renderer, scene, state, system_menu, ordinary_menu, command, cursor_sprite;
     int32_t effect_state;
+    int32_t camera[2];
     int16_t brightness, fade_in, fade_out;
     uint16_t color;
     uint32_t timer_interval, timer_divisor;
@@ -26,6 +27,7 @@ static struct {
 #undef TIMER_INTERVAL_ADDRESS
 #undef TIMER_PRESENT_DIVISOR_ADDRESS
 #undef MAP_CURSOR_SPRITE_POINTER_ADDRESS
+#undef MAP_CAMERA_POSITION_ADDRESS
 #define RENDERER_GLOBAL_ADDRESS ((uintptr_t)&g_test_globals.renderer)
 #define CURRENT_MAP_SCENE_ADDRESS ((uintptr_t)&g_test_globals.scene)
 #define GAME_STATE_OBJECT_ADDRESS ((uintptr_t)&g_test_globals.state)
@@ -40,6 +42,7 @@ static struct {
 #define TIMER_INTERVAL_ADDRESS ((uintptr_t)&g_test_globals.timer_interval)
 #define TIMER_PRESENT_DIVISOR_ADDRESS ((uintptr_t)&g_test_globals.timer_divisor)
 #define MAP_CURSOR_SPRITE_POINTER_ADDRESS ((uintptr_t)&g_test_globals.cursor_sprite)
+#define MAP_CAMERA_POSITION_ADDRESS ((uintptr_t)g_test_globals.camera)
 
 static DWORD g_test_tick;
 static int64_t g_test_counter;
@@ -545,7 +548,6 @@ static void TestSystemCursor(void) {
     g_cursor_lock = true;
     CheckCursorDraw(&input, 100, 100, 100);
     g_cursor_lock = false;
-    g_display_mode = CASTLE_FULLSCREEN;
 
     g_original_map_sprite_draw = TestDrawMapSprite;
     g_test_globals.cursor_sprite = (uintptr_t)g_test_sprites[0];
@@ -554,6 +556,74 @@ static void TestSystemCursor(void) {
     REQUIRE(g_test_draws[1] == 0);
     RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
     REQUIRE(g_test_draws[1] == 1);
+
+    /* The shared wide map hook also runs with the native in-game cursor. */
+    g_widescreen = true;
+    g_test_globals.cursor_sprite = (uintptr_t)g_test_sprites[1];
+    g_cursor_lock = true;
+    RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
+    g_cursor_lock = false;
+    g_display_mode = CASTLE_FULLSCREEN;
+    RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
+    REQUIRE(g_test_draws[1] == 3);
+    g_test_globals.cursor_sprite = 0;
+    g_widescreen = false;
+}
+
+static void __fastcall TestDrawNight(void *sprite, void *unused_edx, int mode) {
+    TestDrawMapSprite(sprite, unused_edx, mode);
+    /* At the spring the opaque sprite is flush with the right edge. */
+    for (int y = 0; y < GAME_CLIENT_HEIGHT; ++y)
+        for (int x = 2 * SIDE; x < WIDESCREEN_CLIENT_WIDTH; ++x)
+            g_test_map[y + BORDER_Y][x + BORDER_X] = 0x2108u;
+}
+
+static void TestJiuquanNight(bool rgb565) {
+    Setup(rgb565);
+    static const char night[] = "MP0801A\\POOL1A.SF2";
+    char record[MAP_RECORD_SPRITE_PATH_OFFSET + 100] = {0};
+    char *path = record + MAP_RECORD_SPRITE_PATH_OFFSET;
+    SetTestPointer(g_test_sprites[1], MAP_SPRITE_RECORD_OFFSET, record);
+    g_original_map_sprite_draw = TestDrawMapSprite;
+    memcpy(path, night, sizeof(night));
+    g_widescreen = false;
+    RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
+    g_widescreen = true;
+    path[sizeof(night) - 1] = 'x';
+    RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
+    REQUIRE(g_test_draws[1] == 2 && memcmp(g_test_map, g_test_original, sizeof(g_test_map)) == 0);
+
+    path[sizeof(night) - 1] = '\0';
+    MarkMapFrame((uintptr_t)g_test_scene);
+    g_original_map_sprite_draw = TestDrawNight;
+    RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
+    REQUIRE(g_test_draws[1] == 3);
+    for (int y = 0; y < HEIGHT; ++y) {
+        for (int x = 0; x < PITCH; ++x) {
+            uint16_t p = g_test_original[y][x];
+            if (y >= BORDER_Y && y < BORDER_Y + GAME_CLIENT_HEIGHT &&
+                x >= BORDER_X && x < BORDER_X + WIDESCREEN_CLIENT_WIDTH) {
+                int r = (p >> (rgb565 ? 11 : 10)) & 31;
+                int g = (p >> (rgb565 ? 6 : 5)) & 31;
+                int b = p & 31;
+                p = x >= BORDER_X + 2 * SIDE ? 0x2108u :
+                    (uint16_t)(((r / 4) << (rgb565 ? 11 : 10)) |
+                               ((g / 4) << (rgb565 ? 6 : 5)) | ((b + 1) / 4));
+            }
+            REQUIRE(g_test_map[y][x] == p);
+        }
+    }
+    g_original_map_sprite_draw = TestDrawMapSprite;
+    strcpy_s(path, 100, "Mp0801a\\nn0801a-01.SF2");
+    RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
+    strcpy_s(path, 100, "Mp0801a\\nn0801a-02.SF2");
+    RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
+    REQUIRE(g_test_draws[1] == 3);
+    MarkMapFrame((uintptr_t)g_test_scene);
+    RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
+    REQUIRE(g_test_draws[1] == 4);
+    SetTestPointer(g_test_sprites[1], MAP_SPRITE_RECORD_OFFSET, NULL);
+    g_widescreen = false;
 }
 
 static void TestBattleCapture(void) {
@@ -1257,6 +1327,8 @@ int main(void) {
     TestDialogSprites(true);
     TestUiCursorBounds();
     TestSystemCursor();
+    TestJiuquanNight(false);
+    TestJiuquanNight(true);
     TestCursorOutputSize();
     TestBattleCapture();
     TestLogicPacing();
@@ -1280,9 +1352,11 @@ TEST_ASM_STUB(MapRenderHook)
 TEST_ASM_STUB(MapBackdropCaptureHook)
 TEST_ASM_STUB(EncounterBattleCaptureHook)
 TEST_ASM_STUB(ScriptBattleCaptureHook)
+TEST_ASM_STUB(ScreenshotCaptureHook)
 TEST_ASM_STUB(DialogTextNameHook)
 TEST_ASM_STUB(DialogTextBodyHook)
 TEST_ASM_STUB(GlyphBlitHook)
+TEST_ASM_STUB(ColorGlyphBlitHook)
 TEST_ASM_STUB(FullscreenModeHook)
 TEST_ASM_STUB(BinkPresentCallHook)
 TEST_ASM_STUB(FullscreenVblankHook)

@@ -27,6 +27,8 @@ dynasty_add_x86_runtime(CastleRuntime CastleRuntime.dll runtime_x86 RUNTIME_X86_
     runtime/windowed_cursor.h
     runtime/widescreen_backdrop.c
     runtime/widescreen_backdrop.h
+    runtime/widescreen_map.c
+    runtime/widescreen_map.h
     runtime/widescreen_transition.c
     runtime/widescreen_transition.h
     ../display/glsl_shader.c
@@ -60,6 +62,10 @@ if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     target_compile_options(CastleBackdropTest PRIVATE /W4 /permissive-)
     add_test(NAME CastleBackdropTest COMMAND CastleBackdropTest)
 
+    add_executable(CastleMapTest tests/widescreen_map_test.c runtime/widescreen_map.c)
+    target_compile_options(CastleMapTest PRIVATE /W4 /permissive-)
+    add_test(NAME CastleMapTest COMMAND CastleMapTest)
+
     add_executable(CastleTransitionTest
         tests/widescreen_transition_test.c
         runtime/widescreen_transition.c
@@ -72,6 +78,7 @@ if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         tests/runtime_transition_test.c
         runtime/display_mode.c
         runtime/windowed_cursor.c
+        runtime/widescreen_map.c
         runtime/widescreen_transition.c
         runtime/widescreen_backdrop.c
         ../display/glsl_shader.c

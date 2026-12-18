@@ -35,6 +35,17 @@
 #define MAP_BACKDROP_CAPTURE_HOOK_ADDRESS ((uintptr_t)0x0040B07Du)
 #define ENCOUNTER_BATTLE_CAPTURE_CALL_ADDRESS ((uintptr_t)0x00403848u)
 #define SCRIPT_BATTLE_CAPTURE_CALL_ADDRESS ((uintptr_t)0x0040D4A0u)
+#define SCREENSHOT_CAPTURE_CALL_ADDRESS ((uintptr_t)0x0044AA54u)
+#define SCREENSHOT_SIGNATURE_ADDRESS ((uintptr_t)0x0044AECBu)
+#define MAP_BOUNDS_FUNCTION_ADDRESS ((uintptr_t)0x0044B300u)
+#define MAP_LAYER_DRAW_FUNCTION_ADDRESS ((uintptr_t)0x004068A0u)
+#define MAP_MASK_CLEAR_FUNCTION_ADDRESS ((uintptr_t)0x00406B60u)
+#define MAP_MASK_MARK_FUNCTION_ADDRESS ((uintptr_t)0x00406B80u)
+#define MAP_MASK_DRAW_FUNCTION_ADDRESS ((uintptr_t)0x00408440u)
+#define MAP_TILE_LAYER_DRAW_FUNCTION_ADDRESS ((uintptr_t)0x004085F0u)
+#define MAP_MASK_BLIT_FUNCTION_ADDRESS ((uintptr_t)0x0044E2BAu)
+#define MAP_TILE_BLIT_FUNCTION_ADDRESS ((uintptr_t)0x0044D3BDu)
+#define MAP_CAMERA_DELTA_X_ADDRESS ((uintptr_t)0x0097855Cu)
 #define MAP_SCENE_RELEASE_FUNCTION_ADDRESS ((uintptr_t)0x0040AF10u)
 #define MAP_SCENE_LOAD_FUNCTION_ADDRESS ((uintptr_t)0x0040AF40u)
 #define MAP_SCENE_SUSPEND_FUNCTION_ADDRESS ((uintptr_t)0x0040B0A0u)
@@ -74,7 +85,10 @@
 #define DIALOG_EMPTY_NAME_RETURN_ADDRESS (DIALOG_EMPTY_NAME_CALL_ADDRESS + 5u)
 #define DIALOG_TEXT_NAME_CALL_ADDRESS ((uintptr_t)0x004048E6u)
 #define DIALOG_TEXT_BODY_CALL_ADDRESS ((uintptr_t)0x004049FFu)
+#define DIALOG_CHOICE_LEFT_ADDRESS ((uintptr_t)0x00404551u)
+#define DIALOG_CHOICE_RIGHT_ADDRESS ((uintptr_t)0x0040455Fu)
 #define GLYPH_BLIT_HOOK_ADDRESS ((uintptr_t)0x0044E93Du)
+#define COLOR_GLYPH_BLIT_HOOK_ADDRESS ((uintptr_t)0x0044E9F7u)
 #define MAP_UI_SPRITE_HOOK_ADDRESS ((uintptr_t)0x00407510u)
 #define PRESENT_FUNCTION_ADDRESS ((uintptr_t)0x004064E0u)
 #define FRAME_COPY_FUNCTION_ADDRESS ((uintptr_t)0x0044CBD3u)
@@ -88,7 +102,35 @@
 #define MAP_CURSOR_SPRITE_POINTER_ADDRESS ((uintptr_t)0x0089F7E0u)
 #define MAP_CAMERA_POSITION_ADDRESS ((uintptr_t)0x00978514u)
 #define MAP_CURSOR_WORLD_POSITION_OFFSET 0x10u
+#define MAP_SPRITE_RECORD_OFFSET 0x70u
+#define MAP_RECORD_SPRITE_PATH_OFFSET 0x7Bu
 #define UI_CURSOR_POSITION_OFFSET 0x238u
+
+/* Map objects used by the 32-bit renderer. */
+typedef struct {
+    int32_t offset_x, offset_y, scroll_x, scroll_y;
+    int32_t scrolling, step_x, step_y, transparent, kind;
+    const uint16_t *pixels;
+    int32_t width, height;
+} CastleMapLayer;
+
+typedef struct {
+    uint16_t columns, rows;
+    uint8_t reserved[20];
+    int16_t indices[];
+} CastleTileFrame;
+
+typedef struct {
+    int32_t x, y;
+    uint8_t reserved08[0x28];
+    const uint8_t *data;
+    uint8_t reserved34[0x0C];
+    const uint32_t *offsets;
+    uint8_t reserved44[0x14];
+    const CastleTileFrame *frame;
+    uint8_t reserved5C[0x0C];
+    int32_t screen_x, screen_y, column, row, columns, rows;
+} CastleMapTiles;
 
 /* Renderer layout verified with Python idapro against the supported image. */
 #define RENDERER_BACK_SURFACE_OFFSET 0x08u
@@ -120,6 +162,11 @@
 #define EFFECT_RIGHT_1_ADDRESS ((uintptr_t)0x00406E02u)
 #define EFFECT_RIGHT_2_ADDRESS ((uintptr_t)0x00406E40u)
 #define EFFECT_RIGHT_3_ADDRESS ((uintptr_t)0x00406E68u)
+/* sub_407020 fills the map before the normal fade/color pass. */
+#define MAP_FLASH_565_STRIDE_ADDRESS ((uintptr_t)0x00407047u)
+#define MAP_FLASH_565_RIGHT_ADDRESS ((uintptr_t)0x00407038u)
+#define MAP_FLASH_555_STRIDE_ADDRESS ((uintptr_t)0x00407071u)
+#define MAP_FLASH_555_RIGHT_ADDRESS ((uintptr_t)0x00407062u)
 
 #define EXPERIENCE_GAIN_HOOK_ADDRESS ((uintptr_t)0x00443856u)
 #define EXPERIENCE_DISPLAY_HOOK_ADDRESS ((uintptr_t)0x004437F7u)
