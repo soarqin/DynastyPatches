@@ -6,9 +6,15 @@
 
 ## [未发布]
 
+## [0.4.3] - 2026-12-20
+
 ### 修复
 
 - 修复窗口化全屏和由补丁缩放的独占全屏在系统擦除窗口背景时短暂闪出背景色的问题。
+
+### 变更
+
+- 启用 `DisplayLog=1` 后，全屏显示日志会记录应用激活状态、显示模式变化和已拦截的背景擦除请求，方便按时间排查闪屏。
 
 ## [0.4.2] - 2026-12-19
 
@@ -118,6 +124,7 @@
 - 提供 Castle 游戏补丁启动器，以及配套的 32 位运行时模块。
 - 支持窗口模式、鼠标锁定、战斗结算倍率等运行时补丁。
 
+[0.4.3]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.4.2...castle-v0.4.3
 [0.4.2]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.4.1...castle-v0.4.2
 [0.4.1]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.4.0...castle-v0.4.1
 [0.4.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.3.1...castle-v0.4.0
