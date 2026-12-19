@@ -16,6 +16,7 @@ typedef enum {
 } CastleFrameStage;
 
 void CastleEnableDisplayLog(HINSTANCE instance);
+void CastleLogDisplayEvent(UINT message, WPARAM w_param, LPARAM l_param);
 void CastleTimeFrame(CastleFrameStage stage);
 void CastleReleaseScaleBuffer(void);
 RECT CastleFitViewport(SIZE screen, bool widescreen);

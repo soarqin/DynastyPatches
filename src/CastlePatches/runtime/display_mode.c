@@ -49,16 +49,46 @@ void CastleEnableDisplayLog(HINSTANCE instance) {
                      L"%lsCastlePatches.display.log", path) < 0) g_log_path[0] = L'\0';
 }
 
+static FILE *OpenDisplayEvent(void) {
+    FILE *file;
+    if (_wfopen_s(&file, g_log_path, L"a") != 0) return NULL;
+    SYSTEMTIME time;
+    GetLocalTime(&time);
+    fprintf(file, "%02u:%02u:%02u.%03u pid=%lu ", time.wHour, time.wMinute,
+            time.wSecond, time.wMilliseconds, GetCurrentProcessId());
+    return file;
+}
+
+void CastleLogDisplayEvent(UINT message, WPARAM w_param, LPARAM l_param) {
+    if (!*g_log_path) return;
+    if (message == WM_ERASEBKGND) {
+        /* Coalesce bursts of invalidations without logging every frame. */
+        static DWORD last;
+        DWORD now = GetTickCount();
+        if (last && now - last < 1000) return;
+        last = now;
+    }
+    FILE *file = OpenDisplayEvent();
+    if (!file) return;
+    if (message == WM_ERASEBKGND)
+        fputs("WM_ERASEBKGND suppressed\n", file);
+    else if (message == WM_ACTIVATEAPP)
+        fprintf(file, "WM_ACTIVATEAPP active=%d\n", w_param != 0);
+    else if (message == WM_DISPLAYCHANGE)
+        fprintf(file, "WM_DISPLAYCHANGE %ux%u %u bpp\n", LOWORD(l_param), HIWORD(l_param), (unsigned)w_param);
+    fclose(file);
+}
+
 /* Log each result category only once, even for persistent driver errors. */
 static void LogBlit(bool windowed, bool gdi, bool shader, RECT source, RECT dest, RECT bounds, HRESULT result) {
     static bool reported[2][3][2];
     bool *seen = &reported[source.right == WIDESCREEN_CLIENT_WIDTH][shader ? 2 : gdi][FAILED(result)];
     if (!*g_log_path || *seen) return;
     *seen = true;
-    FILE *file;
-    if (_wfopen_s(&file, g_log_path, L"a") != 0) return;
-    fprintf(file, "pid=%lu %s %s %ldx%ld -> %ldx%ld at %ld,%ld on %ldx%ld hr=0x%08lX\n",
-            GetCurrentProcessId(), windowed ? "window" : "exclusive", shader ? "GLSL+GDI" : gdi ? "GDI" : "DirectDraw",
+    FILE *file = OpenDisplayEvent();
+    if (!file) return;
+    fprintf(file, "%s %s %ldx%ld -> %ldx%ld at %ld,%ld on %ldx%ld hr=0x%08lX\n",
+            windowed ? "window" : "exclusive", shader ? "GLSL+GDI" : gdi ? "GDI" : "DirectDraw",
             source.right, source.bottom, dest.right - dest.left, dest.bottom - dest.top,
             dest.left, dest.top, bounds.right, bounds.bottom, (DWORD)result);
     fclose(file);

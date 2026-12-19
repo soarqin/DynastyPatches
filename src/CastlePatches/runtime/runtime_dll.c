@@ -1645,6 +1645,14 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
                                                UINT message,
                                                WPARAM w_param,
                                                LPARAM l_param) {
+    /* MainWnd's COLOR_WINDOW brush would overwrite the last frame between
+       presents. Both fullscreen paths already paint the entire client,
+       including the bars. Leave WM_PAINT to the game for validation. */
+    if ((message == WM_ERASEBKGND || message == WM_DISPLAYCHANGE || message == WM_ACTIVATEAPP) &&
+        g_display_mode != CASTLE_WINDOWED && UsesDisplayHooks()) {
+        CastleLogDisplayEvent(message, w_param, l_param);
+        if (message == WM_ERASEBKGND) return 1;
+    }
     /* The game's toggle would rebuild surfaces for a different presentation path. */
     if (message == WM_SYSKEYUP && w_param == VK_RETURN &&
         g_display_mode != CASTLE_WINDOWED && UsesDisplayHooks()) return 0;

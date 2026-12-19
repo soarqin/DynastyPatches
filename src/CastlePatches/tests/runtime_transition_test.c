@@ -1299,6 +1299,61 @@ static void TestWindowHotkeys(void) {
     g_original_window_proc = NULL;
 }
 
+static void TestFullscreenBackgroundErase(void) {
+    /* Match MainWnd's class brush. Use a memory DC to observe the pixels
+       between two presentations without taking over the desktop. */
+    WNDCLASSW klass = {
+        .lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(NULL),
+        .hbrBackground = (HBRUSH)(COLOR_WINDOW + 1),
+        .lpszClassName = L"CastleTest.Background",
+    };
+    REQUIRE(RegisterClassW(&klass));
+    HWND window = CreateWindowW(klass.lpszClassName, L"", WS_POPUP, 0, 0, 16, 16,
+                                NULL, NULL, klass.hInstance, NULL);
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bitmap = CreateBitmap(16, 16, 1, 32, NULL);
+    REQUIRE(window && dc && bitmap);
+    HGDIOBJ previous = SelectObject(dc, bitmap);
+    REQUIRE(previous);
+    COLORREF brush = GetSysColor(COLOR_WINDOW);
+    COLORREF frame = brush ^ 0x00FFFFFFu;
+    REQUIRE(SetPixel(dc, 8, 8, frame) == frame);
+    REQUIRE(SendMessageW(window, WM_ERASEBKGND, (WPARAM)dc, 0));
+    REQUIRE(GetPixel(dc, 8, 8) == brush);
+
+    g_original_window_proc = (WNDPROC)SetWindowLongPtrW(window, GWLP_WNDPROC,
+                                                       (LONG_PTR)RuntimeWindowProcedure);
+    REQUIRE(g_original_window_proc);
+    g_shader_enabled = false;
+    const struct {
+        CastleDisplayMode mode;
+        uint32_t scale4;
+        bool wide, keep_frame;
+    } cases[] = {
+        {CASTLE_FULLSCREEN, 8, false, true},
+        {CASTLE_FULLSCREEN, 4, true, true},
+        {CASTLE_BORDERLESS, 4, false, true},
+        {CASTLE_BORDERLESS, 4, true, true},
+        {CASTLE_WINDOWED, 8, true, false},
+        {CASTLE_FULLSCREEN, 4, false, false}, /* Native 1x, no display hooks. */
+    };
+    for (size_t i = 0; i < _countof(cases); ++i) {
+        g_display_mode = cases[i].mode;
+        g_scale4 = cases[i].scale4;
+        g_widescreen = cases[i].wide;
+        REQUIRE(SetPixel(dc, 8, 8, frame) == frame);
+        REQUIRE(SendMessageW(window, WM_ERASEBKGND, (WPARAM)dc, 0));
+        REQUIRE(GetPixel(dc, 8, 8) == (cases[i].keep_frame ? frame : brush));
+    }
+    /* WM_DESTROY would call the game's video shutdown code. */
+    REQUIRE(SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)g_original_window_proc));
+    g_original_window_proc = NULL;
+    REQUIRE(SelectObject(dc, previous));
+    REQUIRE(DeleteObject(bitmap) && DeleteDC(dc));
+    REQUIRE(DestroyWindow(window));
+    REQUIRE(UnregisterClassW(klass.lpszClassName, klass.hInstance));
+}
+
 static void TestWindowClassAtom(void) {
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSA klass = {
@@ -1340,6 +1395,7 @@ int main(void) {
     TestBorderless();
     TestWindowClassAtom();
     TestWindowHotkeys();
+    TestFullscreenBackgroundErase();
     puts("Castle transition, cursor, pacing, window and fullscreen tests passed; no game code executed");
     return 0;
 }
