@@ -6,9 +6,11 @@
 
 ## [未发布]
 
+## [0.4.2] - 2026-12-19
+
 ### 修复
 
-- 修复宽屏地图下在肃州客栈休息后，酒泉夜景左侧仍是白天、进入泉底时画面出现横纹和黑块的问题。
+- 修复宽屏模式下在肃州城客栈休息后，酒泉夜景左侧仍显示白天景色、进入泉底时画面出现横纹和黑块的问题。
 - 修复宽屏下部分小地图取图越界导致的崩溃。宽度不足 864 像素的地图居中显示。
 - 修复滚动背景花屏、右侧前景遮挡错位、选项高亮偏左和文字超出绘制区时的越界问题。
 - 修复宽屏模式下 F7 截图错行和 BMP 文件头错误。地图截图保留中央 640 × 480 区域。
@@ -112,6 +114,7 @@
 - 提供 Castle 游戏补丁启动器，以及配套的 32 位运行时模块。
 - 支持窗口模式、鼠标锁定、战斗结算倍率等运行时补丁。
 
+[0.4.2]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.4.1...castle-v0.4.2
 [0.4.1]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.4.0...castle-v0.4.1
 [0.4.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.3.1...castle-v0.4.0
 [0.3.1]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.3.0...castle-v0.3.1
