@@ -36,6 +36,7 @@ typedef HRESULT (__fastcall *PresentFn)(void *renderer);
 typedef void (__fastcall *TimerSetupFn)(void *timer, void *unused_edx);
 typedef void (__cdecl *GameLogicTickFn)(void);
 typedef void (__fastcall *UiCursorDrawFn)(void *input_manager);
+typedef int (__fastcall *UiClickFn)(void *button);
 typedef void (__fastcall *MapSpriteDrawFn)(void *sprite, void *unused_edx, int mode);
 typedef int (__fastcall *MapUiSpriteFn)(int32_t *position, void *unused_edx, uintptr_t map,
                                       int mode, int a, int b, int c);
@@ -101,6 +102,8 @@ static PresentFn g_original_present;
 TimerSetupFn g_original_timer_setup;
 GameLogicTickFn g_original_game_logic_tick;
 static UiCursorDrawFn g_original_ui_cursor_draw;
+static UiClickFn g_original_ui_click;
+static __declspec(thread) bool g_settlement_hit_test;
 static MapSpriteDrawFn g_original_map_sprite_draw;
 static uintptr_t g_ui_cursor_target;
 static int32_t g_ui_cursor_stride, g_ui_cursor_height;
@@ -335,12 +338,31 @@ static bool GetFrameArea(HWND window, bool movie, RECT *bounds, RECT *viewport) 
     return !IsRectEmpty(viewport);
 }
 
-static bool GetCursorViewport(HWND window, RECT *viewport) {
+static bool GetCursorViewport(HWND window, bool include_bars, RECT *viewport) {
     RECT bounds;
     if (!GetFrameArea(window, false, &bounds, viewport)) return false;
+    if (include_bars) *viewport = bounds;
     if (g_display_mode == CASTLE_FULLSCREEN) return true;
     POINT origin = {0};
     return ClientToScreen(window, &origin) && OffsetRect(viewport, origin.x, origin.y);
+}
+
+/* Both settlement buttons cover the entire original 640x480 screen. Let the
+   game track the press and release, including a release over a side panel. */
+static int PollUiClick(uintptr_t caller, void *button) {
+    if (caller != LOOT_CLICK_RETURN_ADDRESS && caller != LEVEL_UP_CLICK_RETURN_ADDRESS)
+        return g_original_ui_click(button);
+
+    const uint32_t previous = *(const uint32_t *)((const uint8_t *)button + UI_BUTTON_PREVIOUS_KEYS_OFFSET);
+    const bool saved = g_settlement_hit_test;
+    g_settlement_hit_test = (previous & UI_BUTTON_LEFT_MASK) != 0 || GetKeyState(VK_LBUTTON) < 0;
+    int result = g_original_ui_click(button);
+    g_settlement_hit_test = saved;
+    return result;
+}
+
+static int __fastcall RuntimeUiClick(void *button) {
+    return PollUiClick((uintptr_t)_ReturnAddress(), button);
 }
 
 static BOOL WINAPI RuntimeGetCursorPos(LPPOINT point) {
@@ -348,14 +370,15 @@ static BOOL WINAPI RuntimeGetCursorPos(LPPOINT point) {
     HWND window = ReadRuntimeWindow();
     if (window == NULL || IsRuntimeShuttingDown()) return TRUE;
     RECT viewport;
-    if (!GetCursorViewport(window, &viewport)) return FALSE;
-    bool fixed_ui = g_widescreen && (uintptr_t)_ReturnAddress() != CURSOR_UPDATE_GET_CURSOR_RETURN_ADDRESS &&
+    if (!GetCursorViewport(window, g_settlement_hit_test, &viewport)) return FALSE;
+    bool wide = g_widescreen && !g_settlement_hit_test;
+    bool fixed_ui = wide && (uintptr_t)_ReturnAddress() != CURSOR_UPDATE_GET_CURSOR_RETURN_ADDRESS &&
                     !IsCursorMapActive();
     if (!PtInRect(&viewport, *point)) {
         *point = (POINT){-1, -1};
         return TRUE;
     }
-    LONG width = g_widescreen ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
+    LONG width = wide ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
     point->x = (LONG)(((int64_t)point->x - viewport.left) * width / (viewport.right - viewport.left));
     point->y = (LONG)(((int64_t)point->y - viewport.top) * GAME_CLIENT_HEIGHT / (viewport.bottom - viewport.top));
     if (fixed_ui) {
@@ -377,7 +400,7 @@ static BOOL WINAPI RuntimeSetCursorPos(int x, int y) {
     HWND window = ReadRuntimeWindow();
     if (window == NULL || IsRuntimeShuttingDown()) return g_original_set_cursor_pos(x, y);
     RECT viewport;
-    if (!GetCursorViewport(window, &viewport)) return FALSE;
+    if (!GetCursorViewport(window, false, &viewport)) return FALSE;
     LONG width = g_widescreen ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
     int64_t centered_x = (int64_t)x + (width - GAME_CLIENT_WIDTH) / 2;
     return g_original_set_cursor_pos(
@@ -1329,6 +1352,21 @@ static bool InstallWindowedHooks(void) {
                              (LPVOID *)&g_original_ui_sprite_blit)));
 }
 
+static bool InstallSettlementClickHook(void) {
+    static const uint8_t loot[] = {0xE8, 0xE2, 0xEF, 0x01, 0x00};
+    static const uint8_t level_up[] = {0xE8, 0xFC, 0xE3, 0x01, 0x00};
+    static const uint8_t click[] = {0x56, 0x8B, 0xF1, 0x57, 0x33, 0xFF};
+    static const uint8_t previous_keys[] = {0x8B, 0x4E, UI_BUTTON_PREVIOUS_KEYS_OFFSET};
+    if (memcmp((const void *)LOOT_CLICK_CALL_ADDRESS, loot, sizeof(loot)) != 0 ||
+        memcmp((const void *)LEVEL_UP_CLICK_CALL_ADDRESS, level_up, sizeof(level_up)) != 0 ||
+        memcmp((const void *)UI_CLICK_PREVIOUS_KEYS_ADDRESS, previous_keys, sizeof(previous_keys)) != 0) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    return InstallGameHook(UI_CLICK_FUNCTION_ADDRESS, click, sizeof(click),
+                           HOOK_ADDRESS(RuntimeUiClick), (LPVOID *)&g_original_ui_click);
+}
+
 static bool InstallDisplayHooks(void) {
     static const uint8_t map_sprite_draw_expected[] = {0x8B, 0xC1, 0x8B, 0x48, 0x6C, 0x85, 0xC9};
     static const uint8_t map_ui_sprite_expected[] = {
@@ -1355,6 +1393,7 @@ static bool InstallDisplayHooks(void) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
+    if (g_display_mode != CASTLE_WINDOWED && !InstallSettlementClickHook()) return false;
     if ((g_widescreen || (g_display_mode != CASTLE_FULLSCREEN && !g_cursor_lock)) &&
         !InstallGameHook(MAP_SPRITE_DRAW_FUNCTION_ADDRESS, map_sprite_draw_expected,
                          sizeof(map_sprite_draw_expected), HOOK_ADDRESS(RuntimeMapSpriteDraw),
@@ -1543,7 +1582,7 @@ static void UpdateCursorLock(HWND window, bool active) {
         return;
     }
     RECT current, viewport;
-    if (GetForegroundWindow() != window || !GetCursorViewport(window, &viewport)) return;
+    if (GetForegroundWindow() != window || !GetCursorViewport(window, false, &viewport)) return;
     if (!GetClipCursor(&current) || !EqualRect(&current, &viewport)) ClipCursor(&viewport);
 }
 
@@ -1792,9 +1831,6 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
     (void)reserved;
-    if (reason == DLL_PROCESS_ATTACH) {
-        g_instance = instance;
-        DisableThreadLibraryCalls(instance);
-    }
+    if (reason == DLL_PROCESS_ATTACH) g_instance = instance;
     return TRUE;
 }

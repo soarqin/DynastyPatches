@@ -46,9 +46,12 @@ static struct {
 
 static DWORD g_test_tick;
 static int64_t g_test_counter;
-static SHORT g_test_ctrl_state;
+static SHORT g_test_ctrl_state, g_test_left_state;
 static DWORD WINAPI TestTickCount(void) { return g_test_tick; }
-static SHORT WINAPI TestKeyState(int key) { return key == VK_CONTROL ? g_test_ctrl_state : 0; }
+static SHORT WINAPI TestKeyState(int key) {
+    if (key == VK_LBUTTON) return g_test_left_state;
+    return key == VK_CONTROL ? g_test_ctrl_state : 0;
+}
 static BOOL WINAPI TestPerformanceCounter(LARGE_INTEGER *counter) {
     counter->QuadPart = g_test_counter;
     return TRUE;
@@ -902,6 +905,67 @@ static void SetupDisplay(CastleDisplayMode mode, bool shader) {
     }
 }
 
+/* Model the game's release edge and its reset on a missed hit test. */
+static int __fastcall TestUiClick(void *button) {
+    uint32_t *previous = (uint32_t *)((uint8_t *)button + UI_BUTTON_PREVIOUS_KEYS_OFFSET);
+    POINT point;
+    RECT area = {0, 0, GAME_CLIENT_WIDTH, GAME_CLIENT_HEIGHT};
+    REQUIRE(RuntimeGetCursorPos(&point));
+    if (!PtInRect(&area, point)) {
+        *previous = 0;
+        return 0;
+    }
+    uint32_t keys = g_test_left_state < 0 ? 2u : 0u;
+    int released = (int)(*previous & ~keys);
+    *previous = keys;
+    return released;
+}
+
+static void CheckSettlementClick(uintptr_t caller, POINT down, POINT up, bool accepted) {
+    uint32_t button[UI_BUTTON_PREVIOUS_KEYS_OFFSET / sizeof(uint32_t) + 1] = {0};
+    g_test_screen_cursor = down;
+    g_test_left_state = -1;
+    REQUIRE(PollUiClick(caller, button) == 0);
+    REQUIRE(PollUiClick(caller, button) == 0);
+    REQUIRE(!g_settlement_hit_test);
+    g_test_screen_cursor = up;
+    g_test_left_state = 0;
+    REQUIRE(PollUiClick(caller, button) == (accepted ? 2 : 0));
+    REQUIRE(PollUiClick(caller, button) == 0);
+    REQUIRE(!g_settlement_hit_test);
+}
+
+static void TestSettlementClicks(void) {
+    SetupDisplay(CASTLE_FULLSCREEN, false);
+    WriteRuntimeWindow(GetDesktopWindow());
+    g_original_ui_click = TestUiClick;
+    g_cursor_map_active = 0;
+    const uintptr_t loot = LOOT_CLICK_RETURN_ADDRESS, level = LEVEL_UP_CLICK_RETURN_ADDRESS;
+    POINT corner = {0, 0}, other = {3439, 1439}, side = {500, 720}, center = {1720, 720};
+    g_fullscreen.screen = (SIZE){3440, 1440};
+    g_fullscreen.viewport = CastleFitViewport(g_fullscreen.screen, false);
+    CheckSettlementClick(loot, corner, corner, true);
+    CheckSettlementClick(level, other, other, true);
+    CheckSettlementClick(loot, center, other, true);
+    CheckSettlementClick(level, corner, center, true);
+    CheckSettlementClick(loot, corner, (POINT){3440, 0}, false);
+    CheckSettlementClick(level, (POINT){-1, 0}, center, false);
+    g_widescreen = true;
+    g_fullscreen.viewport = CastleFitViewport(g_fullscreen.screen, true);
+    CheckSettlementClick(loot, side, side, true);
+    CheckSettlementClick(level, other, side, true);
+    CheckSettlementClick(0, side, side, false);
+    CheckSettlementClick(0, corner, corner, false);
+    CheckSettlementClick(0, center, center, true);
+    /* A right-button release still misses the side panel. */
+    uint32_t button[UI_BUTTON_PREVIOUS_KEYS_OFFSET / sizeof(uint32_t) + 1] = {0};
+    button[UI_BUTTON_PREVIOUS_KEYS_OFFSET / sizeof(uint32_t)] = 1;
+    g_test_screen_cursor = side;
+    REQUIRE(PollUiClick(loot, button) == 0);
+    g_original_ui_click = NULL;
+    WriteRuntimeWindow(NULL);
+}
+
 static void TestFullscreen(void) {
     SetupDisplay(CASTLE_FULLSCREEN, false);
     POINT point;
@@ -1191,6 +1255,7 @@ static void TestWindowedPresentation(void) {
 
 static void TestBorderless(void) {
     SetupDisplay(CASTLE_BORDERLESS, false);
+    g_original_ui_click = TestUiClick;
     g_scale4 = 4;
     REQUIRE(UsesDisplayHooks());
     HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 640, 480,
@@ -1241,7 +1306,10 @@ static void TestBorderless(void) {
         g_cursor_map_active = 0;
         REQUIRE(RuntimeSetCursorPos(320, 240) && PtInRect(&expected, g_test_screen_cursor));
         REQUIRE(RuntimeGetCursorPos(&point) && point.x == 320 && point.y == 240);
+        CheckSettlementClick(LOOT_CLICK_RETURN_ADDRESS, origin, origin, true);
+        CheckSettlementClick(LEVEL_UP_CLICK_RETURN_ADDRESS, origin, (POINT){origin.x - 1, origin.y}, false);
     }
+    g_original_ui_click = NULL;
     REQUIRE(MoveWindow(window, 0, 0, 1920, 1080, FALSE));
     g_shader.success = false;
     g_widescreen = true;
@@ -1388,6 +1456,7 @@ int main(void) {
     TestBattleCapture();
     TestLogicPacing();
     TestScaledWindow();
+    TestSettlementClicks();
     TestFullscreen();
     TestGdiScaling();
     TestFullscreenShader();
