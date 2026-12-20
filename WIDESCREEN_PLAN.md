@@ -119,7 +119,7 @@ DDDes.Sci
 
 ### 工作内容
 
-1. 继续使用 IDA Pro 9.4 无界面分析 `dword_46F390`、`dword_46F640`、`byte_46F678`、`byte_46F679` 等状态变量的写入和读取关系。
+1. 继续使用 IDA Pro 9.5 无界面分析 `dword_46F390`、`dword_46F640`、`byte_46F678`、`byte_46F679` 等状态变量的写入和读取关系。
 2. 核对 `sub_40B050` 所属对象和其他场景对象的虚表布局。
 3. 确认以下场景的进入、绘制和退出路径：
    - 普通地图；
@@ -321,7 +321,7 @@ logical_y = (client_y - target_y) * 480 / target_height
 
 ### 静态验证
 
-使用 Python `idapro` 或 `ida-domain` 访问 IDA Pro 9.4，确认：
+使用 Python `idapro` 或 `ida-domain` 访问 IDA Pro 9.5，确认：
 
 1. 渲染尺寸字段的所有读取和写入；
 2. `sub_44B360` 的全部水平边界分支；

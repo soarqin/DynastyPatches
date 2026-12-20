@@ -7,7 +7,7 @@ Dynasty Patches 是一组面向汉堂经典游戏的补丁工具。当前包含�
 - `src/CastlePatches/`：Castle 补丁工具及其运行时模块。
 - `src/SwordmanPatches/`：Swordman 补丁工具及其运行时模块；当前只支持 `Sm_win2.exe` 的已校验版本。
 - `analysis/`：逆向分析过程中整理的函数、调用关系和验证记录。
-- `tools/`：IDA Pro 9.4 / idalib 辅助脚本。
+- `tools/`：IDA Pro 9.5 / idalib 辅助脚本。
 - `ANALYSIS.md`：Castle 补丁位点和功能对应关系。
 
 后续其他汉堂游戏的工具可继续放在 `src/` 下，与 `CastlePatches` 并列维护。
