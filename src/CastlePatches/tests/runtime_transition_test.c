@@ -583,11 +583,53 @@ static void TestSystemCursor(void) {
     g_widescreen = false;
 }
 
+static int CameraOperand(uintptr_t address) {
+    for (size_t i = 0; i < _countof(camera_offsets); ++i)
+        if (camera_offsets[i].address == address) return camera_offsets[i].wide;
+    REQUIRE(false);
+    return 0;
+}
+
+/* Model sub_44B360 using the operands actually installed by the runtime. */
+static int FollowCamera(int x, int target, int right) {
+    if (target < x + CameraOperand(MAP_CAMERA_LEFT_ADDRESS))
+        x = target + CameraOperand(MAP_CAMERA_LEFT_REPOSITION_ADDRESS);
+    if (target > x + CameraOperand(MAP_CAMERA_RIGHT_ADDRESS))
+        x = target + CameraOperand(MAP_CAMERA_RIGHT_REPOSITION_ADDRESS);
+    if (x < 0) x = 0;
+    if (x + WIDESCREEN_CLIENT_WIDTH > right) x = right - WIDESCREEN_CLIENT_WIDTH;
+    return x;
+}
+
+static void TestCameraFollow(void) {
+    int initial = CameraOperand(MAP_CAMERA_RESET_LEFT_ADDRESS);
+    REQUIRE(FollowCamera(initial, 718, 3840) == 334 - SIDE); /* Jiuquan */
+    REQUIRE(FollowCamera(initial, 444, 960) == 0);          /* Inn */
+    REQUIRE(FollowCamera(initial, 1600, 1920) == 1920 - WIDESCREEN_CLIENT_WIDTH);
+    REQUIRE(FollowCamera(CameraOperand(MAP_CAMERA_RESET_RIGHT_ADDRESS), 1100, 1920)
+            == 800 - SIDE);
+
+    /* Turn around at each edge. The camera holds for 128 pixels. */
+    int x = FollowCamera(initial, 713, 1920);
+    for (int target = 713; target <= 851; ++target) {
+        x = FollowCamera(x, target, 1920);
+        REQUIRE(x == target - 384 - SIDE);
+    }
+    for (int target = 851; target >= 677; --target) {
+        x = FollowCamera(x, target, 1920);
+        REQUIRE(x == (target >= 723 ? 851 - 384 : target - 256) - SIDE);
+    }
+    for (int target = 677; target <= 833; ++target) {
+        x = FollowCamera(x, target, 1920);
+        REQUIRE(x == (target <= 805 ? 677 - 256 : target - 384) - SIDE);
+    }
+}
+
 static void __fastcall TestDrawNight(void *sprite, void *unused_edx, int mode) {
     TestDrawMapSprite(sprite, unused_edx, mode);
-    /* At the spring the opaque sprite is flush with the right edge. */
+    /* The opaque night sprite now leaves equal margins on both sides. */
     for (int y = 0; y < GAME_CLIENT_HEIGHT; ++y)
-        for (int x = 2 * SIDE; x < WIDESCREEN_CLIENT_WIDTH; ++x)
+        for (int x = SIDE; x < SIDE + GAME_CLIENT_WIDTH; ++x)
             g_test_map[y + BORDER_Y][x + BORDER_X] = 0x2108u;
 }
 
@@ -619,7 +661,7 @@ static void TestJiuquanNight(bool rgb565) {
                 int r = (p >> (rgb565 ? 11 : 10)) & 31;
                 int g = (p >> (rgb565 ? 6 : 5)) & 31;
                 int b = p & 31;
-                p = x >= BORDER_X + 2 * SIDE ? 0x2108u :
+                p = x >= BORDER_X + SIDE && x < BORDER_X + SIDE + GAME_CLIENT_WIDTH ? 0x2108u :
                     (uint16_t)(((r / 4) << (rgb565 ? 11 : 10)) |
                                ((g / 4) << (rgb565 ? 6 : 5)) | ((b + 1) / 4));
             }
@@ -627,14 +669,19 @@ static void TestJiuquanNight(bool rgb565) {
         }
     }
     g_original_map_sprite_draw = TestDrawMapSprite;
-    strcpy_s(path, 100, "Mp0801a\\nn0801a-01.SF2");
-    RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
-    strcpy_s(path, 100, "Mp0801a\\nn0801a-02.SF2");
-    RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
+    static const int trees[] = {1, 2, 6, 8, 9};
+    for (size_t i = 0; i < _countof(trees); ++i) {
+        sprintf_s(path, 100, "Mp0801a\\nn0801a-%02d.SF2", trees[i]);
+        RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
+    }
     REQUIRE(g_test_draws[1] == 3);
-    MarkMapFrame((uintptr_t)g_test_scene);
+    strcpy_s(path, 100, "Mp0801a\\nn0801a-07.SF2");
     RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
     REQUIRE(g_test_draws[1] == 4);
+    MarkMapFrame((uintptr_t)g_test_scene);
+    strcpy_s(path, 100, "Mp0801a\\nn0801a-08.SF2");
+    RuntimeMapSpriteDraw(g_test_sprites[1], NULL, 7);
+    REQUIRE(g_test_draws[1] == 5);
     SetTestPointer(g_test_sprites[1], MAP_SPRITE_RECORD_OFFSET, NULL);
     g_widescreen = false;
 }
@@ -1460,6 +1507,7 @@ int main(void) {
     TestDialogSprites(true);
     TestUiCursorBounds();
     TestSystemCursor();
+    TestCameraFollow();
     TestJiuquanNight(false);
     TestJiuquanNight(true);
     TestCursorOutputSize();

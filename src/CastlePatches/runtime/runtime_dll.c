@@ -1023,16 +1023,18 @@ static void __fastcall RuntimeUiCursorDraw(void *input_manager, void *unused_edx
 
 static bool PrepareJiuquanSprite(const void *sprite) {
     static const char night[] = "Mp0801a\\pool1a.SF2";
-    static const char tree1[] = "Mp0801a\\nn0801a-01.SF2";
-    static const char tree2[] = "Mp0801a\\nn0801a-02.SF2";
+    static const char trees[][sizeof("Mp0801a\\nn0801a-01.SF2")] = {
+        "Mp0801a\\nn0801a-01.SF2", "Mp0801a\\nn0801a-02.SF2",
+        "Mp0801a\\nn0801a-06.SF2", "Mp0801a\\nn0801a-08.SF2", "Mp0801a\\nn0801a-09.SF2",
+    };
     uintptr_t record = *(const uintptr_t *)((uintptr_t)sprite + MAP_SPRITE_RECORD_OFFSET);
     if (!record) return true;
     const char *path = (const char *)(record + MAP_RECORD_SPRITE_PATH_OFFSET);
     if (g_jiuquan_night) {
-        /* Both trees are already in the background. Their daytime foreground
-           sprites otherwise add bright stippled pixels across the night image. */
-        return _strnicmp(path, tree1, sizeof(tree1)) != 0 &&
-               _strnicmp(path, tree2, sizeof(tree2)) != 0;
+        /* Both margins already contain these trees in the darkened background. */
+        for (size_t i = 0; i < _countof(trees); ++i)
+            if (_strnicmp(path, trees[i], sizeof(trees[i])) == 0) return false;
+        return true;
     }
     if (_strnicmp(path, night, sizeof(night)) == 0) {
         CastleMapTarget target;
@@ -1136,6 +1138,33 @@ static bool InstallTransitionHooks(void) {
     return true;
 }
 
+/* Preserve the native follow range and shift its initial origin as well.
+   The game clamps the resulting camera position to the current map. */
+enum {
+    CAMERA_SIDE = (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2,
+    CAMERA_LEFT = 256 + CAMERA_SIDE,
+    CAMERA_RIGHT = 384 + CAMERA_SIDE,
+    /* Do not expose a negative origin before the first map update. */
+    CAMERA_START = CAMERA_SIDE < 64 ? 64 - CAMERA_SIDE : 0,
+};
+static const uint8_t camera_compare[] = {0x8D, 0x90};
+static const uint8_t camera_reposition[] = {0x8D, 0x81};
+static const uint8_t camera_reset[] = {0xC7, 0x05, 0x14, 0x85, 0x97, 0x00};
+static const struct {
+    uintptr_t address;
+    const uint8_t *prefix;
+    size_t prefix_size;
+    int32_t original;
+    int32_t wide;
+} camera_offsets[] = {
+    {MAP_CAMERA_LEFT_ADDRESS, camera_compare, sizeof(camera_compare), 256, CAMERA_LEFT},
+    {MAP_CAMERA_LEFT_REPOSITION_ADDRESS, camera_reposition, sizeof(camera_reposition), -256, -CAMERA_LEFT},
+    {MAP_CAMERA_RIGHT_ADDRESS, camera_compare, sizeof(camera_compare), 384, CAMERA_RIGHT},
+    {MAP_CAMERA_RIGHT_REPOSITION_ADDRESS, camera_reposition, sizeof(camera_reposition), -384, -CAMERA_RIGHT},
+    {MAP_CAMERA_RESET_LEFT_ADDRESS, camera_reset, sizeof(camera_reset), 64, CAMERA_START},
+    {MAP_CAMERA_RESET_RIGHT_ADDRESS, camera_reset, sizeof(camera_reset), 800, 800 - CAMERA_SIDE},
+};
+
 static bool InstallWidescreenHooks(void) {
     static const uint8_t renderer_width_expected[] = {0xE8, 0xDC, 0x43, 0x00, 0x00};
     static const uint8_t map_render_expected[] = {
@@ -1187,12 +1216,6 @@ static bool InstallWidescreenHooks(void) {
     static const uint8_t choice_right[] = {0xC7, 0x05, 0x38, 0xF6, 0x46, 0, 0x80, 0x02, 0, 0};
     const int32_t side = (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
     const int32_t choice_x1 = 110 + side, choice_x2 = 640 + side;
-    static const uint8_t camera_left_expected[] = {0x00, 0x01, 0x00, 0x00};
-    static const uint8_t camera_right_expected[] = {0x80, 0x01, 0x00, 0x00};
-    static const uint8_t camera_left_reposition_expected[] = {0x00, 0xFF, 0xFF, 0xFF};
-    static const uint8_t camera_right_reposition_expected[] = {0x80, 0xFE, 0xFF, 0xFF};
-    static const uint8_t camera_right_replacement[] = {0x60, 0x02, 0x00, 0x00};
-    static const uint8_t camera_right_reposition_replacement[] = {0xA0, 0xFD, 0xFF, 0xFF};
 
     struct {
         uintptr_t address;
@@ -1254,17 +1277,18 @@ static bool InstallWidescreenHooks(void) {
         memcmp((const void *)DIALOG_PORTRAIT_CALL_ADDRESS, portrait_call, sizeof(portrait_call)) != 0 ||
         memcmp((const void *)DIALOG_FRAME_LOAD_ADDRESS, frame_load, sizeof(frame_load)) != 0 ||
         memcmp((const void *)DIALOG_CHOICE_LEFT_ADDRESS, choice_left, sizeof(choice_left)) != 0 ||
-        memcmp((const void *)DIALOG_CHOICE_RIGHT_ADDRESS, choice_right, sizeof(choice_right)) != 0 ||
-        memcmp((const void *)MAP_CAMERA_LEFT_ADDRESS, camera_left_expected,
-               sizeof(camera_left_expected)) != 0 ||
-        memcmp((const void *)MAP_CAMERA_RIGHT_ADDRESS, camera_right_expected,
-               sizeof(camera_right_expected)) != 0 ||
-        memcmp((const void *)MAP_CAMERA_LEFT_REPOSITION_ADDRESS, camera_left_reposition_expected,
-               sizeof(camera_left_reposition_expected)) != 0 ||
-        memcmp((const void *)MAP_CAMERA_RIGHT_REPOSITION_ADDRESS, camera_right_reposition_expected,
-               sizeof(camera_right_reposition_expected)) != 0) {
+        memcmp((const void *)DIALOG_CHOICE_RIGHT_ADDRESS, choice_right, sizeof(choice_right)) != 0) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
+    }
+    for (size_t i = 0; i < _countof(camera_offsets); ++i) {
+        const uint8_t *operand = (const uint8_t *)camera_offsets[i].address;
+        size_t size = camera_offsets[i].prefix_size;
+        if (memcmp(operand - size, camera_offsets[i].prefix, size) != 0 ||
+            memcmp(operand, &camera_offsets[i].original, sizeof(camera_offsets[i].original)) != 0) {
+            SetLastError(ERROR_REVISION_MISMATCH);
+            return false;
+        }
     }
     for (size_t i = 0; i < _countof(hooks); ++i) {
         if (memcmp((const void *)hooks[i].address, hooks[i].expected, hooks[i].size) != 0) {
@@ -1275,12 +1299,12 @@ static bool InstallWidescreenHooks(void) {
 
     if (!WriteCode(SCREENSHOT_SIGNATURE_ADDRESS + 5, signature, sizeof(signature)) ||
         !WriteCode(DIALOG_CHOICE_LEFT_ADDRESS + 6, &choice_x1, sizeof(choice_x1)) ||
-        !WriteCode(DIALOG_CHOICE_RIGHT_ADDRESS + 6, &choice_x2, sizeof(choice_x2)) ||
-        !WriteCode(MAP_CAMERA_RIGHT_ADDRESS, camera_right_replacement,
-                   sizeof(camera_right_replacement)) ||
-        !WriteCode(MAP_CAMERA_RIGHT_REPOSITION_ADDRESS, camera_right_reposition_replacement,
-                   sizeof(camera_right_reposition_replacement))) {
+        !WriteCode(DIALOG_CHOICE_RIGHT_ADDRESS + 6, &choice_x2, sizeof(choice_x2))) {
         return false;
+    }
+    for (size_t i = 0; i < _countof(camera_offsets); ++i) {
+        if (!WriteCode(camera_offsets[i].address, &camera_offsets[i].wide,
+                       sizeof(camera_offsets[i].wide))) return false;
     }
     for (size_t i = 0; i < _countof(hooks); ++i) {
         if (!InstallGameHook(hooks[i].address, hooks[i].expected, hooks[i].size,
