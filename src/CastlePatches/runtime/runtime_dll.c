@@ -9,6 +9,7 @@
 #include "../window_scale.h"
 #include "../../display/glsl_shader.h"
 #include "display_mode.h"
+#include "runtime_patch.h"
 #include "widescreen_backdrop.h"
 #include "widescreen_map.h"
 #include "widescreen_transition.h"
@@ -452,7 +453,7 @@ static bool InstallCreateWindowHook(void) {
            MH_EnableHook(MH_ALL_HOOKS) == MH_OK;
 }
 
-static bool WriteCode(uintptr_t address, const void *data, size_t length) {
+bool WriteCode(uintptr_t address, const void *data, size_t length) {
     DWORD old_protection = 0;
     if (!VirtualProtect((LPVOID)address, length, PAGE_EXECUTE_READWRITE, &old_protection)) return false;
     memcpy((void *)address, data, length);
@@ -473,11 +474,8 @@ static bool ApplyCodePatch(uintptr_t address,
     return WriteCode(address, replacement, length);
 }
 
-static bool InstallGameHook(uintptr_t address,
-                            const uint8_t *expected,
-                            size_t expected_length,
-                            LPVOID detour,
-                            LPVOID *original) {
+bool InstallGameHook(uintptr_t address, const uint8_t *expected, size_t expected_length,
+                     LPVOID detour, LPVOID *original) {
     if (memcmp((const void *)address, expected, expected_length) != 0) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
@@ -1843,6 +1841,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     g_dynamic_encounter_rate = LoadIniBool(ini, L"Patches", L"DynamicEncounterRate", false);
     g_frame_pacing = LoadIniBool(ini, L"Patches", L"FramePacing60", true);
     if (MH_Initialize() != MH_OK) return 243;
+    if (LoadIniBool(ini, L"Patches", L"OriginalFixes", false) && !InstallOriginalFixes()) return 248;
     if (!InstallShutdownHook()) return 247;
     if (g_frame_pacing && !InstallFramePacingHooks()) return 246;
     DWORD settlement_result = InstallSettlementHooks();

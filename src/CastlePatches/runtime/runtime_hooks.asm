@@ -32,6 +32,8 @@ extern _PrepareFrameTimer
 extern _ShouldRunGameLogic
 extern _g_original_timer_setup
 extern _g_original_game_logic_tick
+extern _g_original_inn_recovery
+extern _g_original_spear_result
 
 global _SurfaceFormatHook
 global _RendererWidthHook
@@ -56,8 +58,40 @@ global _EncounterInitialHook
 global _EncounterRegenerationHook
 global _FramePacingTimerSetupHook
 global _GameLogicTickHook
+global _InnRecoveryHook
+global _SpearResultHook
 
 section .text
+
+_InnRecoveryHook:
+    ; Only the inn's own exit button sets 2. Loading a save sets 1.
+    ; Detour before the register restores, outside the loop back edge at 413A6C.
+    cmp byte [esp+13h], 1
+    jne .native
+    pop edi
+    pop ebp
+    mov eax, CASTLE_INN_CLOSE_ADDRESS
+    jmp eax
+.native:
+    jmp [_g_original_inn_recovery]
+
+_SpearResultHook:
+    ; The game already calculated drain using damage capped at current HP.
+    ; Restore raw HP damage for spears before cover reduction and the final cap.
+    cmp byte [esi+48h], 1
+    jne .done
+    cmp dword [esi+4], 0
+    jle .done
+    cmp dword [edi+44h], 2
+    je .done
+    cmp dword [edi+44h], 3
+    je .done
+    mov ecx, [esp+20h]
+    cmp ecx, [esi+4]
+    jle .done
+    mov [esi+4], ecx
+.done:
+    jmp [_g_original_spear_result]
 
 _SurfaceFormatHook:
     pushad

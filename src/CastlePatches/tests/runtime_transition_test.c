@@ -47,6 +47,10 @@ static struct {
 #define MAP_CAMERA_POSITION_ADDRESS ((uintptr_t)g_test_globals.camera)
 #define DIALOG_PORTRAIT_FRAME_ADDRESS ((uintptr_t)&g_test_globals.portrait_frame)
 
+static int32_t *g_test_party[8];
+#undef BATTLE_PARTY_RECORDS_ADDRESS
+#define BATTLE_PARTY_RECORDS_ADDRESS ((uintptr_t)g_test_party)
+
 static DWORD g_test_tick;
 static int64_t g_test_counter;
 static SHORT g_test_ctrl_state, g_test_left_state;
@@ -71,6 +75,7 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 #define ShaderHide TestShaderHide
 #define DllMain CastleTestDllMain
 #include "../runtime/runtime_dll.c"
+#include "../runtime/original_fixes.c"
 #undef DllMain
 #undef ShaderHide
 #undef ShaderPresentSurface
@@ -1495,7 +1500,120 @@ static void TestWindowClassAtom(void) {
     REQUIRE(UnregisterClassA(klass.lpszClassName, instance));
 }
 
+static int __fastcall TakeConfirmation(void *dialog) {
+    int32_t *answer = (int32_t *)((uint8_t *)dialog + 0x5B0);
+    int result = *answer;
+    *answer = -1;
+    return result;
+}
+
+static void TestShopConfirmation(void) {
+    int32_t dialog[0x5E0 / 4] = {0}, quantity[0x48 / 4] = {0}, bag[0x5DE8 / 4] = {0};
+    uint8_t state[0x180] = {0};
+    original_confirm = TakeConfirmation;
+    g_test_globals.state = (uintptr_t)state;
+    SetTestPointer(state, 0x90, bag);
+    SetTestPointer(dialog, 0x598, quantity);
+    dialog[0x5D8 / 4] = 1;
+    dialog[0x5DC / 4] = 100;
+    dialog[0x5D0 / 4] = 2;
+    quantity[0x44 / 4] = 2;
+    dialog[0x5B0 / 4] = 1;
+    REQUIRE(ConfirmShopQuantity(dialog) == 0); /* stale positive quantity with no money */
+    REQUIRE(ConfirmShopQuantity(dialog) == -1);
+    bag[0x5DD8 / 4] = 200;
+    dialog[0x5B0 / 4] = 1;
+    REQUIRE(ConfirmShopQuantity(dialog) == 1);
+    dialog[0x5D0 / 4] = 1;
+    dialog[0x5B0 / 4] = 1;
+    REQUIRE(ConfirmShopQuantity(dialog) == 0);
+    dialog[0x5D0 / 4] = 2;
+    dialog[0x5DC / 4] = INT32_MAX;
+    dialog[0x5B0 / 4] = 1;
+    REQUIRE(ConfirmShopQuantity(dialog) == 0);
+    dialog[0x5D8 / 4] = 0;
+    dialog[0x5B0 / 4] = 1;
+    REQUIRE(ConfirmShopQuantity(dialog) == 1); /* selling */
+    g_test_globals.state = 0;
+}
+
+static uint8_t __fastcall QueueFieldEvent(void *state, void *unused, int32_t *command) {
+    (void)state;
+    (void)unused;
+    command[2] = 12;
+    return 1;
+}
+
+static void TestFieldSpell(void) {
+    static int32_t spells[(TELEPORT_SPELL + 1) * SPELL_SIZE / 4];
+    int32_t roles[9 * ROLE_SIZE / 4] = {0}, state[0x180 / 4] = {0};
+    int32_t command[] = {TELEPORT_SPELL, 3, 0};
+    int32_t *spell = &spells[TELEPORT_SPELL * SPELL_SIZE / 4];
+    int32_t *mp = &roles[(3 * ROLE_SIZE + 0x38) / 4];
+    original_field_spell = QueueFieldEvent;
+    state[0xA0 / 4] = 9;
+    state[0xB0 / 4] = TELEPORT_SPELL + 1;
+    SetTestPointer(state, 0xA4, roles);
+    SetTestPointer(state, 0xB4, spells);
+    spell[0x1EC / 4] = 12;
+    spell[0x38 / 4] = 10;
+    *mp = 9;
+    REQUIRE(!CastFieldSpell(state, NULL, command) && *mp == 9 && command[2] == 0);
+    *mp = 10;
+    REQUIRE(CastFieldSpell(state, NULL, command) && *mp == 0 && command[2] == 12);
+    *mp = 25;
+    spell[0x38 / 4] = 15;
+    REQUIRE(CastFieldSpell(state, NULL, command) && *mp == 10);
+    spell[0x1EC / 4] = 0;
+    REQUIRE(CastFieldSpell(state, NULL, command) && *mp == 10);
+}
+
+static int status_draw_count;
+static int __fastcall ReadStatusId(void *object) {
+    ++status_draw_count;
+    return ((int32_t *)object)[0x588 / 4];
+}
+
+static uint8_t __fastcall TestStatusTick(void *object) {
+    (void)object;
+    return 1;
+}
+
+static void TestPartyFixes(void) {
+    int32_t panel[0x5C0 / 4] = {0}, actor[0xDE4 / 4] = {0};
+    original_status = ReadStatusId;
+    original_status_tick = TestStatusTick;
+    g_test_party[1] = &actor[0x84C / 4];
+    for (int id = 1; id <= 8; ++id) {
+        panel[0x588 / 4] = id;
+        panel[0x5B8 / 4] = 1;
+        REQUIRE(DrawBattleStatus(panel) == (id == 8 ? 2 : id));
+        REQUIRE(panel[0x588 / 4] == id && panel[0x5B8 / 4] == 1);
+    }
+    status_draw_count = 0;
+    g_test_party[1][136] = 20;
+    REQUIRE(TickBattleStatus(panel) && status_draw_count == 0); /* hidden */
+    ((uint8_t *)panel)[0x579] = 1;
+    REQUIRE(TickBattleStatus(panel) && status_draw_count == 1);
+    g_test_party[1][136] = 10;
+    REQUIRE(TickBattleStatus(panel) && status_draw_count == 1);
+    g_test_party[1][136] = 0;
+    REQUIRE(TickBattleStatus(panel) && status_draw_count == 2);
+    REQUIRE(panel[0x588 / 4] == 8);
+    g_test_party[1] = NULL;
+    int32_t *timer = &actor[0xCA8 / 4];
+    timer[3] = 82000;
+    timer[11] = 75;
+    actor[0x894 / 4] = 150;
+    UpdateBattleSpeed((uint8_t *)actor);
+    REQUIRE(timer[2] == 2300 && timer[5] == 1700 && timer[8] == 1700);
+    REQUIRE(timer[3] == 82000 && timer[11] == 75);
+}
+
 int main(void) {
+    TestShopConfirmation();
+    TestFieldSpell();
+    TestPartyFixes();
     TestSystemMenuReturn(true, false);
     TestSystemMenuReturn(true, true);
     TestSystemMenuReturn(false, false);
@@ -1552,3 +1670,5 @@ TEST_ASM_STUB(EncounterInitialHook)
 TEST_ASM_STUB(EncounterRegenerationHook)
 TEST_ASM_STUB(FramePacingTimerSetupHook)
 TEST_ASM_STUB(GameLogicTickHook)
+TEST_ASM_STUB(InnRecoveryHook)
+TEST_ASM_STUB(SpearResultHook)

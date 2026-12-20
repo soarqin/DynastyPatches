@@ -22,7 +22,7 @@
 
 enum { BASIC, RULES, DISPLAY };
 enum {
-    ID_NO_CD, ID_MINGYU_FIX, ID_RESISTANCE_FIX, ID_ANYWHERE_SAVE,
+    ID_NO_CD, ID_MINGYU_FIX, ID_RESISTANCE_FIX, ID_ORIGINAL_FIXES, ID_ANYWHERE_SAVE,
     ID_MAX_GROWTH, ID_MAX_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE,
     ID_DISPLAY_MODE, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN, ID_SHADER
 };
@@ -50,6 +50,7 @@ static LauncherOption settings[] = {
     [ID_NO_CD] = {BASIC, L"免 CD", L"Patches", L"NoCd", 1},
     [ID_MINGYU_FIX] = {BASIC, L"修复「冥狱杀阵」可被习得", L"Patches", L"MingyuFix", 1},
     [ID_RESISTANCE_FIX] = {BASIC, L"修复菜单后的抗性显示与实际值不一致", L"Patches", L"ResistanceFix", 1},
+    [ID_ORIGINAL_FIXES] = {BASIC, L"修复原版游戏 Bug", L"Patches", L"OriginalFixes", .runtime_ini = true},
     [ID_ANYWHERE_SAVE] = {BASIC, L"随时存档", L"Patches", L"AnywhereSave", 1},
     [ID_MAX_GROWTH] = {RULES, L"最大成长", L"Patches", L"MaxGrowth"},
     [ID_MAX_LOOT] = {RULES, L"最大掉宝", L"Patches", L"MaxLoot"},

@@ -21,6 +21,8 @@ add_executable(CastlePatches WIN32
 
 dynasty_add_x86_runtime(CastleRuntime CastleRuntime.dll runtime_x86 RUNTIME_X86_DLL
     runtime/runtime_dll.c
+    runtime/original_fixes.c
+    runtime/runtime_patch.h
     runtime/display_mode.c
     runtime/display_mode.h
     runtime/windowed_cursor.c

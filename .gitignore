@@ -44,6 +44,7 @@ cursor_diagnostics.txt
 *.log
 *.bak
 /analysis/*
+!/analysis/castle_original_fixes.md
 !/analysis/castle_widescreen_backdrop.md
 !/analysis/castle_widescreen_draw.md
 !/analysis/castle_widescreen_transition.md
