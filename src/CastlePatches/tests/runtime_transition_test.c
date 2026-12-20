@@ -7,6 +7,7 @@ static struct {
     uintptr_t renderer, scene, state, system_menu, ordinary_menu, command, cursor_sprite;
     int32_t effect_state;
     int32_t camera[2];
+    uint8_t portrait_frame;
     int16_t brightness, fade_in, fade_out;
     uint16_t color;
     uint32_t timer_interval, timer_divisor;
@@ -28,6 +29,7 @@ static struct {
 #undef TIMER_PRESENT_DIVISOR_ADDRESS
 #undef MAP_CURSOR_SPRITE_POINTER_ADDRESS
 #undef MAP_CAMERA_POSITION_ADDRESS
+#undef DIALOG_PORTRAIT_FRAME_ADDRESS
 #define RENDERER_GLOBAL_ADDRESS ((uintptr_t)&g_test_globals.renderer)
 #define CURRENT_MAP_SCENE_ADDRESS ((uintptr_t)&g_test_globals.scene)
 #define GAME_STATE_OBJECT_ADDRESS ((uintptr_t)&g_test_globals.state)
@@ -43,6 +45,7 @@ static struct {
 #define TIMER_PRESENT_DIVISOR_ADDRESS ((uintptr_t)&g_test_globals.timer_divisor)
 #define MAP_CURSOR_SPRITE_POINTER_ADDRESS ((uintptr_t)&g_test_globals.cursor_sprite)
 #define MAP_CAMERA_POSITION_ADDRESS ((uintptr_t)g_test_globals.camera)
+#define DIALOG_PORTRAIT_FRAME_ADDRESS ((uintptr_t)&g_test_globals.portrait_frame)
 
 static DWORD g_test_tick;
 static int64_t g_test_counter;
@@ -450,7 +453,7 @@ static int __fastcall TestMapUiSprite(int32_t *position, void *unused_edx, uintp
                                      int mode, int a, int b, int c) {
     (void)unused_edx;
     REQUIRE(map == 0 && b == 0 && c == 0);
-    REQUIRE((mode == -1 && a == 0) || (mode == 1 && a == 14));
+    REQUIRE((mode == -1 && a == 0) || (mode == 1 && (a == 14 || a == 10 || a == 4)));
     REQUIRE(position[1] == 345);
     ++g_dialog_draws;
     return position[0];
@@ -459,12 +462,13 @@ static int __fastcall TestMapUiSprite(int32_t *position, void *unused_edx, uintp
 static void TestDialogSprites(bool wide) {
     g_widescreen = wide;
     g_original_map_ui_sprite = TestMapUiSprite;
-    /* Return sites for the named plate and the portrait in sub_404800. */
+    /* Return sites for the nameplate and body in sub_404800. */
     const uintptr_t plate = DIALOG_DRAW_ADDRESS + 0x9Eu;
-    const uintptr_t portrait = DIALOG_DRAW_ADDRESS + 0x5Eu;
+    const uintptr_t body = DIALOG_DRAW_ADDRESS + 0x73u;
     static const int32_t x[][4] = {{0, 2, -96, -131}, {456, 454, 552, 587}};
     static const int opacity[] = {0, 14, 10, 4};
     for (size_t side = 0; side < _countof(x); ++side) {
+        g_test_globals.portrait_frame = side ? 0x10 : 0x0F;
         int32_t position[] = {x[side][0], 345};
         g_dialog_draws = 0;
         for (int draw = 0; draw < 3; ++draw) {
@@ -480,9 +484,15 @@ static void TestDialogSprites(bool wide) {
         }
         REQUIRE(g_dialog_draws == 3);
         position[0] = 100;
-        REQUIRE(DrawMapUiSprite(portrait, position, 0, 1, 14, 0, 0) == 100 + (wide ? SIDE : 0));
+        REQUIRE(DrawMapUiSprite(body, position, 0, -1, 0, 0, 0) == 100 + (wide ? SIDE : 0));
+        for (size_t i = 0; i < _countof(opacity); ++i) {
+            REQUIRE(DrawMapUiSprite(DIALOG_PORTRAIT_RETURN_ADDRESS, position,
+                                    0, i == 0 ? -1 : 1, opacity[i], 0, 0)
+                    == 100 + (wide && side ? 2 * SIDE : 0));
+            REQUIRE(position[0] == 100);
+        }
         REQUIRE(RuntimeMapUiSprite(position, NULL, 0, -1, 0, 0, 0) == 100);
-        REQUIRE(position[0] == 100 && g_dialog_draws == 5);
+        REQUIRE(position[0] == 100 && g_dialog_draws == 9);
     }
     g_widescreen = false;
 }

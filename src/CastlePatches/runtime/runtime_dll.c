@@ -302,7 +302,13 @@ static int DrawMapUiSprite(uintptr_t caller, int32_t *position, uintptr_t map,
 
     /* Multiple draws can share a single position update. */
     int32_t x = position[0];
-    position[0] = x + (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
+    const int32_t extra = WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH;
+    int32_t offset = extra / 2;
+    if (caller == DIALOG_PORTRAIT_RETURN_ADDRESS) {
+        /* Mirror the game's name placement. Both portraits start at the camera origin. */
+        offset = *(const uint8_t *)DIALOG_PORTRAIT_FRAME_ADDRESS < 0x10 ? 0 : extra;
+    }
+    position[0] = x + offset;
     int result = g_original_map_ui_sprite(position, NULL, map, mode, a, b, c);
     position[0] = x;
     return result;
@@ -1165,6 +1171,8 @@ static bool InstallWidescreenHooks(void) {
     static const uint8_t frame_copy_expected[] = {
         0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10, 0x53, 0x56, 0x57,
     };
+    static const uint8_t portrait_call[] = {0xE8, 0xB2, 0x2C, 0x00, 0x00};
+    static const uint8_t frame_load[] = {0xA0, 0x74, 0xF6, 0x46, 0x00};
     static const uint8_t dialog_text_name_call_expected[] = {0xE8, 0xF5, 0xE5, 0xFF, 0xFF};
     static const uint8_t dialog_text_body_call_expected[] = {0xE8, 0xDC, 0xE4, 0xFF, 0xFF};
     static const uint8_t glyph_blit_expected[] = {
@@ -1243,6 +1251,8 @@ static bool InstallWidescreenHooks(void) {
                sizeof(mask_blit_expected)) != 0 ||
         memcmp((const void *)MAP_TILE_BLIT_FUNCTION_ADDRESS, tile_blit_expected,
                sizeof(tile_blit_expected)) != 0 ||
+        memcmp((const void *)DIALOG_PORTRAIT_CALL_ADDRESS, portrait_call, sizeof(portrait_call)) != 0 ||
+        memcmp((const void *)DIALOG_FRAME_LOAD_ADDRESS, frame_load, sizeof(frame_load)) != 0 ||
         memcmp((const void *)DIALOG_CHOICE_LEFT_ADDRESS, choice_left, sizeof(choice_left)) != 0 ||
         memcmp((const void *)DIALOG_CHOICE_RIGHT_ADDRESS, choice_right, sizeof(choice_right)) != 0 ||
         memcmp((const void *)MAP_CAMERA_LEFT_ADDRESS, camera_left_expected,
