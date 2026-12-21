@@ -801,15 +801,28 @@ static void TestScaledWindow(void) {
     g_original_set_cursor_pos = WriteTestScreenCursor;
     POINT origin = {0}, point;
     REQUIRE(ClientToScreen(window, &origin));
-    g_cursor_map_active = 1;
+    g_map_active = g_cursor_map_active = 1;
     g_test_screen_cursor = (POINT){origin.x + 1919, origin.y + 1079};
     REQUIRE(RuntimeGetCursorPos(&point) && point.x == 863 && point.y == 479);
 
+    /* A skipped map update still displays the uniformly scaled 864 pixels. */
     g_cursor_map_active = 0;
     g_test_screen_cursor = (POINT){origin.x + 248, origin.y};
     REQUIRE(RuntimeGetCursorPos(&point) && point.x == -1 && point.y == -1);
     REQUIRE(RuntimeSetCursorPos(0, 0) && g_test_screen_cursor.x == origin.x + 249);
     REQUIRE(RuntimeGetCursorPos(&point) && point.x == 0 && point.y == 0);
+
+    g_map_active = 0;
+    for (LONG x = 239; x <= 1680; ++x) {
+        g_test_screen_cursor = (POINT){origin.x + x, origin.y + 1079};
+        REQUIRE(RuntimeGetCursorPos(&point));
+        if (x < 240 || x >= 1680) REQUIRE(point.x == -1 && point.y == -1);
+        else REQUIRE(point.x == (x - 240) * 640 / 1440 && point.y == 479);
+    }
+    for (int x = 0; x < GAME_CLIENT_WIDTH; ++x) {
+        REQUIRE(RuntimeSetCursorPos(x, 0) && g_test_screen_cursor.x == origin.x + 240 + (x * 9 + 3) / 4);
+        REQUIRE(RuntimeGetCursorPos(&point) && point.x == x && point.y == 0);
+    }
 
     g_widescreen = false;
     ResizeGameWindow(window);
@@ -830,6 +843,7 @@ static struct {
     DWORD bits;
     int attempts, clears, blits, draws, flips;
     RECT dest, source, bars[2];
+    RECT sources[3], destinations[3];
     HRESULT blit_result, lock_result, dc_result;
     DDSURFACEDESC2 frame;
     HDC dc;
@@ -859,13 +873,15 @@ static IDirectDrawSurface4 g_test_surface;
 static struct {
     LPDIRECTDRAWSURFACE4 surface;
     RECT source, dest;
+    FrameColumns columns;
     const void *bgra;
     int calls, hides;
     bool success, vsync;
 } g_shader;
 
 bool TestShaderPresentSurface(HWND window, LPDIRECTDRAWSURFACE4 surface,
-                              const RECT *source, const RECT *destination, bool vsync, const void **bgra) {
+                              const RECT *source, const RECT *destination, const FrameColumns *columns,
+                              bool vsync, const void **bgra) {
     REQUIRE(window == ReadRuntimeWindow() && source);
     REQUIRE((bgra != NULL) == g_gdi_scaling);
     if (bgra && g_shader.success) {
@@ -875,6 +891,7 @@ bool TestShaderPresentSurface(HWND window, LPDIRECTDRAWSURFACE4 surface,
     g_shader.surface = surface;
     g_shader.source = *source;
     g_shader.dest = destination ? *destination : (RECT){0};
+    g_shader.columns = columns ? *columns : (FrameColumns){0};
     g_shader.vsync = vsync;
     ++g_shader.calls;
     return g_shader.success;
@@ -897,9 +914,24 @@ static HRESULT WINAPI TestDisplayBlit(LPDIRECTDRAWSURFACE4 back, LPRECT dest,
     REQUIRE(frame == &g_test_surface && source && dest && flags == DDBLT_WAIT);
     g_display.source = *source;
     g_display.dest = *dest;
+    g_display.sources[g_display.blits % 3] = *source;
+    g_display.destinations[g_display.blits % 3] = *dest;
     ++g_display.blits;
-    if (SUCCEEDED(g_display.blit_result)) ++g_display.draws;
+    if (SUCCEEDED(g_display.blit_result) && source->left == 0) ++g_display.draws;
     return g_display.blit_result;
+}
+
+static void CheckFixedBlits(int before, RECT viewport, LONG width) {
+    REQUIRE(g_display.blits == before + 3);
+    LONG left = viewport.left + (viewport.right - viewport.left - width) / 2;
+    LONG src[] = {0, 112, 752, 864};
+    LONG dst[] = {viewport.left, left, left + width, viewport.right};
+    for (int i = 0; i < 3; ++i) {
+        RECT source = {src[i], 0, src[i + 1], 480};
+        RECT dest = {dst[i], viewport.top, dst[i + 1], viewport.bottom};
+        REQUIRE(EqualRect(&g_display.sources[(before + i) % 3], &source));
+        REQUIRE(EqualRect(&g_display.destinations[(before + i) % 3], &dest));
+    }
 }
 
 static HRESULT WINAPI TestFrameLock(LPDIRECTDRAWSURFACE4 surface, LPRECT rect,
@@ -1044,12 +1076,23 @@ static void TestFullscreen(void) {
             g_display.attempts = 0;
             REQUIRE(SetFullscreenMode(&draw) == DD_OK && g_display.attempts == 1);
             REQUIRE(EqualRect(&g_fullscreen.viewport, &full));
+            if (wide) MarkMapFrame((uintptr_t)g_test_scene);
             REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_display.clears == 0);
             REQUIRE(EqualRect(&g_display.dest, &full));
             REQUIRE(g_display.source.right == (wide ? 864 : 640) && g_display.source.bottom == 480);
+            if (wide) {
+                int before = g_display.blits;
+                g_logic_updated = true;
+                REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
+                if (width == WIDESCREEN_CLIENT_WIDTH) {
+                    REQUIRE(g_display.blits == before + 1 && EqualRect(&g_display.dest, &full));
+                } else {
+                    CheckFixedBlits(before, full, sizes[i].width);
+                }
+            }
         }
     }
-    REQUIRE(g_display.flips == 12);
+    REQUIRE(g_display.flips == 18);
     g_scale4 = 8;
     g_display.attempts = 0;
     g_display.screen = g_display.supported = (SIZE){3440, 1440};
@@ -1061,8 +1104,9 @@ static void TestFullscreen(void) {
     REQUIRE(EqualRect(&g_display.dest, &video) && g_display.source.right == 640);
     RECT left = {0, 0, 760, 1440}, right = {2680, 0, 3440, 1440};
     REQUIRE(EqualRect(&g_display.bars[0], &left) && EqualRect(&g_display.bars[1], &right));
+    int before = g_display.blits;
     REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_display.clears == 4);
-    REQUIRE(EqualRect(&g_display.dest, &map) && g_display.source.right == 864);
+    CheckFixedBlits(before, map, 1920);
     left.right = 440;
     right.left = 3000;
     REQUIRE(EqualRect(&g_display.bars[0], &left) && EqualRect(&g_display.bars[1], &right));
@@ -1076,7 +1120,7 @@ static void TestFullscreen(void) {
     REQUIRE(RuntimeGetCursorPos(&point) && point.x == 863 && point.y == 479);
     g_cursor_map_active = 0;
     REQUIRE(RuntimeGetCursorPos(&point) && point.x == -1 && point.y == -1);
-    REQUIRE(RuntimeSetCursorPos(0, 0) && g_test_screen_cursor.x == 772);
+    REQUIRE(RuntimeSetCursorPos(0, 0) && g_test_screen_cursor.x == 760);
     REQUIRE(RuntimeGetCursorPos(&point) && point.x == 0 && point.y == 0);
     REQUIRE(RuntimeSetCursorPos(639, 479) && RuntimeGetCursorPos(&point) && point.x == 639 && point.y == 479);
 
@@ -1158,7 +1202,7 @@ static void CheckScaledPixels(HDC dc) {
     for (size_t i = 0; i < ARRAYSIZE(cases); ++i) {
         RECT source = {0, 0, cases[i].input, GAME_CLIENT_HEIGHT};
         RECT dest = {0, 0, cases[i].width, cases[i].height};
-        REQUIRE(CastleBlitFrame(NULL, &back, &g_test_surface, source, dest, dest, true, NULL) == DD_OK);
+        REQUIRE(CastleBlitFrame(NULL, &back, &g_test_surface, source, dest, dest, NULL, true, NULL) == DD_OK);
         for (LONG y = 0; y < dest.bottom; y += 17) {
             for (LONG x = 0; x < dest.right; x += 13) {
                 LONG sx = x * source.right / dest.right, sy = y * source.bottom / dest.bottom;
@@ -1213,7 +1257,8 @@ static void TestGdiScaling(void) {
     g_display.blit_result = DD_OK;
     g_display.dc_result = DDERR_UNSUPPORTED;
     REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
-    REQUIRE(g_display.blits == 2 && g_display.flips == 4 && g_display.releases == 3);
+    CheckFixedBlits(1, g_fullscreen.viewport, 1440);
+    REQUIRE(g_display.flips == 4 && g_display.releases == 3);
     g_display.lock_result = DDERR_SURFACELOST;
     REQUIRE(RuntimePresent(g_test_renderer, NULL) == DDERR_SURFACELOST);
     REQUIRE(g_display.flips == 4 && g_display.locks == 4 && g_display.unlocks == 4);
@@ -1240,6 +1285,22 @@ static void TestGdiScaling(void) {
     REQUIRE(g_display.locks == 5 && g_display.releases == 4 && g_display.flips == 5);
     free(shaded);
     g_shader_enabled = g_fullscreen_vsync = false;
+
+    /* Measure the composed 640-pixel panel after the final 2.25x stretch. */
+    SetupGdiFrame();
+    REQUIRE(ComposeFixedFrame((uintptr_t)g_test_renderer, g_test_output, sizeof(g_test_output[0])));
+    g_display.frame.lpSurface = g_test_output;
+    g_display.frame.lPitch = sizeof(g_test_output[0]);
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
+    LONG left = 0, right = 1920;
+    while (left < right && GetPixel(dc, left, 0) != RGB(255, 0, 0)) ++left;
+    while (right > left && GetPixel(dc, right - 1, 0) != RGB(255, 0, 0)) --right;
+    REQUIRE(left == 240 && right == 1680);
+    REQUIRE(GetPixel(dc, 240, 1079) == RGB(0, 0, 255) && GetPixel(dc, 1679, 1079) == RGB(0, 0, 255));
+    FrameColumns invalid = {{0, 112, 752, 864}, {0, 240, 1680, 1921}};
+    RECT source = {0, 0, 864, 480}, dest = {0, 0, 1920, 1080};
+    REQUIRE(CastleBlitFrame(NULL, &back, &g_test_surface, source, dest, dest, &invalid, true, NULL)
+            == DDERR_INVALIDRECT);
 
     g_widescreen = false;
     g_display.attempts = 0;
@@ -1270,15 +1331,18 @@ static void TestFullscreenShader(void) {
     RECT wide = {0, 0, 864, 480}, map = {440, 0, 3000, 1440}, video = {760, 0, 2680, 1440};
     REQUIRE(PresentFrame(g_test_renderer, TRUE) == DD_OK && g_shader.calls == 2);
     REQUIRE(EqualRect(&g_shader.source, &normal) && EqualRect(&g_shader.dest, &video));
+    REQUIRE(g_shader.columns.output[3] == 0);
     REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_shader.calls == 3);
     REQUIRE(g_shader.surface == &g_test_surface && g_shader.vsync);
     REQUIRE(EqualRect(&g_shader.source, &wide) && EqualRect(&g_shader.dest, &map));
+    REQUIRE(g_shader.columns.source[1] == 112 && g_shader.columns.source[2] == 752);
+    REQUIRE(g_shader.columns.output[1] == 320 && g_shader.columns.output[2] == 2240);
     REQUIRE(!g_display.clears && !g_display.blits && !g_display.flips && !g_shader.hides);
 
     /* A failed pass must hide the GL window and present that same frame via DirectDraw. */
     g_shader.success = false;
     REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_shader.hides == 1);
-    REQUIRE(EqualRect(&g_display.source, &wide) && EqualRect(&g_display.dest, &map));
+    CheckFixedBlits(0, map, 1920);
     REQUIRE(PresentFrame(g_test_renderer, TRUE) == DD_OK && g_shader.hides == 2);
     REQUIRE(EqualRect(&g_display.source, &normal) && EqualRect(&g_display.dest, &video));
     REQUIRE(g_display.flips == 2 && g_display.clears == 4);
@@ -1294,15 +1358,22 @@ static void TestWindowedPresentation(void) {
     REQUIRE(window != NULL);
     WriteRuntimeWindow(window);
     RECT normal = {0, 0, 640, 480}, wide = {0, 0, 864, 480};
+    MarkMapFrame((uintptr_t)g_test_scene);
     REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_shader.calls == 1);
     REQUIRE(g_shader.surface == &g_test_surface && !g_shader.vsync && IsRectEmpty(&g_shader.dest));
-    REQUIRE(EqualRect(&g_shader.source, &wide) && !g_display.flips);
+    REQUIRE(EqualRect(&g_shader.source, &wide) && !g_display.flips && !g_shader.columns.output[3]);
+    g_logic_updated = true;
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && g_shader.calls == 2);
+    REQUIRE(g_shader.columns.output[1] == 160 && g_shader.columns.output[2] == 1120);
     g_shader.success = false;
+    REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK && !g_display.flips);
+    POINT origin = {0};
+    REQUIRE(ClientToScreen(window, &origin));
+    RECT full = {origin.x, origin.y, origin.x + 1280, origin.y + 720};
+    CheckFixedBlits(0, full, 960);
     REQUIRE(PresentFrame(g_test_renderer, TRUE) == DD_OK && g_display.clears == 2);
     RECT movie = {160, 0, 1120, 720}, left = {0, 0, 160, 720}, right = {1120, 0, 1280, 720};
     REQUIRE(EqualRect(&g_shader.dest, &movie));
-    POINT origin = {0};
-    REQUIRE(ClientToScreen(window, &origin));
     OffsetRect(&movie, origin.x, origin.y);
     OffsetRect(&left, origin.x, origin.y);
     OffsetRect(&right, origin.x, origin.y);
@@ -1350,14 +1421,17 @@ static void TestBorderless(void) {
         OffsetRect(&expected, origin.x, origin.y);
         g_shader_enabled = false;
         int clears = g_display.clears;
+        if (g_widescreen) MarkMapFrame((uintptr_t)g_test_scene);
         REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
         REQUIRE(EqualRect(&g_display.dest, &expected));
         REQUIRE(g_display.source.right == (g_widescreen ? 864 : 640));
         REQUIRE(g_display.clears - clears == (expected.left == origin.x && expected.top == origin.y ? 0 : 2));
         g_shader_enabled = g_shader.success = true;
+        if (g_widescreen) MarkMapFrame((uintptr_t)g_test_scene);
         REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
         REQUIRE(EqualRect(&g_shader.dest, &cases[i].viewport) && EqualRect(&g_shader.source, &g_display.source));
         REQUIRE(g_shader.surface == &g_test_surface && !g_shader.vsync);
+        REQUIRE(g_shader.columns.output[3] == 0);
         g_cursor_map_active = 1;
         g_test_screen_cursor = (POINT){expected.left - 1, expected.top};
         REQUIRE(RuntimeGetCursorPos(&point) && point.x == -1 && point.y == -1);
@@ -1365,7 +1439,12 @@ static void TestBorderless(void) {
         REQUIRE(RuntimeGetCursorPos(&point) && point.x == -1 && point.y == -1);
         g_test_screen_cursor = (POINT){expected.left, expected.top};
         REQUIRE(RuntimeGetCursorPos(&point) && point.x == 0 && point.y == 0);
-        g_cursor_map_active = 0;
+        g_logic_updated = true;
+        REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
+        if (g_widescreen) {
+            LONG width = (expected.bottom - expected.top) * 4 / 3;
+            REQUIRE(g_shader.columns.output[2] - g_shader.columns.output[1] == width);
+        }
         REQUIRE(RuntimeSetCursorPos(320, 240) && PtInRect(&expected, g_test_screen_cursor));
         REQUIRE(RuntimeGetCursorPos(&point) && point.x == 320 && point.y == 240);
         CheckSettlementClick(LOOT_CLICK_RETURN_ADDRESS, origin, origin, true);

@@ -86,7 +86,8 @@ typedef struct {
 
 typedef struct {
     ShaderPass first, second;
-    GLuint vertices, texture;
+    GLuint vertices, column_vertices, texture;
+    FrameColumns columns;
     ShaderTarget intermediate, output;
     GLint max_viewport[2];
     GLint max_texture;
@@ -574,14 +575,39 @@ static bool UploadFrame(const void *bits, int width, int height, LONG pitch, boo
     return glGetError() == GL_NO_ERROR || ShaderError("Cannot upload the game frame.", NULL);
 }
 
+/* One triangle strip shares the two inner edges. Only the final pass
+   changes geometry, so both textures in a two-pass shader stay aligned. */
+static void BindColumnVertices(const FrameColumns *columns) {
+    ShaderRenderer *renderer = &g_gl.gl;
+    if (!renderer->column_vertices) glGenBuffers(1, &renderer->column_vertices);
+    glBindBuffer(GL_ARRAY_BUFFER, renderer->column_vertices);
+    if (memcmp(&renderer->columns, columns, sizeof(*columns)) == 0) return;
+    GLfloat vertices[32];
+    for (int i = 0; i < 4; ++i) {
+        GLfloat x = 2.0f * columns->output[i] / columns->output[3] - 1.0f;
+        GLfloat u = (GLfloat)columns->source[i] / columns->source[3];
+        GLfloat *position = vertices + 4 * i, *uv = position + 16;
+        position[0] = position[2] = x;
+        position[1] = 1.0f;
+        position[3] = -1.0f;
+        uv[0] = uv[2] = u;
+        uv[1] = 0.0f;
+        uv[3] = 1.0f;
+    }
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+    renderer->columns = *columns;
+}
+
 static void DrawPass(const ShaderPass *pass, int input_width, int input_height,
-                     LONG output_width, LONG output_height, GLint frame, bool offscreen) {
+                     LONG output_width, LONG output_height, GLint frame, bool offscreen,
+                     const FrameColumns *columns) {
     glUseProgram(pass->program);
     glUniform2f(pass->input_size, (GLfloat)input_width, (GLfloat)input_height);
     glUniform2f(pass->texture_size, (GLfloat)input_width, (GLfloat)input_height);
     glUniform2f(pass->output_size, (GLfloat)output_width, (GLfloat)output_height);
     glUniform2f(pass->original_size, (GLfloat)g_gl.gl.width, (GLfloat)g_gl.gl.height);
     glUniform1i(pass->frame_count, frame);
+    if (columns) BindColumnVertices(columns);
     glVertexAttribPointer((GLuint)pass->vertex, 2, GL_FLOAT, GL_FALSE, 0,
                           offscreen ? (const void *)(8 * sizeof(GLfloat)) : NULL);
     glEnableVertexAttribArray((GLuint)pass->vertex);
@@ -591,7 +617,8 @@ static void DrawPass(const ShaderPass *pass, int input_width, int input_height,
         glEnableVertexAttribArray((GLuint)pass->tex_coord);
     }
     if (pass->color >= 0) glVertexAttrib4f((GLuint)pass->color, 1, 1, 1, 1);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, columns ? 8 : 4);
+    if (columns) glBindBuffer(GL_ARRAY_BUFFER, g_gl.gl.vertices);
     glDisableVertexAttribArray((GLuint)pass->vertex);
     if (pass->tex_coord >= 0) glDisableVertexAttribArray((GLuint)pass->tex_coord);
 }
@@ -615,10 +642,12 @@ static bool PrepareTarget(ShaderTarget *target, int width, int height) {
     return true;
 }
 
-static bool DrawFrame(const RECT *client, const RECT *destination, const void **bgra) {
+static bool DrawFrame(const RECT *client, const RECT *destination, const FrameColumns *columns,
+                      const void **bgra) {
     LONG width = destination->right - destination->left;
     LONG height = destination->bottom - destination->top;
     if (width <= 0 || height <= 0) return false;
+    if (columns && !FrameColumnsFit(columns, g_gl.gl.width, width)) return false;
     if (width > g_gl.gl.max_viewport[0] || height > g_gl.gl.max_viewport[1])
         return ShaderError("The output is larger than the OpenGL viewport limit.", NULL);
     if (bgra) {
@@ -642,7 +671,7 @@ static bool DrawFrame(const RECT *client, const RECT *destination, const void **
         glViewport(0, 0, intermediate_width, intermediate_height);
         glClear(GL_COLOR_BUFFER_BIT);
         /* Keep the first row at texture coordinate zero for the second pass. */
-        DrawPass(pass, input_width, input_height, width, height, frame, true);
+        DrawPass(pass, input_width, input_height, width, height, frame, true, NULL);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, g_gl.gl.texture);
@@ -656,7 +685,7 @@ static bool DrawFrame(const RECT *client, const RECT *destination, const void **
     if (bgra) glBindFramebuffer(GL_FRAMEBUFFER, g_gl.gl.output.framebuffer);
     glClear(GL_COLOR_BUFFER_BIT);
     glViewport(bgra ? 0 : destination->left, bgra ? 0 : client->bottom - destination->bottom, width, height);
-    DrawPass(pass, input_width, input_height, width, height, frame, false);
+    DrawPass(pass, input_width, input_height, width, height, frame, false, columns);
     if (g_gl.gl.second.program) {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, 0);
@@ -676,8 +705,8 @@ static bool DrawFrame(const RECT *client, const RECT *destination, const void **
 }
 
 static bool FinishFrame(CurrentContext previous, bool uploaded, const RECT *client,
-                        const RECT *destination, const void **bgra) {
-    bool presented = uploaded && DrawFrame(client, destination ? destination : client, bgra);
+                        const RECT *destination, const FrameColumns *columns, const void **bgra) {
+    bool presented = uploaded && DrawFrame(client, destination ? destination : client, columns, bgra);
     RestoreContext(previous);
     if (presented && !bgra && !(GetWindowLongPtrW(g_gl.window, GWL_STYLE) & WS_VISIBLE))
         ShowWindow(g_gl.window, SW_SHOWNA);
@@ -685,7 +714,8 @@ static bool FinishFrame(CurrentContext previous, bool uploaded, const RECT *clie
 }
 
 bool ShaderPresentSurface(HWND window, LPDIRECTDRAWSURFACE4 surface,
-                          const RECT *source, const RECT *destination, bool vsync, const void **bgra) {
+                          const RECT *source, const RECT *destination, const FrameColumns *columns,
+                          bool vsync, const void **bgra) {
     if (bgra) *bgra = NULL;
     if (source && (source->left < 0 || source->top < 0 ||
                    source->left >= source->right || source->top >= source->bottom)) return false;
@@ -711,7 +741,7 @@ bool ShaderPresentSurface(HWND window, LPDIRECTDRAWSURFACE4 surface,
         }
         if (FAILED(IDirectDrawSurface4_Unlock(surface, lock_rect))) uploaded = false;
     }
-    return FinishFrame(previous, uploaded, &client, destination, bgra);
+    return FinishFrame(previous, uploaded, &client, destination, columns, bgra);
 }
 
 bool ShaderPresentDib(HWND window, const void *bits, const BITMAPINFOHEADER *info) {
@@ -731,5 +761,5 @@ bool ShaderPresentDib(HWND window, const void *bits, const BITMAPINFOHEADER *inf
     CurrentContext previous;
     if (!BeginFrame(window, &client, &previous, false)) return false;
     bool uploaded = UploadFrame(bits, info->biWidth, height, pitch, false);
-    return FinishFrame(previous, uploaded, &client, NULL, NULL);
+    return FinishFrame(previous, uploaded, &client, NULL, NULL, NULL);
 }

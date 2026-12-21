@@ -158,7 +158,8 @@ void CastleReleaseScaleBuffer(void) {
 /* GDI stretching a 16-bit BI_BITFIELDS image into a 32-bit flip surface can
    take longer than an entire frame. Produce the same bottom-up, viewport-size
    BGRA layout as glReadPixels so GDI only has to copy it. */
-static HRESULT ScaleFrame(LONG source_width, LONG width, LONG height) {
+static HRESULT ScaleFrame(const FrameColumns *columns, LONG height) {
+    LONG source_width = columns->source[3], width = columns->output[3];
     static uint32_t bgra[65536];
     static bool colors_ready;
     if (width <= 0 || height <= 0 ||
@@ -184,9 +185,13 @@ static HRESULT ScaleFrame(LONG source_width, LONG width, LONG height) {
         colors_ready = true;
     }
     /* Match the mouse coordinate transform, including non-integer scales. */
-    uint32_t *columns = g_scaled + (size_t)width * height;
-    for (LONG x = 0; x < width; ++x)
-        columns[x] = (uint32_t)((int64_t)x * source_width / width);
+    uint32_t *indices = g_scaled + (size_t)width * height;
+    for (int i = 0; i < 3; ++i) {
+        LONG input = columns->source[i + 1] - columns->source[i];
+        LONG output = columns->output[i + 1] - columns->output[i];
+        for (LONG x = 0; x < output; ++x)
+            indices[columns->output[i] + x] = (uint32_t)(columns->source[i] + (int64_t)x * input / output);
+    }
     LONG previous = -1;
     for (LONG y = 0; y < height; ++y) {
         LONG row = (LONG)((int64_t)y * GAME_CLIENT_HEIGHT / height);
@@ -195,7 +200,7 @@ static HRESULT ScaleFrame(LONG source_width, LONG width, LONG height) {
             memcpy(dst, dst + width, (size_t)width * sizeof(*dst));
         } else {
             const uint16_t *src = g_dib + row * source_width;
-            for (LONG x = 0; x < width; ++x) dst[x] = bgra[src[columns[x]]];
+            for (LONG x = 0; x < width; ++x) dst[x] = bgra[src[indices[x]]];
             previous = row;
         }
     }
@@ -229,13 +234,14 @@ static HRESULT ReadFrame(LPDIRECTDRAWSURFACE4 frame, RECT source) {
 }
 
 static HRESULT BlitGdi(HWND window, LPDIRECTDRAWSURFACE4 target, LPDIRECTDRAWSURFACE4 frame,
-                       RECT source, RECT dest, const RECT bars[2], const void *shader_bgra) {
+                       RECT source, RECT dest, const RECT bars[2], const FrameColumns *columns,
+                       const void *shader_bgra) {
     LONG width = dest.right - dest.left, height = dest.bottom - dest.top;
     HRESULT result = DD_OK;
     if (!shader_bgra) {
         result = ReadFrame(frame, source);
         if (FAILED(result)) return result;
-        result = ScaleFrame(source.right, width, height);
+        result = ScaleFrame(columns, height);
         if (FAILED(result)) return result;
     }
     CastleTimeFrame(FRAME_SCALE);
@@ -276,7 +282,7 @@ static HRESULT BlitGdi(HWND window, LPDIRECTDRAWSURFACE4 target, LPDIRECTDRAWSUR
 }
 
 static HRESULT BlitDirectDraw(HWND window, LPDIRECTDRAWSURFACE4 target, LPDIRECTDRAWSURFACE4 frame,
-                              RECT source, RECT dest, const RECT bars[2]) {
+                              RECT source, RECT dest, const RECT bars[2], const FrameColumns *columns) {
     POINT origin = {0};
     if (window && !ClientToScreen(window, &origin)) return E_FAIL;
     DDBLTFX black = {.dwSize = sizeof(black), .dwFillColor = 0};
@@ -289,12 +295,26 @@ static HRESULT BlitDirectDraw(HWND window, LPDIRECTDRAWSURFACE4 target, LPDIRECT
         if (FAILED(result)) return result;
     }
     OffsetRect(&dest, origin.x, origin.y);
-    return IDirectDrawSurface4_Blt(target, &dest, frame, &source, DDBLT_WAIT, NULL);
+    for (int i = 0; i < 3; ++i) {
+        if (columns->output[i] == columns->output[i + 1]) continue;
+        RECT src = {source.left + columns->source[i], source.top,
+                    source.left + columns->source[i + 1], source.bottom};
+        RECT dst = {dest.left + columns->output[i], dest.top,
+                    dest.left + columns->output[i + 1], dest.bottom};
+        HRESULT result = IDirectDrawSurface4_Blt(target, &dst, frame, &src, DDBLT_WAIT, NULL);
+        if (FAILED(result)) return result;
+    }
+    return DD_OK;
 }
 
 HRESULT CastleBlitFrame(HWND window, LPDIRECTDRAWSURFACE4 target, LPDIRECTDRAWSURFACE4 frame,
-                        RECT source, RECT dest, RECT bounds, bool prefer_gdi, const void *shader_bgra) {
+                        RECT source, RECT dest, RECT bounds, const FrameColumns *columns,
+                        bool prefer_gdi, const void *shader_bgra) {
     if (!target || !frame || IsRectEmpty(&dest)) return DDERR_INVALIDOBJECT;
+    LONG input = source.right - source.left, output = dest.right - dest.left;
+    if (columns && !FrameColumnsFit(columns, input, output)) return DDERR_INVALIDRECT;
+    FrameColumns full = {{0, 0, input, input}, {0, 0, output, output}};
+    if (!columns) columns = &full;
     /* FitViewport leaves either horizontal or vertical bars. */
     RECT bars[] = {bounds, bounds};
     if (dest.left != bounds.left || dest.right != bounds.right) {
@@ -310,8 +330,8 @@ HRESULT CastleBlitFrame(HWND window, LPDIRECTDRAWSURFACE4 target, LPDIRECTDRAWSU
     const bool methods[] = {prefer_gdi, !prefer_gdi};
     for (size_t i = 0; i < ARRAYSIZE(methods); ++i) {
         bool gdi = methods[i];
-        result = gdi ? BlitGdi(window, target, frame, source, dest, bars, shader_bgra)
-                     : BlitDirectDraw(window, target, frame, source, dest, bars);
+        result = gdi ? BlitGdi(window, target, frame, source, dest, bars, columns, shader_bgra)
+                     : BlitDirectDraw(window, target, frame, source, dest, bars, columns);
         LogBlit(window != NULL, gdi, gdi && shader_bgra, source, dest, bounds, result);
         if (SUCCEEDED(result) || result == DDERR_SURFACELOST || result == DDERR_SURFACEBUSY ||
             result == DDERR_WASSTILLDRAWING || result == DDERR_LOCKEDSURFACES ||

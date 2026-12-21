@@ -33,6 +33,7 @@ dynasty_add_x86_runtime(CastleRuntime CastleRuntime.dll runtime_x86 RUNTIME_X86_
     runtime/widescreen_map.h
     runtime/widescreen_transition.c
     runtime/widescreen_transition.h
+    ../display/frame_columns.h
     ../display/glsl_shader.c
     ../display/glsl_shader.h
     ../display/shader_config.c

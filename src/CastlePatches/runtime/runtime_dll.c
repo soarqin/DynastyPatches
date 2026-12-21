@@ -354,6 +354,30 @@ static bool GetCursorViewport(HWND window, bool include_bars, RECT *viewport) {
     return ClientToScreen(window, &origin) && OffsetRect(viewport, origin.x, origin.y);
 }
 
+/* The 864-pixel upload is wider than 16:9. Scale its fixed 640-pixel
+   center by height and let the two backdrop strips take up the rest. */
+static RECT FixedUiViewport(RECT viewport) {
+    SIZE size = {viewport.right - viewport.left, viewport.bottom - viewport.top};
+    RECT center = CastleFitViewport(size, false);
+    viewport.right = viewport.left + center.right;
+    viewport.left += center.left;
+    return viewport;
+}
+
+static bool GetFixedColumns(RECT viewport, FrameColumns *columns) {
+    LONG width = viewport.right - viewport.left;
+    RECT center = FixedUiViewport(viewport);
+    /* Keep the native window blit when one stretch already fits (1x). */
+    if ((int64_t)width * GAME_CLIENT_WIDTH ==
+        (int64_t)(center.right - center.left) * WIDESCREEN_CLIENT_WIDTH) return false;
+    const LONG side = (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
+    *columns = (FrameColumns){
+        {0, side, side + GAME_CLIENT_WIDTH, WIDESCREEN_CLIENT_WIDTH},
+        {0, center.left - viewport.left, center.right - viewport.left, width}
+    };
+    return true;
+}
+
 /* Both settlement buttons cover the entire original 640x480 screen. Let the
    game track the press and release, including a release over a side panel. */
 static int PollUiClick(uintptr_t caller, void *button) {
@@ -381,6 +405,11 @@ static BOOL WINAPI RuntimeGetCursorPos(LPPOINT point) {
     bool wide = g_widescreen && !g_settlement_hit_test;
     bool fixed_ui = wide && (uintptr_t)_ReturnAddress() != CURSOR_UPDATE_GET_CURSOR_RETURN_ADDRESS &&
                     !IsCursorMapActive();
+    /* Skipped logic ticks can still show the previous full-width map. */
+    if (fixed_ui && !IsMapActive()) {
+        viewport = FixedUiViewport(viewport);
+        wide = false;
+    }
     if (!PtInRect(&viewport, *point)) {
         *point = (POINT){-1, -1};
         return TRUE;
@@ -388,7 +417,7 @@ static BOOL WINAPI RuntimeGetCursorPos(LPPOINT point) {
     LONG width = wide ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
     point->x = (LONG)(((int64_t)point->x - viewport.left) * width / (viewport.right - viewport.left));
     point->y = (LONG)(((int64_t)point->y - viewport.top) * GAME_CLIENT_HEIGHT / (viewport.bottom - viewport.top));
-    if (fixed_ui) {
+    if (fixed_ui && wide) {
         point->x -= (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
         if (point->x < 0 || point->x >= GAME_CLIENT_WIDTH) *point = (POINT){-1, -1};
     }
@@ -408,7 +437,9 @@ static BOOL WINAPI RuntimeSetCursorPos(int x, int y) {
     if (window == NULL || IsRuntimeShuttingDown()) return g_original_set_cursor_pos(x, y);
     RECT viewport;
     if (!GetCursorViewport(window, false, &viewport)) return FALSE;
-    LONG width = g_widescreen ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
+    bool wide = g_widescreen && IsMapActive();
+    if (g_widescreen && !wide) viewport = FixedUiViewport(viewport);
+    LONG width = wide ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
     int64_t centered_x = (int64_t)x + (width - GAME_CLIENT_WIDTH) / 2;
     return g_original_set_cursor_pos(
         viewport.left + FirstOutputPixel(centered_x, viewport.right - viewport.left, width),
@@ -942,11 +973,14 @@ HRESULT __cdecl PresentFrame(void *renderer, BOOL movie) {
         PrepareWidescreenFrame();
 
     bool windowed = g_display_mode != CASTLE_FULLSCREEN;
-    bool original_blt = g_display_mode == CASTLE_WINDOWED && !(movie && g_widescreen);
     RECT bounds, viewport;
     if (windowed && IsIconic(window)) return DD_OK;
     if (!GetFrameArea(window, movie != FALSE, &bounds, &viewport)) return E_FAIL;
     if (windowed && !g_cursor_lock) PresentWindowedCursor(window, viewport.bottom - viewport.top);
+    FrameColumns fixed;
+    const FrameColumns *columns = g_widescreen && !movie && !IsMapActive() &&
+                                  GetFixedColumns(viewport, &fixed) ? &fixed : NULL;
+    bool original_blt = g_display_mode == CASTLE_WINDOWED && !columns && !(movie && g_widescreen);
     if (original_blt && !g_shader_enabled) return g_original_present(renderer);
 
     const uint8_t *base = (const uint8_t *)renderer;
@@ -960,7 +994,7 @@ HRESULT __cdecl PresentFrame(void *renderer, BOOL movie) {
     if (timing) CastleTimeFrame(FRAME_START);
     if (g_shader_enabled) {
         const RECT *dest = original_blt ? NULL : &viewport;
-        if (ShaderPresentSurface(window, frame, &source, dest, g_fullscreen_vsync && !g_gdi_scaling,
+        if (ShaderPresentSurface(window, frame, &source, dest, columns, g_fullscreen_vsync && !g_gdi_scaling,
                                  g_gdi_scaling ? &shader_bgra : NULL)) {
             if (!g_gdi_scaling) return DD_OK;
         } else {
@@ -972,7 +1006,7 @@ HRESULT __cdecl PresentFrame(void *renderer, BOOL movie) {
     LPDIRECTDRAWSURFACE4 target = windowed ?
         *(LPDIRECTDRAWSURFACE4 const *)(base + RENDERER_PRIMARY_SURFACE_OFFSET) : back;
     HRESULT result = CastleBlitFrame(windowed ? window : NULL, target, frame, source,
-                                     viewport, bounds, g_gdi_scaling, shader_bgra);
+                                     viewport, bounds, columns, g_gdi_scaling, shader_bgra);
     if (!windowed && SUCCEEDED(result)) result = g_original_present(renderer);
     if (timing && SUCCEEDED(result)) CastleTimeFrame(FRAME_FLIP);
     return result;

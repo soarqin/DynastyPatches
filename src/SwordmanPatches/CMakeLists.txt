@@ -24,6 +24,7 @@ dynasty_add_x86_runtime(SwordmanRuntime SwordmanRuntime.dll swordman_runtime_x86
     runtime/display_addresses.h
     swordman_addresses.h
     swordman.h
+    ../display/frame_columns.h
     ../display/glsl_shader.c
     ../display/glsl_shader.h
     ../display/shader_config.c
