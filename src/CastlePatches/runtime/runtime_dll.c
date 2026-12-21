@@ -40,6 +40,9 @@ typedef void (__fastcall *TimerSetupFn)(void *timer, void *unused_edx);
 typedef void (__cdecl *GameLogicTickFn)(void);
 typedef void (__fastcall *UiCursorDrawFn)(void *input_manager);
 typedef int (__fastcall *UiClickFn)(void *button);
+typedef uint8_t (__fastcall *UiHitTestFn)(void *button);
+typedef uint8_t (__stdcall *UiSetPositionFn)(int x, int y);
+typedef uint8_t (__fastcall *UiReadEventFn)(void *, void *, int32_t *, int);
 typedef void (__fastcall *MapSpriteDrawFn)(void *sprite, void *unused_edx, int mode);
 typedef int (__fastcall *MapUiSpriteFn)(int32_t *position, void *unused_edx, uintptr_t map,
                                       int mode, int a, int b, int c);
@@ -109,7 +112,15 @@ TimerSetupFn g_original_timer_setup;
 GameLogicTickFn g_original_game_logic_tick;
 static UiCursorDrawFn g_original_ui_cursor_draw;
 static UiClickFn g_original_ui_click;
-static __declspec(thread) bool g_settlement_hit_test;
+static UiHitTestFn g_original_ui_hit_test;
+static UiSetPositionFn g_original_ui_set_position;
+static UiReadEventFn g_original_ui_read_event;
+typedef enum {
+    BATTLE_CENTER, BATTLE_COMMAND, SETTLEMENT_CENTER, SETTLEMENT_WINDOW
+} BattleHitArea;
+static __declspec(thread) BattleHitArea g_battle_hit_area;
+static uintptr_t g_pending_command_menu;
+static POINT g_pending_command_cursor, g_pending_command_screen;
 static MapSpriteDrawFn g_original_map_sprite_draw;
 static uintptr_t g_ui_cursor_target;
 static int32_t g_ui_cursor_stride, g_ui_cursor_height;
@@ -122,8 +133,6 @@ typedef int (__fastcall *MapLoadFn)(void *, void *, const char *);
 typedef int (__fastcall *MapResumeFn)(void *);
 typedef void (__fastcall *MenuReleaseFn)(void *);
 typedef uint8_t (__fastcall *UiObjectDrawFn)(void *);
-typedef int (__fastcall *UiSpriteBlitFn)(void *, void *, uintptr_t, int32_t, int32_t,
-                                       int32_t, int32_t, int32_t, int32_t);
 typedef uint8_t (__fastcall *SaveLoadFn)(void *, void *, const char *);
 static MapEffectFn g_original_map_effect;
 static FadeFn g_original_fade_out;
@@ -136,6 +145,11 @@ static MenuReleaseFn g_original_menu_release;
 static MenuReleaseFn g_original_system_menu_release;
 static UiObjectDrawFn g_original_ui_object_draw;
 static UiSpriteBlitFn g_original_ui_sprite_blit;
+static int (__fastcall *g_original_battle_camera)(void *);
+static int (__stdcall *g_original_battle_clip)(int, int, int, int, int, int);
+static void (__cdecl *g_original_fragments)(int, int, const uint8_t *, const uint16_t *,
+                                            int, int, uint16_t *, int, int);
+static bool g_drawing_battle_ui;
 static bool g_suppress_ui_sprite;
 static SaveLoadFn g_original_save_load;
 static CastleTransition g_transition;
@@ -379,10 +393,11 @@ static int PollUiClick(uintptr_t caller, void *button) {
         return g_original_ui_click(button);
 
     const uint32_t previous = *(const uint32_t *)((const uint8_t *)button + UI_BUTTON_PREVIOUS_KEYS_OFFSET);
-    const bool saved = g_settlement_hit_test;
-    g_settlement_hit_test = (previous & UI_BUTTON_LEFT_MASK) != 0 || GetKeyState(VK_LBUTTON) < 0;
+    BattleHitArea saved = g_battle_hit_area;
+    bool left = (previous & UI_BUTTON_LEFT_MASK) != 0 || GetKeyState(VK_LBUTTON) < 0;
+    g_battle_hit_area = left ? SETTLEMENT_WINDOW : SETTLEMENT_CENTER;
     int result = g_original_ui_click(button);
-    g_settlement_hit_test = saved;
+    g_battle_hit_area = saved;
     return result;
 }
 
@@ -390,13 +405,55 @@ static int __fastcall RuntimeUiClick(void *button) {
     return PollUiClick((uintptr_t)_ReturnAddress(), button);
 }
 
+/* Keep the input manager and target grid in original battlefield coordinates.
+   The side strips extend this space to [-112, 752). Only the six command
+   buttons and whole-screen controls use a different hit-test origin. */
+static bool IsBattleScreenMask(const uint8_t *button) {
+    return *(const int32_t *)(button + UI_BUTTON_WIDTH_OFFSET) == GAME_CLIENT_WIDTH &&
+           *(const int32_t *)(button + UI_BUTTON_HEIGHT_OFFSET) == GAME_CLIENT_HEIGHT;
+}
+
+static bool IsBattleCommandButton(const void *button) {
+    const uint8_t *menu = *(const uint8_t *const *)BATTLE_MENU_ADDRESS;
+    if (!menu) return false;
+    const uint8_t *commands = *(const uint8_t *const *)(menu + BATTLE_COMMAND_MENU_OFFSET);
+    if (!commands || *(const uintptr_t *)commands != BATTLE_COMMAND_VTABLE) return false;
+    const void *const *buttons = (const void *const *)(commands + BATTLE_COMMAND_BUTTONS_OFFSET);
+    for (int i = 0; i < 6; ++i)
+        if (buttons[i] == button) return true;
+    return false;
+}
+
+static LONG BattleCursorX(RECT viewport, LONG x) {
+    RECT center = FixedUiViewport(viewport);
+    if (x < center.left)
+        return (LONG)((int64_t)(x - viewport.left) * WIDESCREEN_SIDE_WIDTH /
+                      (center.left - viewport.left)) - WIDESCREEN_SIDE_WIDTH;
+    if (x >= center.right)
+        return GAME_CLIENT_WIDTH + (LONG)((int64_t)(x - center.right) * WIDESCREEN_SIDE_WIDTH /
+                                          (viewport.right - center.right));
+    return (LONG)((int64_t)(x - center.left) * GAME_CLIENT_WIDTH / (center.right - center.left));
+}
+
 static BOOL WINAPI RuntimeGetCursorPos(LPPOINT point) {
     if (g_original_get_cursor_pos == NULL || point == NULL || !g_original_get_cursor_pos(point)) return FALSE;
     HWND window = ReadRuntimeWindow();
     if (window == NULL || IsRuntimeShuttingDown()) return TRUE;
     RECT viewport;
-    if (!GetCursorViewport(window, g_settlement_hit_test, &viewport)) return FALSE;
-    bool wide = g_widescreen && !g_settlement_hit_test;
+    bool whole_window = g_battle_hit_area == SETTLEMENT_WINDOW;
+    if (!GetCursorViewport(window, whole_window, &viewport)) return FALSE;
+    bool wide = g_widescreen && !whole_window;
+    if (wide && BattleFramePresented() && g_battle_hit_area != SETTLEMENT_CENTER) {
+        if (!PtInRect(&viewport, *point)) {
+            *point = (POINT){-1, -1};
+            return TRUE;
+        }
+        point->x = BattleCursorX(viewport, point->x);
+        point->y = (LONG)((int64_t)(point->y - viewport.top) * GAME_CLIENT_HEIGHT /
+                          (viewport.bottom - viewport.top));
+        if (g_battle_hit_area == BATTLE_COMMAND) point->x -= WIDESCREEN_SIDE_WIDTH;
+        return TRUE;
+    }
     bool fixed_ui = wide && (uintptr_t)_ReturnAddress() != CURSOR_UPDATE_GET_CURSOR_RETURN_ADDRESS &&
                     !IsCursorMapActive();
     /* Skipped logic ticks can still show the previous full-width map. */
@@ -418,11 +475,48 @@ static BOOL WINAPI RuntimeGetCursorPos(LPPOINT point) {
     return TRUE;
 }
 
+static uint8_t __fastcall RuntimeUiHitTest(void *button, void *unused_edx) {
+    (void)unused_edx;
+    if (!button) return 0;
+    if (!BattleFramePresented()) return g_original_ui_hit_test(button);
+    const uint8_t *mask = button;
+    if (IsBattleScreenMask(mask)) {
+        /* The 640x480 cancel masks can have a non-zero parent origin, e.g.
+           (10,120) in the skills list. Cover the whole game viewport. */
+        POINT pt;
+        return mask[UI_BUTTON_ENABLED_OFFSET] && !mask[UI_BUTTON_DISABLED_OFFSET] &&
+               RuntimeGetCursorPos(&pt) &&
+               pt.x >= -WIDESCREEN_SIDE_WIDTH && pt.x < GAME_CLIENT_WIDTH + WIDESCREEN_SIDE_WIDTH &&
+               pt.y >= 0 && pt.y < GAME_CLIENT_HEIGHT;
+    }
+    if (!IsBattleCommandButton(button)) return g_original_ui_hit_test(button);
+    BattleHitArea previous = g_battle_hit_area;
+    g_battle_hit_area = BATTLE_COMMAND;
+    uint8_t result = g_original_ui_hit_test(button);
+    g_battle_hit_area = previous;
+    return result;
+}
+
 static LONG FirstOutputPixel(int64_t pixel, LONG extent, LONG logical) {
     /* GetCursorPos truncates to a source pixel, so round the inverse up. */
     LONG output = (LONG)((pixel * extent + (pixel > 0 ? logical - 1 : 0)) / logical);
     /* A downscaled frame may have no separate pixel for the last source row. */
     return pixel < logical && output == extent ? extent - 1 : output;
+}
+
+static LONG BattleOutputX(RECT viewport, LONG x) {
+    RECT center = FixedUiViewport(viewport);
+    if (x < 0) {
+        if (center.left <= viewport.left) return viewport.left;
+        return viewport.left + FirstOutputPixel((int64_t)x + WIDESCREEN_SIDE_WIDTH,
+                                                center.left - viewport.left, WIDESCREEN_SIDE_WIDTH);
+    }
+    if (x >= GAME_CLIENT_WIDTH) {
+        if (viewport.right <= center.right) return viewport.right - 1;
+        return center.right + FirstOutputPixel(x - GAME_CLIENT_WIDTH,
+                                                viewport.right - center.right, WIDESCREEN_SIDE_WIDTH);
+    }
+    return center.left + FirstOutputPixel(x, center.right - center.left, GAME_CLIENT_WIDTH);
 }
 
 static BOOL WINAPI RuntimeSetCursorPos(int x, int y) {
@@ -431,6 +525,9 @@ static BOOL WINAPI RuntimeSetCursorPos(int x, int y) {
     if (window == NULL || IsRuntimeShuttingDown()) return g_original_set_cursor_pos(x, y);
     RECT viewport;
     if (!GetCursorViewport(window, false, &viewport)) return FALSE;
+    if (g_widescreen && BattleFramePresented())
+        return g_original_set_cursor_pos(BattleOutputX(viewport, x),
+            viewport.top + FirstOutputPixel(y, viewport.bottom - viewport.top, GAME_CLIENT_HEIGHT));
     bool wide = g_widescreen && IsMapActive();
     if (g_widescreen && !wide) viewport = FixedUiViewport(viewport);
     LONG width = wide ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
@@ -438,6 +535,61 @@ static BOOL WINAPI RuntimeSetCursorPos(int x, int y) {
     return g_original_set_cursor_pos(
         viewport.left + FirstOutputPixel(centered_x, viewport.right - viewport.left, width),
         viewport.top + FirstOutputPixel(y, viewport.bottom - viewport.top, GAME_CLIENT_HEIGHT));
+}
+
+static uint8_t SetUiPosition(uintptr_t caller, int x, int y) {
+    g_pending_command_menu = 0;
+    bool defer = false;
+    if (caller == BATTLE_COMMAND_POSITION_CALL + 5) {
+        if (BattleFramePresented()) {
+            x += WIDESCREEN_SIDE_WIDTH;
+        } else {
+            /* A fast actor can open the first command menu during FBX. */
+            defer = true;
+        }
+    }
+    uint8_t result = g_original_ui_set_position(x, y);
+    if (defer && result && g_original_get_cursor_pos &&
+        g_original_get_cursor_pos(&g_pending_command_screen)) {
+        g_pending_command_menu = *(const uintptr_t *)BATTLE_MENU_ADDRESS;
+        g_pending_command_cursor = (POINT){x, y};
+    }
+    return result;
+}
+
+static uint8_t __stdcall RuntimeUiSetPosition(int x, int y) {
+    return SetUiPosition((uintptr_t)_ReturnAddress(), x, y);
+}
+
+static void FinishCommandPosition(void) {
+    if (!g_pending_command_menu) return;
+    if (g_pending_command_menu != *(const uintptr_t *)BATTLE_MENU_ADDRESS) {
+        g_pending_command_menu = 0;
+        return;
+    }
+    if (!BattleFramePresented()) return;
+    g_pending_command_menu = 0;
+    POINT current;
+    if (g_original_get_cursor_pos && g_original_get_cursor_pos(&current) &&
+        current.x == g_pending_command_screen.x && current.y == g_pending_command_screen.y)
+        RuntimeSetCursorPos(g_pending_command_cursor.x + WIDESCREEN_SIDE_WIDTH,
+                            g_pending_command_cursor.y);
+}
+
+static bool InBattleGrid(int32_t x, int32_t y) {
+    return x >= 0 && x < GAME_CLIENT_WIDTH && y >= 0 && y < GAME_CLIENT_HEIGHT;
+}
+
+static bool AllowUiEvent(uintptr_t caller, const int32_t *event) {
+    /* Consume out-of-grid left clicks before the selector clamps them to a
+       valid edge unit. Right-click cancellation still works across the HUD. */
+    return caller != BATTLE_TARGET_EVENT_CALL + 5 || !BattleFramePresented() || event[4] != 2 ||
+           (InBattleGrid(event[0], event[1]) && InBattleGrid(event[2], event[3]));
+}
+
+static uint8_t __fastcall RuntimeUiReadEvent(void *input, void *edx, int32_t *event, int owner) {
+    uint8_t result = g_original_ui_read_event(input, edx, event, owner);
+    return result && AllowUiEvent((uintptr_t)_ReturnAddress(), event);
 }
 
 static HWND WINAPI RuntimeCreateWindowExA(DWORD ex_style, LPCSTR class_name, LPCSTR title,
@@ -632,7 +784,7 @@ void __cdecl AdjustBattleCapture(int32_t *source_stride, int32_t *source_x) {
     int32_t width = *(const int32_t *)(renderer + RENDERER_BUFFER_WIDTH_OFFSET);
     int32_t x = *source_x;
     /* The map is full-width. Fixed scenes already draw their center at source x. */
-    if (IsMapActive()) x += WIDESCREEN_SIDE_WIDTH;
+    if (IsMapActive() || BattleFramePresented()) x += WIDESCREEN_SIDE_WIDTH;
     if (x < 0 || width < GAME_CLIENT_WIDTH || x > width - GAME_CLIENT_WIDTH) return;
     *source_stride = width;
     *source_x = x;
@@ -728,15 +880,19 @@ static uint32_t CurrentScriptOpcode(void) {
     return record != 0 ? *(const uint32_t *)record : UINT32_MAX;
 }
 
-static uint32_t FixedUiAfterCurrentFade(void) {
-    uintptr_t script = *(const uintptr_t *)SCRIPT_BUFFER_ADDRESS;
+static size_t ReadableRegionSize(const void *address) {
     MEMORY_BASIC_INFORMATION region;
-    if (script == 0 || VirtualQuery((const void *)script, &region, sizeof(region)) == 0 ||
-        region.State != MEM_COMMIT || (region.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return 0;
-    uintptr_t region_start = (uintptr_t)region.BaseAddress;
-    if (region.RegionSize > UINTPTR_MAX - region_start || script < region_start) return 0;
-    size_t size = region.RegionSize - (size_t)(script - region_start);
-    return FindFixedUiAfterFade((const uint8_t *)script, size,
+    if (!address || !VirtualQuery(address, &region, sizeof(region)) ||
+        region.State != MEM_COMMIT || (region.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
+    size_t offset = (uintptr_t)address - (uintptr_t)region.BaseAddress;
+    return offset < region.RegionSize ? region.RegionSize - offset : 0;
+}
+
+static uint32_t FixedUiAfterCurrentFade(void) {
+    const uint8_t *script = *(const uint8_t *const *)SCRIPT_BUFFER_ADDRESS;
+    size_t size = ReadableRegionSize(script);
+    if (!size) return 0;
+    return FindFixedUiAfterFade(script, size,
                                *(const uint32_t *)SCRIPT_COMMAND_TABLE_ADDRESS,
                                *(const uint32_t *)SCRIPT_COMMAND_COUNT_ADDRESS,
                                *(const uint32_t *)SCRIPT_COMMAND_INDEX_ADDRESS);
@@ -910,18 +1066,51 @@ static void __fastcall RuntimeSystemMenuRelease(void *menu, void *unused_edx) {
     }
 }
 
+static int BattleUiOffset(uintptr_t vtable, int x) {
+    switch (vtable) {
+    case BATTLE_INSPECT_VTABLE:
+        return 0;
+    case BATTLE_DIAL_VTABLE:
+    case BATTLE_COMMAND_VTABLE:
+        return 2 * WIDESCREEN_SIDE_WIDTH;
+    default:
+        /* Map off-screen start and parked positions smoothly onto the wider
+           edges so parked modal children stay hidden and slides never jump. */
+        if (x <= -300) return 0;
+        if (x < 0) return (x + 300) * WIDESCREEN_SIDE_WIDTH / 300;
+        if (x >= 700) return 2 * WIDESCREEN_SIDE_WIDTH;
+        if (x > GAME_CLIENT_WIDTH)
+            return WIDESCREEN_SIDE_WIDTH + (x - GAME_CLIENT_WIDTH) * WIDESCREEN_SIDE_WIDTH / 60;
+        return WIDESCREEN_SIDE_WIDTH;
+    }
+}
+
 static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
     (void)unused_edx;
     uintptr_t ui = (uintptr_t)object;
     uintptr_t menu = *(const uintptr_t *)SYSTEM_MENU_OBJECT_ADDRESS;
     uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
     uintptr_t scene = *(const uintptr_t *)CURRENT_MAP_SCENE_ADDRESS;
+    if (g_widescreen && DrawingBattleFrame(renderer)) {
+        /* Text, number sprites and controls read the same parent X. Keep
+           the game's own slide positions and selector math unmodified. */
+        int32_t *x = (int32_t *)(ui + UI_OBJECT_X_OFFSET);
+        int32_t original = *x;
+        *x += BattleUiOffset(*(const uintptr_t *)ui, original);
+        bool previous = g_drawing_battle_ui;
+        g_drawing_battle_ui = true;
+        uint8_t result = g_original_ui_object_draw(object);
+        g_drawing_battle_ui = previous;
+        *x = original;
+        return result;
+    }
+    bool visible = *(const uint8_t *)(ui + UI_OBJECT_ENABLED_OFFSET) != 0 &&
+                   *(const uint8_t *)(ui + UI_OBJECT_VISIBLE_OFFSET) != 0;
     bool previous = g_suppress_ui_sprite;
-    g_suppress_ui_sprite = menu != 0 &&
+    g_suppress_ui_sprite = visible && menu != 0 &&
         ui == *(const uintptr_t *)(menu + SYSTEM_MENU_RETURN_MASK_OFFSET) &&
-        IsGraySystemMenuReturn(menu, renderer, scene) &&
-        *(const uint8_t *)(ui + UI_OBJECT_ENABLED_OFFSET) != 0 &&
-        *(const uint8_t *)(ui + UI_OBJECT_VISIBLE_OFFSET) != 0;
+        IsGraySystemMenuReturn(menu, renderer, scene);
+    if (g_widescreen && visible && !g_suppress_ui_sprite) ClearBattleHold();
     /* Keep the menu background while its elements slide outward. Suppress
        only FANIN pixels; switch to the gray map after menu destruction. */
     uint8_t result = g_original_ui_object_draw(object);
@@ -929,23 +1118,121 @@ static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
     return result;
 }
 
-static int __fastcall RuntimeUiSpriteBlit(void *resource, void *unused_edx, uintptr_t destination,
-                                         int32_t x, int32_t y, int32_t mode,
-                                         int32_t a6, int32_t a7, int32_t a8) {
-    if (g_suppress_ui_sprite) return 0;
-    if (g_ui_cursor_target == 0) {
-        return g_original_ui_sprite_blit(resource, unused_edx, destination, x, y, mode, a6, a7, a8);
+/* Rewards and level-ups overlay the same FLR draw as the battle. Keep
+   expanding it while the active slot is actually drawing its resource. */
+static bool IsBattleBackground(const void *resource, int *zoom) {
+    const uint8_t *manager = *(const uint8_t *const *)BATTLE_BACKGROUND_ADDRESS;
+    if (!manager || *(const uintptr_t *)manager != BATTLE_BACKGROUND_VTABLE) return false;
+    int slot = *(const int32_t *)(manager + BATTLE_BACKGROUND_ACTIVE_OFFSET);
+    if ((unsigned)slot >= 4) return false;
+    const uint8_t *const *slots = *(const uint8_t *const *const *)(manager + BATTLE_BACKGROUND_SLOTS_OFFSET);
+    if (!slots || !slots[slot]) return false;
+    const uint8_t *sprite = *(const uint8_t *const *)(slots[slot] + BATTLE_SLOT_SPRITE_OFFSET);
+    if (!sprite || *(const void *const *)(sprite + BATTLE_SPRITE_RESOURCE_OFFSET) != resource) return false;
+
+    const uint8_t *camera = *(const uint8_t *const *)BATTLE_CAMERA_ADDRESS;
+    if (!camera) return false;
+    *zoom = *(const int32_t *)(camera + BATTLE_CAMERA_ZOOM_OFFSET);
+    return true;
+}
+
+/* 0x426BA0 sets a 640-wide culling rectangle even when returning to 1x.
+   Keep the entire padded surface available; the camera crops the result. */
+static int __stdcall RuntimeBattleClip(int left, int top, int right, int bottom, int pitch, int height) {
+    if (pitch == WIDESCREEN_CLIENT_WIDTH + 128 && height == GAME_CLIENT_HEIGHT + 96 &&
+        *(const uintptr_t *)BATTLE_CAMERA_ADDRESS)
+        return g_original_battle_clip(0, 0, pitch, height, pitch, height);
+    return g_original_battle_clip(left, top, right, bottom, pitch, height);
+}
+
+static int __fastcall RuntimeBattleCamera(void *camera, void *edx) {
+    (void)edx;
+    if (camera && camera == *(void *const *)BATTLE_CAMERA_ADDRESS &&
+        ZoomBattleWorld(*(const uintptr_t *)RENDERER_GLOBAL_ADDRESS,
+                        *(const int32_t *)((const uint8_t *)camera + BATTLE_CAMERA_ZOOM_OFFSET))) return 1;
+    return g_original_battle_camera(camera);
+}
+
+/* Leave 0x42CF70 in charge of FBX playback, including repeated frames.
+   Only replace its draw, never enlarge the original 640x480 snapshot. */
+static void __cdecl RuntimeFragments(int width, int height, const uint8_t *data, const uint16_t *snapshot,
+                                     int pitch, int rows, uint16_t *target, int x, int y) {
+    const uint8_t *fbx = *(const uint8_t *const *)BATTLE_FBX_ADDRESS;
+    uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
+    if (!fbx || !fbx[BATTLE_FBX_ENABLED_OFFSET] || !fbx[BATTLE_FBX_PLAYING_OFFSET] ||
+        !DrawingBattleFrame(renderer)) {
+        ClearBattleHold();
+        g_original_fragments(width, height, data, snapshot, pitch, rows, target, x, y);
+        return;
     }
 
+    /* 0x42D0E0 reads the directory and pixel runs into one allocation.
+       Check the directory before dereferencing the current frame. */
+    const uint32_t *table = *(const uint32_t *const *)(fbx + BATTLE_FBX_TABLE_OFFSET);
+    uint32_t count = *(const uint32_t *)(fbx + BATTLE_FBX_COUNT_OFFSET);
+    uint32_t index = *(const uint32_t *)(fbx + BATTLE_FBX_INDEX_OFFSET);
+    if (width != GAME_CLIENT_WIDTH || height != GAME_CLIENT_HEIGHT || count > 4096 || index >= count) return;
+    size_t bytes = ReadableRegionSize(table);
+    size_t directory = (1 + 4 * count) * sizeof(*table);
+    if (directory > bytes || table[0] != count) return;
+    const uint32_t *frame = table + 1 + 4 * index;
+    if (frame != *(const uint32_t *const *)(fbx + BATTLE_FBX_FRAME_OFFSET) ||
+        frame[0] != GAME_CLIENT_WIDTH || frame[1] != GAME_CLIENT_HEIGHT ||
+        frame[3] < directory || frame[3] > bytes || frame[2] > bytes - frame[3] ||
+        frame[2] > 5 * GAME_CLIENT_WIDTH * GAME_CLIENT_HEIGHT ||
+        data != (const uint8_t *)table + frame[3]) return;
+    DrawBattleFragments(renderer, *(const uintptr_t *)CURRENT_MAP_SCENE_ADDRESS,
+                        data, frame[2], snapshot, target, pitch, rows, x, y);
+}
+
+static uint8_t BlitUiCursor(void *resource, uintptr_t destination, int x, int y, int mode, int a, int b, int c) {
     /* X/Y origin, stride, height, pixel pointer and format from sub_43EE90. */
+    if (!destination) return 0;
     uintptr_t target[6];
     memcpy(target, (const void *)destination, sizeof(target));
     if (target[2] != (uintptr_t)g_ui_cursor_stride || target[3] != (uintptr_t)g_ui_cursor_height ||
         target[4] != g_ui_cursor_target) return 0;
+    /* During startup the cursor's SF2 target can still have origin (0,0).
+       Its hotspot may be inside the viewport while a tile starts at y=-3.
+       Use the renderer's guard pixels, without changing the shared target. */
+    if (target[0] < 64 || target[1] < 48) {
+        uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
+        if (!renderer) return 0;
+        target[0] = *(const uint32_t *)(renderer + RENDERER_BORDER_X_OFFSET);
+        target[1] = *(const uint32_t *)(renderer + RENDERER_BORDER_Y_OFFSET);
+    }
+    if (target[2] < 128 || target[3] < 96 || target[0] < 64 || target[1] < 48 ||
+        target[0] > target[2] - 64 || target[1] > target[3] - 48) return 0;
+    if (g_display_mode == CASTLE_FULLSCREEN || g_cursor_lock)
+        return g_original_ui_sprite_blit(resource, NULL, (uintptr_t)target, x, y, mode, a, b, c);
     target[4] = (uintptr_t)WindowedCursorPixels(false);
-    g_original_ui_sprite_blit(resource, unused_edx, (uintptr_t)target, x, y, mode, a6, a7, a8);
+    g_original_ui_sprite_blit(resource, NULL, (uintptr_t)target, x, y, mode, a, b, c);
     target[4] = (uintptr_t)WindowedCursorPixels(true);
-    return g_original_ui_sprite_blit(resource, unused_edx, (uintptr_t)target, x, y, mode, a6, a7, a8);
+    return g_original_ui_sprite_blit(resource, NULL, (uintptr_t)target, x, y, mode, a, b, c);
+}
+
+static uint8_t __fastcall RuntimeUiSpriteBlit(void *resource, void *edx, uintptr_t destination,
+                                             int x, int y, int mode, int a, int b, int c) {
+    if (g_suppress_ui_sprite) return 0;
+    if (g_ui_cursor_target) return BlitUiCursor(resource, destination, x, y, mode, a, b, c);
+    if (g_widescreen && resource && destination == BATTLE_SPRITE_TARGET_ADDRESS) {
+        uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
+        int zoom;
+        if (!g_drawing_battle_ui && IsBattleBackground(resource, &zoom)) {
+            if (DrawBattleLayer(renderer, resource, destination, x, y, mode, a, b, c, zoom,
+                                g_original_ui_sprite_blit)) return 1;
+        } else if (DrawingBattleFrame(renderer)) {
+            /* The fade covers the whole frame even when its parent is centered. */
+            const char *path = (const char *)resource + BATTLE_SF2_PATH_OFFSET;
+            static const char fan_in[] = "fight\\other\\fanin.sf2", fan_out[] = "fight\\other\\fanout.sf2";
+            if (!_strnicmp(path, fan_in, sizeof(fan_in)) || !_strnicmp(path, fan_out, sizeof(fan_out)))
+                return BlitBattleSolid(resource, destination, mode, a, b, c, g_original_ui_sprite_blit);
+            if (!g_drawing_battle_ui) x += WIDESCREEN_SIDE_WIDTH;
+        } else {
+            ClearBattleHold();
+        }
+    }
+    return g_original_ui_sprite_blit(resource, edx, destination, x, y, mode, a, b, c);
 }
 
 static uint8_t __fastcall RuntimeSaveLoad(void *state, void *unused_edx, const char *path) {
@@ -959,22 +1246,25 @@ static void PrepareWidescreenFrame(void) {
     bool map_frame = InterlockedExchange(&g_map_frame, 0) != 0;
     bool map_suppressed = InterlockedExchange(&g_map_frame_suppressed, 0) != 0;
     uintptr_t scene = *(const uintptr_t *)CURRENT_MAP_SCENE_ADDRESS;
+    uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
     /* A suspended map can leave the draw queue entirely, so there may be no
        MapRenderHook call to mark the first battle/menu frame as suppressed. */
     if (!map_frame && !map_suppressed && scene != 0 &&
-        HasTransitionBackdrop(*(const uintptr_t *)RENDERER_GLOBAL_ADDRESS, scene) &&
+        HasTransitionBackdrop(renderer, scene) &&
         *(const uint8_t *)(scene + MAP_SCENE_RENDER_SUPPRESSED_OFFSET) != 0) {
         map_suppressed = true;
     }
     bool ordinary_menu = *(const uintptr_t *)ORDINARY_MENU_OBJECT_ADDRESS != 0;
     if (!map_frame && g_transition.awaiting_map_frame && g_transition.scene == scene &&
-        DrawTransitionBackdrop(*(const uintptr_t *)RENDERER_GLOBAL_ADDRESS, scene, g_transition.color)) {
+        DrawTransitionBackdrop(renderer, scene, g_transition.color)) {
         /* A menu can die after drawing has been scheduled. Hold its gray map
            through that upload; reverse the fade when a fresh map actually draws. */
         g_frame_layout.ordinary_menu_frame = true;
     }
-    UpdateCastleFrameLayout(&g_frame_layout, map_frame, map_suppressed, ordinary_menu,
-                            !g_frame_pacing || g_logic_updated);
+    bool updated = !g_frame_pacing || g_logic_updated;
+    UpdateCastleFrameLayout(&g_frame_layout, map_frame, map_suppressed, ordinary_menu, updated);
+    PrepareBattleBackdrop(renderer, !updated && !g_frame_layout.map_active && !g_frame_layout.ordinary_menu_frame);
+    FinishCommandPosition();
     g_logic_updated = false;
     if (!g_frame_layout.map_active && g_transition.phase == CASTLE_TRANSITION_NONE) {
         SetBackdropTransitionColor(0);
@@ -994,7 +1284,7 @@ static uint16_t *__cdecl RuntimeFrameCopy(int32_t source_width, int32_t source_h
         PrepareWidescreenFrame();
     }
     uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
-    if (!IsMapActive() &&
+    if (!IsMapActive() && !BattleFramePresented() &&
         renderer != 0 && conversion == 15 && destination_x == 0 && destination_y == 0 &&
         right == WIDESCREEN_CLIENT_WIDTH - 1 && bottom == GAME_CLIENT_HEIGHT - 1 &&
         (uintptr_t)source == *(const uintptr_t *)(renderer + RENDERER_PIXELS_OFFSET) &&
@@ -1071,32 +1361,32 @@ static HRESULT __fastcall RuntimePresent(void *renderer, void *unused_edx) {
 static void __fastcall RuntimeUiCursorDraw(void *input_manager, void *unused_edx) {
     (void)unused_edx;
     POINT *cursor = (POINT *)((uint8_t *)input_manager + UI_CURSOR_POSITION_OFFSET);
+    uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
     LONG x = cursor->x;
+    bool battle = g_widescreen && DrawingBattleFrame(renderer);
     bool map_coordinates = g_widescreen && IsCursorMapActive();
-    LONG width = map_coordinates ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
+    bool battle_shift = battle && !map_coordinates;
+    LONG width = map_coordinates || battle ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
+    LONG draw_x = battle_shift ? x + WIDESCREEN_SIDE_WIDTH : x;
     /* The fixed viewport's (-1, -1) sentinel can send the RLE blitter above its buffer. */
-    if (x < 0 || x >= width || cursor->y < 0 || cursor->y >= GAME_CLIENT_HEIGHT) return;
+    if (draw_x < 0 || draw_x >= width || cursor->y < 0 || cursor->y >= GAME_CLIENT_HEIGHT) return;
 
-    bool shift = g_widescreen && !map_coordinates &&
+    bool shift = battle_shift || (g_widescreen && !map_coordinates &&
         InterlockedCompareExchange(&g_map_frame, 0, 0) != 0 &&
-        *(const uintptr_t *)ORDINARY_MENU_OBJECT_ADDRESS == 0;
+        *(const uintptr_t *)ORDINARY_MENU_OBJECT_ADDRESS == 0);
     if (shift) cursor->x = x + WIDESCREEN_SIDE_WIDTH;
-    if (g_display_mode != CASTLE_FULLSCREEN && !g_cursor_lock) {
-        uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
-        if (BeginWindowedCursorFrame(renderer, cursor->x, cursor->y)) {
+    bool capture = g_display_mode != CASTLE_FULLSCREEN && !g_cursor_lock;
+    if (g_original_ui_cursor_draw && (!capture || BeginWindowedCursorFrame(renderer, cursor->x, cursor->y))) {
+        if (renderer && (capture || g_widescreen)) {
             g_ui_cursor_target = *(const uintptr_t *)(renderer + RENDERER_PIXELS_OFFSET);
             g_ui_cursor_stride = *(const int32_t *)(renderer + RENDERER_BUFFER_WIDTH_OFFSET);
             g_ui_cursor_height = *(const int32_t *)(renderer + RENDERER_BUFFER_HEIGHT_OFFSET);
-            if (g_ui_cursor_target != 0 && g_original_ui_cursor_draw != NULL) {
-                g_original_ui_cursor_draw(input_manager);
-                g_ui_cursor_target = 0;
-                EndWindowedCursorFrame();
-            } else {
-                g_ui_cursor_target = 0;
-            }
         }
-    } else if (g_original_ui_cursor_draw != NULL) {
-        g_original_ui_cursor_draw(input_manager);
+        if (!capture || g_ui_cursor_target) {
+            g_original_ui_cursor_draw(input_manager);
+            if (capture) EndWindowedCursorFrame();
+        }
+        g_ui_cursor_target = 0;
     }
     if (shift) cursor->x = x;
 }
@@ -1175,6 +1465,19 @@ static const uint8_t present_expected[] = {
 };
 
 static bool InstallTransitionHooks(void) {
+    static const uint8_t camera[] = {0x83, 0xEC, 0x20, 0x53, 0x55, 0x56, 0x8B, 0xF1};
+    static const uint8_t clip[] = {0x8B, 0x44, 0x24, 0x08, 0x8B, 0x4C, 0x24, 0x10};
+    static const uint8_t fragments[] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x53, 0x56, 0x57};
+    static const uint8_t hit_test[] = {0x8A, 0x41, 0x45, 0x84, 0xC0, 0x75, 0x03};
+    static const uint8_t set_position[] = {0x8B, 0x44, 0x24, 0x08, 0x8B, 0x4C, 0x24, 0x04, 0x50, 0x51};
+    static const uint8_t read_event[] = {0x8B, 0x81, 0x44, 0x02, 0x00, 0x00, 0x33, 0xD2};
+    static const uint8_t command_call[] = {0xE8, 0xEE, 0x1A, 0x02, 0x00};
+    static const uint8_t target_call[] = {0xE8, 0xB6, 0x7D, 0xFF, 0xFF};
+    if (memcmp((const void *)BATTLE_COMMAND_POSITION_CALL, command_call, sizeof(command_call)) ||
+        memcmp((const void *)BATTLE_TARGET_EVENT_CALL, target_call, sizeof(target_call))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
     static const uint8_t effect_expected[] = {0xA1, 0xE8, 0x8A, 0x46, 0x00, 0x56};
     static const uint8_t fade_out_expected[] = {0xA1, 0xE8, 0x8A, 0x46, 0x00, 0x48, 0x74, 0x08};
     static const uint8_t fade_in_expected[] = {0xA1, 0xE8, 0x8A, 0x46, 0x00, 0x48, 0x74, 0x32};
@@ -1197,6 +1500,12 @@ static bool InstallTransitionHooks(void) {
         CASTLE_HOOK(ORDINARY_MENU_RELEASE_FUNCTION_ADDRESS, menu_release_expected, RuntimeMenuRelease, &g_original_menu_release),
         CASTLE_HOOK(SYSTEM_MENU_RELEASE_FUNCTION_ADDRESS, system_menu_release_expected, RuntimeSystemMenuRelease, &g_original_system_menu_release),
         CASTLE_HOOK(UI_OBJECT_DRAW_FUNCTION_ADDRESS, ui_draw_expected, RuntimeUiObjectDraw, &g_original_ui_object_draw),
+        CASTLE_HOOK(UI_HIT_TEST_ADDRESS, hit_test, RuntimeUiHitTest, &g_original_ui_hit_test),
+        CASTLE_HOOK(UI_SET_POSITION_ADDRESS, set_position, RuntimeUiSetPosition, &g_original_ui_set_position),
+        CASTLE_HOOK(UI_READ_EVENT_ADDRESS, read_event, RuntimeUiReadEvent, &g_original_ui_read_event),
+        CASTLE_HOOK(BATTLE_CAMERA_DRAW_ADDRESS, camera, RuntimeBattleCamera, &g_original_battle_camera),
+        CASTLE_HOOK(BATTLE_CLIP_ADDRESS, clip, RuntimeBattleClip, &g_original_battle_clip),
+        CASTLE_HOOK(BATTLE_FRAGMENT_BLIT_ADDRESS, fragments, RuntimeFragments, &g_original_fragments),
         CASTLE_HOOK(UI_SPRITE_BLIT_FUNCTION_ADDRESS, ui_blit_expected, RuntimeUiSpriteBlit, &g_original_ui_sprite_blit),
         CASTLE_HOOK(SAVE_LOAD_FUNCTION_ADDRESS, save_load_expected, RuntimeSaveLoad, &g_original_save_load),
     };
@@ -1505,7 +1814,7 @@ static bool InstallDisplayHooks(void) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
-    if (g_display_mode != CASTLE_WINDOWED && !InstallSettlementClickHook()) return false;
+    if ((g_widescreen || g_display_mode != CASTLE_WINDOWED) && !InstallSettlementClickHook()) return false;
     if ((g_widescreen || (g_display_mode != CASTLE_FULLSCREEN && !g_cursor_lock)) &&
         !InstallGameHook(MAP_SPRITE_DRAW_FUNCTION_ADDRESS, map_sprite_draw_expected,
                          sizeof(map_sprite_draw_expected), HOOK_ADDRESS(RuntimeMapSpriteDraw),

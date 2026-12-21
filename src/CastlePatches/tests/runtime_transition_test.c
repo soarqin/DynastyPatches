@@ -5,6 +5,7 @@
 
 static struct {
     uintptr_t renderer, scene, state, system_menu, ordinary_menu, command, cursor_sprite;
+    uintptr_t background, fbx, camera_object, battle_menu, sprite_target[6];
     int32_t effect_state;
     int32_t camera[2];
     uintptr_t camera_target;
@@ -32,6 +33,16 @@ static int __cdecl TestEncounterInit(int enabled) {
 #define ENCOUNTER_INIT_FUNCTION_ADDRESS ((uintptr_t)TestEncounterInit)
 
 /* Only rebind globals; the runtime hook bodies and x86 object fields are real. */
+#undef BATTLE_BACKGROUND_ADDRESS
+#undef BATTLE_MENU_ADDRESS
+#define BATTLE_MENU_ADDRESS ((uintptr_t)&g_test_globals.battle_menu)
+#undef BATTLE_FBX_ADDRESS
+#undef BATTLE_CAMERA_ADDRESS
+#undef BATTLE_SPRITE_TARGET_ADDRESS
+#define BATTLE_BACKGROUND_ADDRESS ((uintptr_t)&g_test_globals.background)
+#define BATTLE_FBX_ADDRESS ((uintptr_t)&g_test_globals.fbx)
+#define BATTLE_CAMERA_ADDRESS ((uintptr_t)&g_test_globals.camera_object)
+#define BATTLE_SPRITE_TARGET_ADDRESS ((uintptr_t)g_test_globals.sprite_target)
 #undef RENDERER_GLOBAL_ADDRESS
 #undef CURRENT_MAP_SCENE_ADDRESS
 #undef GAME_STATE_OBJECT_ADDRESS
@@ -221,7 +232,7 @@ static uint16_t MenuBackgroundPixel(size_t x, size_t y) {
     return (uint16_t)((0x0315u + x * 7u + y * 11u) & 0x7FFFu);
 }
 
-static int __fastcall TestSpriteBlit(void *sprite, void *unused_edx, uintptr_t destination,
+static uint8_t __fastcall TestSpriteBlit(void *sprite, void *unused_edx, uintptr_t destination,
                                      int32_t x, int32_t y, int32_t mode,
                                      int32_t a6, int32_t a7, int32_t a8) {
     (void)unused_edx; (void)destination; (void)x; (void)y; (void)mode;
@@ -359,6 +370,350 @@ static void CheckMenuFrame(bool rgb565) {
             REQUIRE(g_test_output[y][x] == expected);
         }
     }
+}
+
+static int g_layer_draws, g_battle_blits, g_battle_blit_x, g_first_blit_x;
+static bool g_fail_layer;
+
+/* Each decoded pixel records its original column and row. */
+static uint8_t __fastcall TestBattleBlit(void *resource, void *edx, uintptr_t destination,
+                                     int x, int y, int mode, int a, int b, int c) {
+    (void)resource; (void)edx; (void)mode; (void)a; (void)b; (void)c;
+    if (destination == BATTLE_SPRITE_TARGET_ADDRESS) {
+        if (g_battle_blits == 0) g_first_blit_x = x;
+        ++g_battle_blits;
+        g_battle_blit_x = x;
+        ClearVisibleMap(0x1234);
+        g_test_map[BORDER_Y][BORDER_X] = g_test_map[BORDER_Y][BORDER_X + 639] = 0x7FFF;
+        return 1;
+    }
+    const uintptr_t *target = (const uintptr_t *)destination;
+    REQUIRE(target[0] == 64 && target[1] == 48 && target[3] == 576);
+    REQUIRE(target[4] != (uintptr_t)g_test_map && x == 0 && target[2] == 1024 && mode == 0);
+    ++g_layer_draws;
+    if (g_fail_layer) return 0;
+    for (int j = 0; j < 480; ++j) {
+        uint16_t *row = (uint16_t *)target[4] + (j + 48) * target[2] + 64;
+        for (int i = 0; i < 800; ++i) {
+            REQUIRE(row[i] == 0);
+            row[i] = (uint16_t)(i - x + j - y);
+        }
+    }
+    return 1;
+}
+
+static uint16_t *__cdecl TestWideUpload(int32_t stride, int32_t height, const uint16_t *source,
+                                        int32_t x, int32_t y, int32_t width, int32_t rows, uint16_t *dest,
+                                        int32_t dx, int32_t dy, int32_t right, int32_t bottom,
+                                        int32_t pitch, int32_t conversion) {
+    REQUIRE(BattleFramePresented() && stride == PITCH && height == HEIGHT);
+    REQUIRE(dx == 0 && dy == 0 && right == width - 1 && bottom == rows - 1 && conversion == 15);
+    for (int j = 0; j < rows; ++j)
+        memcpy((uint8_t *)dest + j * pitch, source + (j + y) * stride + x, width * sizeof(uint16_t));
+    return dest;
+}
+
+static void UploadBattle(bool updated, int left, int right, int shift) {
+    g_original_frame_copy = TestWideUpload;
+    g_logic_updated = updated;
+    g_frame_upload_prepared = 0;
+    REQUIRE(RuntimeFrameCopy(PITCH, HEIGHT, &g_test_map[0][0], BORDER_X, BORDER_Y, 864, 480,
+                             &g_test_output[0][0], 0, 0, 863, 479, 1728, 15) == &g_test_output[0][0]);
+    REQUIRE(!IsMapActive() && !IsCursorMapActive());
+    REQUIRE(BattleFramePresented() == (left >= 0));
+    for (int y = 0; y < 480; ++y) {
+        uint16_t *row = g_test_output[y];
+        if (left < 0) {
+            REQUIRE(!memcmp(row + SIDE, g_test_map[BORDER_Y + y] + BORDER_X, 640 * sizeof(uint16_t)));
+            REQUIRE(row[0] == GrayPixel(g_test_original[BORDER_Y + y][BORDER_X], true));
+            REQUIRE(row[863] == GrayPixel(g_test_original[BORDER_Y + y][BORDER_X + 863], true));
+        } else {
+            REQUIRE(row[0] == left + y && row[863] == right + y);
+            for (int i = 0; i < GAME_CLIENT_WIDTH; ++i)
+                REQUIRE(row[SIDE + i] == 80 + i + y + 60 - shift);
+            REQUIRE(row[111] == 79 + 60 + y - shift && row[752] == 720 + 60 + y - shift);
+            for (int i = 1; i < SIDE; ++i) {
+                REQUIRE(row[i] >= row[i - 1] && row[i] <= row[i - 1] + 1);
+                REQUIRE(row[752 + i] >= row[751 + i] && row[752 + i] <= row[751 + i] + 1);
+            }
+        }
+    }
+}
+
+static uint8_t __fastcall ReadPanelX(void *panel);
+static void TestBattleUi(void *sf2);
+static void TestSettlementPanels(void *sf2);
+
+static int __stdcall TestBattleClip(int left, int top, int right, int bottom, int pitch, int height) {
+    if (pitch == PITCH)
+        REQUIRE(!left && !top && right == PITCH && bottom == HEIGHT);
+    else
+        REQUIRE(left == 160 && top == 120 && right == 480 && bottom == 360);
+    return height;
+}
+
+static void TestBattleCamera(uint8_t *sf2, uint8_t *camera) {
+    g_original_battle_clip = TestBattleClip;
+    REQUIRE(RuntimeBattleClip(160, 120, 480, 360, PITCH, HEIGHT) == HEIGHT);
+    REQUIRE(RuntimeBattleClip(160, 120, 480, 360, 768, HEIGHT) == HEIGHT);
+    int32_t *zoom = (int32_t *)(camera + BATTLE_CAMERA_ZOOM_OFFSET);
+    *zoom = 320;
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    uint8_t effect[0x134] = {0};
+    RuntimeUiSpriteBlit(effect, NULL, BATTLE_SPRITE_TARGET_ADDRESS, 23, 14, 0, 0, 0, 0);
+    REQUIRE(g_battle_blit_x == SIDE + 23);
+    for (int y = 0; y < 480; ++y)
+        for (int x = 0; x < 864; ++x)
+            g_test_map[BORDER_Y + y][BORDER_X + x] = (uint16_t)(x + y * 113);
+    REQUIRE(RuntimeBattleCamera(camera, NULL));
+    REQUIRE(DrawingBattleFrame(g_test_globals.renderer));
+    for (int y = 0; y < 480; ++y) {
+        uint16_t *row = g_test_map[BORDER_Y + y] + BORDER_X;
+        for (int x = 0; x < 864; ++x)
+            REQUIRE(row[x] == (216 + x / 2) + (120 + y / 2) * 113);
+        REQUIRE(row[-1] == g_test_original[BORDER_Y + y][BORDER_X - 1]);
+        REQUIRE(row[864] == g_test_original[BORDER_Y + y][BORDER_X + 864]);
+    }
+    REQUIRE(!ZoomBattleWorld(g_test_globals.renderer, 0));
+    REQUIRE(!ZoomBattleWorld(g_test_globals.renderer, 640));
+    PrepareBattleBackdrop(g_test_globals.renderer, false);
+
+    /* The target of EFF3065 can be 219 pixels off center. Both extremes
+       must be covered even though a 280 zoom crops just 189 columns. */
+    *zoom = 280;
+    for (int shift = -219; shift <= 219; shift += 438) {
+        RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80 + shift, -60, 0, 0, 0, 0);
+        REQUIRE(RuntimeBattleCamera(camera, NULL));
+        for (int y = 0; y < 480; ++y) {
+            uint16_t *row = g_test_map[BORDER_Y + y] + BORDER_X;
+            REQUIRE(row[0] && row[863]);
+            REQUIRE(row[432] == 400 - shift + 60 + 105 + y * 270 / 480);
+        }
+        PrepareBattleBackdrop(g_test_globals.renderer, false);
+    }
+    *zoom = 0;
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, 720, -60, 0, 0, 0, 0);
+    REQUIRE(!g_test_map[BORDER_Y][BORDER_X + 863]);
+    g_drawing_battle_ui = true;
+    RuntimeUiSpriteBlit(effect, NULL, BATTLE_SPRITE_TARGET_ADDRESS, 759, 100, 0, 0, 0, 0);
+    REQUIRE(g_battle_blit_x == 759);
+    memcpy(effect + BATTLE_SF2_PATH_OFFSET, "FIGHT\\Other\\FANIN.SF2", sizeof("FIGHT\\Other\\FANIN.SF2"));
+    g_battle_blits = 0;
+    RuntimeUiSpriteBlit(effect, NULL, BATTLE_SPRITE_TARGET_ADDRESS, SIDE, 0, 1, 8, 0, 0);
+    REQUIRE(g_battle_blits == 2 && g_first_blit_x == 640 && g_battle_blit_x == 0);
+    RuntimeUiSpriteBlit(effect, NULL, BATTLE_SPRITE_TARGET_ADDRESS, SIDE, 0, 0, 0, 0, 0);
+    g_drawing_battle_ui = false;
+    PrepareBattleBackdrop(g_test_globals.renderer, false);
+    PrepareBattleBackdrop(g_test_globals.renderer, false);
+    ClearVisibleMap(0x0421);
+    /* Hidden UI objects must not clear the post-fade hold; a visible non-wide
+       screen (such as Game Over) must clear it and center its 640x480 content. */
+    uint8_t ui[0x580] = {0};
+    g_original_ui_object_draw = ReadPanelX;
+    REQUIRE(RuntimeUiObjectDraw(ui, NULL) == 42);
+    REQUIRE(ComposeFixedFrame(g_test_globals.renderer, g_test_globals.scene, g_test_output, 1728));
+    REQUIRE(g_test_output[0][0] == 0x0421 && g_test_output[479][863] == 0x0421);
+    ui[UI_OBJECT_ENABLED_OFFSET] = ui[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    REQUIRE(RuntimeUiObjectDraw(ui, NULL) == 42);
+    REQUIRE(ComposeFixedFrame(g_test_globals.renderer, g_test_globals.scene, g_test_output, 1728));
+    REQUIRE(g_test_output[0][SIDE] == 0x0421 &&
+            g_test_output[0][0] == GrayPixel(g_test_original[BORDER_Y][BORDER_X], true));
+}
+
+static int g_original_fragment_draws;
+
+static void __cdecl TestOriginalFragments(int width, int height, const uint8_t *data, const uint16_t *snapshot,
+                                         int pitch, int rows, uint16_t *target, int x, int y) {
+    (void)width; (void)height; (void)data; (void)snapshot; (void)pitch;
+    (void)rows; (void)target; (void)x; (void)y;
+    ++g_original_fragment_draws;
+}
+
+static void TestBattleFragments(uint8_t *sf2, uint8_t *fbx) {
+    enum { SIZE = 480 * 10 * 5 };
+    static uint32_t table[5 + SIZE / 4] = {1, 640, 480, SIZE, 20};
+    uint8_t *data = (uint8_t *)(table + 5);
+    for (uint32_t i = 0; i < 480 * 10; ++i) {
+        data[i * 5] = 63;
+        uint32_t index = 64 * i;
+        memcpy(data + i * 5 + 1, &index, sizeof(index));
+    }
+    SetTestPointer(fbx, BATTLE_FBX_TABLE_OFFSET, table);
+    SetTestPointer(fbx, BATTLE_FBX_FRAME_OFFSET, table + 1);
+    *(uint32_t *)(fbx + BATTLE_FBX_COUNT_OFFSET) = 1;
+    fbx[BATTLE_FBX_PLAYING_OFFSET] = 1;
+    g_original_fragments = TestOriginalFragments;
+    g_original_fragment_draws = 0;
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    /* A wide battle must not forward corrupt frame metadata or a mismatched
+       target to the original decoder, which has no stream length argument. */
+    ClearVisibleMap(0x1234);
+    RuntimeFragments(640, 480, data, &g_test_original[0][0], PITCH - 1, HEIGHT, &g_test_map[0][0], BORDER_X, BORDER_Y);
+    REQUIRE(!g_original_fragment_draws);
+    table[0] = 2;
+    RuntimeFragments(640, 480, data, &g_test_original[0][0], PITCH, HEIGHT, &g_test_map[0][0], BORDER_X, BORDER_Y);
+    REQUIRE(g_test_map[BORDER_Y][BORDER_X] == 0x1234 && !g_original_fragment_draws);
+    table[0] = 1;
+    RuntimeFragments(640, 480, data, &g_test_original[0][0], PITCH, HEIGHT, &g_test_map[0][0], BORDER_X, BORDER_Y);
+    for (int y = 0; y < 480; ++y)
+        REQUIRE(!memcmp(g_test_map[BORDER_Y + y] + BORDER_X, g_test_original[BORDER_Y + y] + BORDER_X,
+                        864 * sizeof(uint16_t)));
+
+    /* No map snapshot. Leave holes and invalid indices over the battle.
+       A truncated second row must leave that whole row untouched. */
+    static const uint8_t runs[] = {
+        0x7F, 0xFF, 9, 0, 0, 0, 0x81, 5, 0, 0, 0, 6, 0, 0, 0, 0x3D, 255, 255, 255, 255,
+        0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x80, 0
+    };
+    ClearVisibleMap(0x1234);
+    DrawBattleFragments(g_test_globals.renderer, 0, runs, sizeof(runs), &g_test_original[0][0],
+                        &g_test_map[0][0], PITCH, HEIGHT, BORDER_X, BORDER_Y);
+    uint16_t *row = g_test_map[BORDER_Y] + BORDER_X;
+    REQUIRE(row[86] == 0x1234 && row[87] == g_test_original[0][9]);
+    REQUIRE(row[173] == g_test_original[0][5] && row[175] == g_test_original[0][6]);
+    REQUIRE(row[176] == 0x1234 && row[863] == 0x1234 && row[PITCH] == 0x1234);
+    fbx[BATTLE_FBX_PLAYING_OFFSET] = 0;
+    PrepareBattleBackdrop(g_test_globals.renderer, false);
+    HoldBattleEntry();
+    RuntimeFragments(640, 480, data, &g_test_original[0][0], PITCH, HEIGHT, &g_test_map[0][0], BORDER_X, BORDER_Y);
+    REQUIRE(g_original_fragment_draws == 1);
+    REQUIRE(ComposeFixedFrame(g_test_globals.renderer, g_test_globals.scene, g_test_output, 1728));
+    REQUIRE(g_test_output[0][0] == GrayPixel(g_test_original[BORDER_Y][BORDER_X], true));
+}
+
+static void TestBattleBackdrop(void) {
+    Setup(true);
+    g_widescreen = g_frame_pacing = true;
+    g_test_scene[MAP_SCENE_RENDER_SUPPRESSED_OFFSET] = 1;
+    uint8_t manager[0x3A4] = {0}, slot[0x24] = {0}, sprite[0x364] = {0}, sf2[0x134] = {0};
+    uint8_t fbx[0x258] = {0}, camera[0x294] = {0};
+    const uint8_t *slots[4] = {slot, NULL, NULL, slot};
+    uint8_t header[12] = {0};
+    header[7] = 64;
+    header[9] = 48;
+    uint32_t layer[] = {0x000D000D, 800, 600}, next[] = {0x000D000D, 800, 596};
+    *(uintptr_t *)manager = BATTLE_BACKGROUND_VTABLE;
+    SetTestPointer(manager, BATTLE_BACKGROUND_SLOTS_OFFSET, slots);
+    SetTestPointer(slot, BATTLE_SLOT_SPRITE_OFFSET, sprite);
+    SetTestPointer(sprite, BATTLE_SPRITE_RESOURCE_OFFSET, sf2);
+    SetTestPointer(sf2, BATTLE_SF2_HEADER_OFFSET, header);
+    SetTestPointer(sf2, BATTLE_SF2_LAYER_OFFSET, layer);
+    sf2[BATTLE_SF2_BACKGROUND_OFFSET] = 1;
+    memcpy(sf2 + BATTLE_SF2_PATH_OFFSET, "FIGHT\\flr\\flr6001.sf2", sizeof("FIGHT\\flr\\flr6001.sf2"));
+    g_test_globals.background = (uintptr_t)manager;
+    g_test_globals.fbx = (uintptr_t)fbx;
+    g_test_globals.camera_object = (uintptr_t)camera;
+    uintptr_t target[] = {64, 48, PITCH, HEIGHT, (uintptr_t)g_test_map, 16};
+    memcpy(g_test_globals.sprite_target, target, sizeof(target));
+    g_original_ui_sprite_blit = TestBattleBlit;
+    g_layer_draws = 0;
+    HoldBattleEntry();
+    ClearVisibleMap(0);
+    REQUIRE(ComposeFixedFrame(g_test_globals.renderer, g_test_globals.scene, g_test_output, 1728));
+    for (int y = 0; y < 480; ++y)
+        REQUIRE(!memcmp(g_test_output[y], g_test_original[y + BORDER_Y] + BORDER_X, sizeof(g_test_output[y])));
+    /* An empty-background battle (e.g. group 201) never calls DrawBattleLayer;
+       its first non-wide framebuffer sprite must release HOLD_MAP. */
+    uint8_t actor_sprite[0x134] = {0};
+    RuntimeUiSpriteBlit(actor_sprite, NULL, BATTLE_SPRITE_TARGET_ADDRESS, 0, 0, 0, 0, 0, 0);
+    REQUIRE(ComposeFixedFrame(g_test_globals.renderer, g_test_globals.scene, g_test_output, 1728));
+    REQUIRE(g_test_output[0][0] == GrayPixel(g_test_original[BORDER_Y][BORDER_X], true));
+    REQUIRE(g_test_output[0][SIDE] == 0x7FFF);
+    HoldBattleEntry();
+    fbx[BATTLE_FBX_ENABLED_OFFSET] = 1;
+    fbx[BATTLE_FBX_PLAYING_OFFSET] = 1;
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    UploadBattle(true, 16 + 60, 783 + 60, 0);
+    REQUIRE(g_layer_draws == 1);
+    fbx[BATTLE_FBX_PLAYING_OFFSET] = 0;
+    UploadBattle(false, 16 + 60, 783 + 60, 0);
+    REQUIRE(g_layer_draws == 1);
+    /* A skipped logic tick cannot reuse the layout on a new surface. */
+    SetTestPointer(g_test_renderer, RENDERER_PIXELS_OFFSET, g_test_original);
+    PrepareBattleBackdrop(g_test_globals.renderer, true);
+    REQUIRE(!BattleFramePresented());
+    SetTestPointer(g_test_renderer, RENDERER_PIXELS_OFFSET, g_test_map);
+    SetTestPointer(sf2, BATTLE_SF2_LAYER_OFFSET, next);
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    UploadBattle(true, 16 + 60, 783 + 60, 0);
+    REQUIRE(g_layer_draws == 2);
+    UploadBattle(true, -1, -1, 0);
+    manager[BATTLE_BACKGROUND_ACTIVE_OFFSET] = 3;
+    memcpy(sf2 + BATTLE_SF2_PATH_OFFSET, "FIGHT\\FLR\\FLR7043.SF2", sizeof("FIGHT\\FLR\\FLR7043.SF2"));
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    UploadBattle(true, 57 + 60, 783 + 60, 0);
+    TestSettlementPanels(sf2);
+    manager[BATTLE_BACKGROUND_ACTIVE_OFFSET] = 1; /* empty slot */
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    UploadBattle(true, -1, -1, 0);
+    manager[BATTLE_BACKGROUND_ACTIVE_OFFSET] = 0;
+    /* A failed draw after an accepted layer in the same frame must
+       discard the first layer's wide layout, even on a skipped tick. */
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    REQUIRE(DrawingBattleFrame(g_test_globals.renderer));
+    g_fail_layer = true;
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    REQUIRE(!DrawingBattleFrame(g_test_globals.renderer));
+    UploadBattle(false, -1, -1, 0);
+    g_fail_layer = false;
+    for (int shift = -8; shift <= 8; shift += 8) {
+        RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80 + shift, -60, 0, 0, 0, 0);
+        UploadBattle(true, 57 + 60, 783 + 60, shift);
+    }
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -660, 0, 0, 0, 0);
+    REQUIRE(DrawingBattleFrame(g_test_globals.renderer));
+    REQUIRE(!g_test_map[BORDER_Y][BORDER_X] && !g_test_map[BORDER_Y + 479][BORDER_X + 863]);
+    PrepareBattleBackdrop(g_test_globals.renderer, false);
+    next[1] = 640;
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    UploadBattle(true, -1, -1, 0);
+    next[1] = 800;
+    TestBattleCamera(sf2, camera);
+    TestBattleFragments(sf2, fbx);
+    slots[1] = slot;
+    manager[BATTLE_BACKGROUND_ACTIVE_OFFSET] = 1;
+    sf2[BATTLE_SF2_BACKGROUND_OFFSET] = 0;
+    memcpy(sf2 + BATTLE_SF2_PATH_OFFSET, "FIGHT\\FLR\\FLR2442.SF2", sizeof("FIGHT\\FLR\\FLR2442.SF2"));
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -94, -75, 0, 0, 0, 0);
+    uint16_t *row = g_test_map[BORDER_Y] + BORDER_X;
+    REQUIRE(row[0] && row[112] == 94 + 75 && row[863] == 783 + 75);
+    PrepareBattleBackdrop(g_test_globals.renderer, false);
+    slots[2] = slot;
+    manager[BATTLE_BACKGROUND_ACTIVE_OFFSET] = 2;
+    memcpy(sf2 + BATTLE_SF2_PATH_OFFSET, "FIGHT\\FLR\\FLR0025.SF2", sizeof("FIGHT\\FLR\\FLR0025.SF2"));
+    /* An equal mix of source column 80 + 60 and white in both pixel formats. */
+    for (int format = 15; format <= 16; ++format) {
+        *(uint32_t *)(g_test_renderer + RENDERER_PIXEL_FORMAT_OFFSET) = format;
+        g_test_globals.sprite_target[5] = format;
+        ClearVisibleMap(format == 15 ? 0x7FFF : 0xFFFF);
+        RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 1, 8, 0, 0);
+        REQUIRE(row[SIDE] == (format == 15 ? 0x3E35 : 0x7C35));
+        REQUIRE(row[0] != row[SIDE] && row[863] != row[SIDE]);
+        PrepareBattleBackdrop(g_test_globals.renderer, false);
+    }
+    uint32_t flash[] = {0x000A000A, 640, 480};
+    SetTestPointer(sf2, BATTLE_SF2_LAYER_OFFSET, flash);
+    memcpy(sf2 + BATTLE_SF2_PATH_OFFSET, "FIGHT\\FLR\\FLR0020.SF2", sizeof("FIGHT\\FLR\\FLR0020.SF2"));
+    /* FLR0020 with background clear enabled must fall back instead of wiping the right strip. */
+    sf2[BATTLE_SF2_BACKGROUND_OFFSET] = 1;
+    g_battle_blits = 0;
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, 0, 0, 1, 4, 0, 0);
+    REQUIRE(g_battle_blits == 1 && !DrawingBattleFrame(g_test_globals.renderer));
+    sf2[BATTLE_SF2_BACKGROUND_OFFSET] = 0;
+    g_battle_blits = 0;
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, 0, 0, 1, 4, 0, 0);
+    REQUIRE(g_battle_blits == 2 && g_first_blit_x == 640 && g_battle_blit_x == 0);
+    PrepareBattleBackdrop(g_test_globals.renderer, false);
+    PrepareBattleBackdrop(g_test_globals.renderer, false);
+    manager[BATTLE_BACKGROUND_ACTIVE_OFFSET] = 0;
+    sf2[BATTLE_SF2_BACKGROUND_OFFSET] = 1;
+    SetTestPointer(sf2, BATTLE_SF2_LAYER_OFFSET, next);
+    memcpy(sf2 + BATTLE_SF2_PATH_OFFSET, "FIGHT\\FLR\\FLR7043.SF2", sizeof("FIGHT\\FLR\\FLR7043.SF2"));
+    TestBattleUi(sf2);
+    g_original_frame_copy = NULL;
+    g_test_globals.background = 0;
+    g_test_globals.camera_object = g_test_globals.fbx = 0;
+    g_widescreen = g_frame_pacing = false;
 }
 
 static void TestSystemMenuReturn(bool rgb565, bool paced) {
@@ -982,6 +1337,215 @@ static const struct { uint32_t scale2; LONG width, wide_width, height; } sizes[]
     {5, 1600, 2144, 1200}, {6, 1920, 2560, 1440}, {7, 1440, 1920, 1080},
 };
 
+static int g_drawn_panel_x;
+
+static uint8_t __fastcall ReadPanelX(void *panel) {
+    g_drawn_panel_x = *(int32_t *)((uint8_t *)panel + UI_OBJECT_X_OFFSET);
+    return 42;
+}
+
+static void CheckPanel(uint8_t *panel, uintptr_t vtable, int x, int expected) {
+    *(uintptr_t *)panel = vtable;
+    *(int32_t *)(panel + UI_OBJECT_X_OFFSET) = x;
+    REQUIRE(RuntimeUiObjectDraw(panel, NULL) == 42);
+    REQUIRE(g_drawn_panel_x == expected && *(int32_t *)(panel + UI_OBJECT_X_OFFSET) == x);
+}
+
+static void TestSettlementPanels(void *sf2) {
+    uint8_t loot[0x580] = {0}, level[0x580] = {0};
+    /* Both pages can be visible during the handoff to the level-up screen. */
+    static const uint8_t visible[][2] = {{1, 0}, {1, 1}, {0, 1}};
+    g_original_ui_object_draw = ReadPanelX;
+    for (size_t i = 0; i < _countof(visible); ++i) {
+        loot[UI_OBJECT_ENABLED_OFFSET] = loot[UI_OBJECT_VISIBLE_OFFSET] = visible[i][0];
+        level[UI_OBJECT_ENABLED_OFFSET] = level[UI_OBJECT_VISIBLE_OFFSET] = visible[i][1];
+        RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+        if (visible[i][0]) CheckPanel(loot, 0, 90, 90 + SIDE);
+        if (visible[i][1]) CheckPanel(level, 0, 90, 90 + SIDE);
+        const uint16_t *row = g_test_map[BORDER_Y] + BORDER_X;
+        REQUIRE(row[0] == 57 + 60 && row[863] == 783 + 60);
+        REQUIRE(row[SIDE] == 140 && row[SIDE + 639] == 779);
+        g_logic_updated = true;
+        PrepareWidescreenFrame();
+        REQUIRE(BattleFramePresented());
+        PrepareWidescreenFrame(); /* Hold the same layout between logic updates. */
+        REQUIRE(BattleFramePresented());
+    }
+}
+
+static uint8_t __fastcall HitCommand(void *button) {
+    POINT p;
+    REQUIRE(RuntimeGetCursorPos(&p));
+    int top = *(int *)((uint8_t *)button + 56);
+    return p.x >= 548 && p.x <= 638 && p.y >= top && p.y <= top + 30;
+}
+
+static uint8_t __stdcall SetTestPosition(int x, int y) {
+    return RuntimeSetCursorPos(x, y) != FALSE;
+}
+
+static int __fastcall ClickMask(void *button) {
+    return RuntimeUiHitTest(button, NULL);
+}
+
+static uint8_t __fastcall CheckCursorTarget(void *sprite, void *edx, uintptr_t destination,
+                                       int x, int y, int mode, int a, int b, int c) {
+    (void)sprite; (void)edx; (void)mode; (void)a; (void)b; (void)c;
+    const uintptr_t *target = (const uintptr_t *)destination;
+    REQUIRE(target[0] == BORDER_X && target[1] == BORDER_Y && target[4] == (uintptr_t)g_test_map);
+    REQUIRE(x == 684 && y == -3);
+    return 1;
+}
+
+static void __fastcall DrawStartupCursor(void *input) {
+    TestDrawCursor(input);
+    REQUIRE(RuntimeUiSpriteBlit(NULL, NULL, BATTLE_SPRITE_TARGET_ADDRESS, 684, -3, 0, 0, 0, 0));
+}
+
+static void TestBattleUi(void *sf2) {
+    uint8_t panel[0x600] = {0}, commands[0x5A8] = {0}, buttons[6][0x48] = {0}, mask[0x48] = {0};
+    g_test_globals.battle_menu = (uintptr_t)panel;
+    SetTestPointer(panel, BATTLE_COMMAND_MENU_OFFSET, commands);
+    *(uintptr_t *)commands = BATTLE_COMMAND_VTABLE;
+    for (int i = 0; i < 6; ++i) {
+        SetTestPointer(commands, BATTLE_COMMAND_BUTTONS_OFFSET + i * 4, buttons[i]);
+        *(int *)(buttons[i] + 56) = 125 + 31 * i;
+    }
+    *(int *)(mask + UI_BUTTON_WIDTH_OFFSET) = 640;
+    *(int *)(mask + UI_BUTTON_HEIGHT_OFFSET) = 480;
+    mask[UI_BUTTON_ENABLED_OFFSET] = 1;
+    HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1920, 1080,
+                                  NULL, NULL, GetModuleHandleW(NULL), NULL);
+    REQUIRE(window);
+    WriteRuntimeWindow(window);
+    g_display_mode = CASTLE_WINDOWED;
+    g_cursor_lock = true;
+    g_original_get_cursor_pos = ReadTestScreenCursor;
+    g_original_set_cursor_pos = WriteTestScreenCursor;
+    g_original_ui_set_position = SetTestPosition;
+    g_original_ui_hit_test = HitCommand;
+    g_original_ui_object_draw = ReadPanelX;
+    g_original_ui_cursor_draw = TestDrawCursor;
+    /* Deferring auto-position must work even while IsMapActive() is still true. */
+    g_map_active = 1;
+    REQUIRE(SetUiPosition(BATTLE_COMMAND_POSITION_CALL + 5, 620, 140));
+    REQUIRE(g_test_screen_cursor.x == 1627);
+    g_map_active = 0;
+
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    CheckPanel(panel, BATTLE_DIAL_VTABLE, 0, 224);
+    CheckPanel(panel, BATTLE_COMMAND_VTABLE, 0, 224);
+    CheckPanel(panel, 0, 5, SIDE + 5);
+    CheckPanel(panel, BATTLE_INSPECT_VTABLE, -400, -400);
+    CheckPanel(panel, 0, 260, 372);
+    CheckPanel(panel, 0, -300, -300);
+    CheckPanel(panel, 0, 700, 924);
+    /* Off-screen slide interpolation must be strictly monotonic with no jump. */
+    int prev = -501;
+    for (int sx = -500; sx <= 800; ++sx) {
+        int drawn = sx + BattleUiOffset(0, sx);
+        REQUIRE(drawn > prev && drawn - prev <= 3);
+        prev = drawn;
+    }
+    uint16_t *row = &g_test_map[BORDER_Y][BORDER_X];
+    REQUIRE(row[111] == 139 && row[112] == 140 && row[751] == 779 && row[752] == 780);
+    TestCursorInput cursor = {0};
+    CheckCursorDraw(&cursor, -112, 0, 0);
+    CheckCursorDraw(&cursor, -1, 0, 111);
+    CheckCursorDraw(&cursor, -1, -1, -1);
+    CheckCursorDraw(&cursor, 751, 479, 863);
+    CheckCursorDraw(&cursor, 752, 479, -1);
+    /* First battle frame straight from wide map already carries [0, 864) cursor coords. */
+    g_cursor_map_active = 1;
+    CheckCursorDraw(&cursor, 760, 100, 760);
+    CheckCursorDraw(&cursor, 863, 479, 863);
+    g_cursor_map_active = 0;
+    g_logic_updated = true;
+    PrepareWidescreenFrame();
+    REQUIRE(BattleFramePresented() && g_test_screen_cursor.x == 1878);
+    REQUIRE(RuntimeUiHitTest(buttons[0], NULL));
+    for (size_t i = 0; i < _countof(sizes); ++i) {
+        RECT view = {-15, 5, sizes[i].wide_width - 15, sizes[i].height + 5};
+        for (int x = -SIDE; x < GAME_CLIENT_WIDTH + SIDE; ++x)
+            REQUIRE(BattleCursorX(view, BattleOutputX(view, x)) == x);
+    }
+    /* A 4:3 viewport has zero-width side strips; BattleOutputX stays inside it. */
+    RECT square = {10, 20, 650, 500};
+    REQUIRE(BattleOutputX(square, -SIDE) == 10 && BattleOutputX(square, GAME_CLIENT_WIDTH) == 649);
+    REQUIRE(!RuntimeUiHitTest(NULL, NULL));
+    for (int i = 0; i < 6; ++i) {
+        REQUIRE(RuntimeSetCursorPos(585, 140 + 31 * i));
+        REQUIRE(!RuntimeUiHitTest(buttons[i], NULL)); /* old position */
+        REQUIRE(RuntimeSetCursorPos(585 + SIDE, 140 + 31 * i));
+        for (int j = 0; j < 6; ++j)
+            REQUIRE(RuntimeUiHitTest(buttons[j], NULL) == (i == j));
+        POINT point;
+        REQUIRE(RuntimeGetCursorPos(&point) && point.x == 585 + SIDE);
+    }
+    REQUIRE(RuntimeSetCursorPos(-110, 0) && RuntimeUiHitTest(mask, NULL));
+    /* Settlement uses the same 640x480 mask as cancel controls, but only
+       a left click should advance a page from outside the center. */
+    g_original_ui_click = ClickMask;
+    uint32_t *keys = (uint32_t *)(mask + UI_BUTTON_PREVIOUS_KEYS_OFFSET);
+    *keys = 1;
+    REQUIRE(!PollUiClick(LOOT_CLICK_RETURN_ADDRESS, mask));
+    *keys = UI_BUTTON_LEFT_MASK;
+    REQUIRE(PollUiClick(LEVEL_UP_CLICK_RETURN_ADDRESS, mask));
+    *keys = 0;
+    REQUIRE(RuntimeUiHitTest(mask, NULL));
+    g_original_ui_click = NULL;
+    mask[UI_BUTTON_DISABLED_OFFSET] = 1;
+    REQUIRE(!RuntimeUiHitTest(mask, NULL));
+    REQUIRE(SetUiPosition(0, 182, 220) && g_test_screen_cursor.x == 650);
+    REQUIRE(SetUiPosition(BATTLE_COMMAND_POSITION_CALL + 5, 620, 140) && g_test_screen_cursor.x == 1878);
+    PrepareWidescreenFrame(); /* retained pixels */
+    REQUIRE(BattleFramePresented());
+    int32_t sx = 64, stride = 0;
+    AdjustBattleCapture(&stride, &sx);
+    REQUIRE(sx == 176 && stride == PITCH);
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    /* Selector runs after the new background but before the next HUD. */
+    int32_t event[] = {182, 220, 182, 220, 2};
+    REQUIRE(AllowUiEvent(BATTLE_TARGET_EVENT_CALL + 5, event));
+    event[0] = -1;
+    REQUIRE(!AllowUiEvent(BATTLE_TARGET_EVENT_CALL + 5, event));
+    event[0] = 182;
+    event[2] = 640;
+    REQUIRE(!AllowUiEvent(BATTLE_TARGET_EVENT_CALL + 5, event));
+    event[4] = 1;
+    REQUIRE(AllowUiEvent(BATTLE_TARGET_EVENT_CALL + 5, event));
+    PrepareWidescreenFrame();
+    REQUIRE(BattleFramePresented()); /* Background-only draw also uses wide input. */
+    g_logic_updated = true;
+    PrepareWidescreenFrame();
+    REQUIRE(!BattleFramePresented());
+    /* Moving the cursor manually must cancel a deferred command reposition. */
+    REQUIRE(SetUiPosition(BATTLE_COMMAND_POSITION_CALL + 5, 620, 140));
+    g_test_screen_cursor.x -= 5;
+    RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    g_logic_updated = true;
+    PrepareWidescreenFrame();
+    REQUIRE(BattleFramePresented() && g_test_screen_cursor.x == 1630);
+    g_logic_updated = true;
+    PrepareWidescreenFrame();
+    REQUIRE(!BattleFramePresented());
+    /* Reproduce the zero-origin target used before the title screen. */
+    g_test_globals.sprite_target[0] = g_test_globals.sprite_target[1] = 0;
+    g_original_ui_sprite_blit = CheckCursorTarget;
+    g_original_ui_cursor_draw = DrawStartupCursor;
+    g_map_frame = 1;
+    CheckCursorDraw(&cursor, 571, 25, 683);
+    REQUIRE(!g_test_globals.sprite_target[0] && !g_test_globals.sprite_target[1]);
+    g_test_globals.sprite_target[0] = g_test_globals.sprite_target[1] = 1;
+    CheckCursorDraw(&cursor, 571, 25, 683);
+    REQUIRE(g_test_globals.sprite_target[0] == 1 && g_test_globals.sprite_target[1] == 1);
+    g_test_globals.sprite_target[0] = g_test_globals.sprite_target[1] = 0;
+    g_map_frame = 0;
+    g_test_globals.battle_menu = 0;
+    WriteRuntimeWindow(NULL);
+    REQUIRE(DestroyWindow(window));
+}
+
 static void TestScaledWindow(void) {
     HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0,
                                   NULL, NULL, GetModuleHandleW(NULL), NULL);
@@ -1222,12 +1786,12 @@ static void CheckSettlementClick(uintptr_t caller, POINT down, POINT up, bool ac
     g_test_left_state = -1;
     REQUIRE(PollUiClick(caller, button) == 0);
     REQUIRE(PollUiClick(caller, button) == 0);
-    REQUIRE(!g_settlement_hit_test);
+    REQUIRE(g_battle_hit_area == BATTLE_CENTER);
     g_test_screen_cursor = up;
     g_test_left_state = 0;
     REQUIRE(PollUiClick(caller, button) == (accepted ? 2 : 0));
     REQUIRE(PollUiClick(caller, button) == 0);
-    REQUIRE(!g_settlement_hit_test);
+    REQUIRE(g_battle_hit_area == BATTLE_CENTER);
 }
 
 static void TestSettlementClicks(void) {
@@ -2263,6 +2827,7 @@ int main(void) {
     TestThunderText();
     TestBattleItemCommand();
     TestMapLayerSave();
+    TestBattleBackdrop();
     TestSystemMenuReturn(true, false);
     TestSystemMenuReturn(true, true);
     TestSystemMenuReturn(false, false);

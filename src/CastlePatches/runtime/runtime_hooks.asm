@@ -8,6 +8,7 @@ extern _ApplyWidescreenRendererWidth
 extern _MarkMapFrame
 extern _CaptureCurrentMapBackdrop
 extern _AdjustBattleCapture
+extern _HoldBattleEntry
 extern _PresentFrame
 extern _ApplyEncounterInitialRate
 extern _ApplyEncounterThresholdRate
@@ -186,10 +187,12 @@ _MapBackdropCaptureHook:
     jmp [_g_original_map_backdrop_capture]
 
 _EncounterBattleCaptureHook:
+    call _HoldBattleEntry
     call AdjustBattleCaptureArguments
     jmp [_g_original_encounter_battle_capture]
 
 _ScriptBattleCaptureHook:
+    call _HoldBattleEntry
     call AdjustBattleCaptureArguments
     jmp [_g_original_script_battle_capture]
 
