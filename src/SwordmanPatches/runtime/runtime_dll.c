@@ -26,8 +26,7 @@ static LONG WINAPI CrashDump(EXCEPTION_POINTERS *exception) {
             if (dump != INVALID_HANDLE_VALUE) {
                 MINIDUMP_EXCEPTION_INFORMATION info = {GetCurrentThreadId(), exception, FALSE};
                 MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), dump,
-                                  MiniDumpWithFullMemory | MiniDumpWithUnloadedModules,
-                                  &info, NULL, NULL);
+                                  MiniDumpNormal, exception != NULL ? &info : NULL, NULL, NULL);
                 CloseHandle(dump);
             }
         }

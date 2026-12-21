@@ -259,9 +259,7 @@ static LONG WINAPI RuntimeUnhandledExceptionFilter(EXCEPTION_POINTERS *exception
                 MiniDumpWriteDump(GetCurrentProcess(),
                                   pid,
                                   dump,
-                                   MiniDumpWithFullMemory |
-                                       MiniDumpWithHandleData |
-                                       MiniDumpWithUnloadedModules,
+                                  MiniDumpNormal,
                                   exception != NULL ? &info : NULL,
                                   NULL,
                                   NULL);
