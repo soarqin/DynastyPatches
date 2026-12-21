@@ -56,6 +56,9 @@ static uint8_t *g_test_map_block;
 static int __stdcall CollectTestTargets(int primary, int side, int area, int capacity, int32_t *targets);
 #undef BATTLE_COLLECT_TARGETS_ADDRESS
 #define BATTLE_COLLECT_TARGETS_ADDRESS ((uintptr_t)CollectTestTargets)
+static uint8_t __fastcall RefreshTestEffects(void *actor, void *edx, int hide);
+#undef BATTLE_EFFECT_REFRESH_ADDRESS
+#define BATTLE_EFFECT_REFRESH_ADDRESS ((uintptr_t)RefreshTestEffects)
 
 static DWORD g_test_tick;
 static int64_t g_test_counter;
@@ -1848,6 +1851,59 @@ static void TestMapLayerSave(void) {
     g_test_map_block = NULL;
 }
 
+static unsigned effect_refreshes;
+
+static uint8_t __fastcall RefreshTestEffects(void *object, void *edx, int hide) {
+    (void)edx;
+    uint8_t *actor = object;
+    REQUIRE(!hide && !actor[0x70F]);
+    ++effect_refreshes;
+    actor[0x711] = *(int32_t *)(actor + 0xA6C) > 0;
+    return 0;
+}
+
+static int __fastcall TickTestActor(void *object) {
+    int32_t *actor = object;
+    int32_t *timer = actor + 0xA6C / 4;
+    *timer = *timer > 10 ? *timer - 10 : 0;
+    if (actor[0x7A4 / 4] == 1001) RefreshTestEffects(actor, NULL, 0);
+    return 42;
+}
+
+static void TestBattleEffectExpiry(void) {
+    int32_t actor[0xDE4 / 4] = {0};
+    uint8_t *sprite = (uint8_t *)actor + 0x711;
+    int32_t *role = actor + 0x84C / 4;
+    original_actor_tick = TickTestActor;
+    role[12] = 100;
+    role[143] = 600;
+    actor[0x7A4 / 4] = 1005;
+    *sprite = 1;
+    role[136] = 13;
+    REQUIRE(TickBattleActor(actor) == 42 && role[136] == 3 && *sprite && !effect_refreshes);
+    REQUIRE(TickBattleActor(actor) == 42 && !role[136] && !*sprite && effect_refreshes == 1);
+    REQUIRE(TickBattleActor(actor) == 42 && role[143] == 600 && effect_refreshes == 1);
+
+    /* Initial idle already refreshes. Attacks and item animations own their effects. */
+    for (int phase = 1001; phase <= 1007; ++phase) {
+        if (phase == 1005) continue;
+        actor[0x7A4 / 4] = phase;
+        role[136] = 10;
+        effect_refreshes = 0;
+        REQUIRE(TickBattleActor(actor) == 42 && role[136] == 0);
+        REQUIRE(effect_refreshes == (phase == 1001 ? 1u : 0u));
+    }
+    actor[0x7A4 / 4] = 1005;
+    ((uint8_t *)actor)[0x70F] = 1;
+    role[136] = 10;
+    REQUIRE(TickBattleActor(actor) == 42 && !role[136] && !effect_refreshes);
+    ((uint8_t *)actor)[0x70F] = 0;
+    role[12] = 0;
+    role[136] = 10;
+    REQUIRE(TickBattleActor(actor) == 42 && !role[136] && !effect_refreshes);
+    original_actor_tick = NULL;
+}
+
 static void TestPartyFixes(void) {
     int32_t panel[0x5C0 / 4] = {0}, actor[0xDE4 / 4] = {0};
     original_status = ReadStatusId;
@@ -1883,6 +1939,7 @@ int main(void) {
     TestShopConfirmation();
     TestFieldSpell();
     TestPartyFixes();
+    TestBattleEffectExpiry();
     TestRevivedTargets();
     TestThunderText();
     TestBattleItemCommand();

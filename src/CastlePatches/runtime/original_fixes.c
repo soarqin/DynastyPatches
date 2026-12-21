@@ -12,6 +12,8 @@ static uint8_t (__fastcall *original_action_check)(void *actor);
 static uint8_t (__fastcall *original_read_command)(void *menu, void *edx, int32_t *command);
 typedef uint8_t (__fastcall *FieldSpellFn)(void *state, void *unused_edx, int32_t *command);
 static ObjectFn original_confirm, original_status, original_clear_status;
+static ObjectFn original_actor_tick;
+typedef uint8_t (__fastcall *RefreshEffectsFn)(void *actor, void *unused_edx, int hide);
 static uint8_t (__fastcall *original_status_tick)(void *object);
 static uint32_t displayed_effects;
 static FieldSpellFn original_field_spell;
@@ -132,16 +134,35 @@ static uint8_t __fastcall CastFieldSpell(void *object, void *unused_edx, int32_t
     return result;
 }
 
-static uint32_t ActiveEffects(const uint8_t *panel) {
+static uint32_t RoleEffects(const int32_t *role) {
     /* sub_41CA30 tests the signs of timers 122..148, not the remaining durations. */
-    uint32_t index = *(const uint32_t *)(panel + 0x5B8);
-    if (index >= 8) return 0;
-    const int32_t *role = ((const int32_t *const *)BATTLE_PARTY_RECORDS_ADDRESS)[index];
-    if (!role) return 0;
     uint32_t mask = 0;
     for (unsigned i = 122; i <= 148; ++i)
         if (role[i] > 0) mask |= 1u << (i - 122);
     return mask;
+}
+
+static uint32_t ActiveEffects(const uint8_t *panel) {
+    uint32_t index = *(const uint32_t *)(panel + 0x5B8);
+    if (index >= 8) return 0;
+    const int32_t *role = ((const int32_t *const *)BATTLE_PARTY_RECORDS_ADDRESS)[index];
+    return role ? RoleEffects(role) : 0;
+}
+
+static int __fastcall TickBattleActor(void *object) {
+    /* The native tick refreshes sprites in phase 1001. After the first action
+       the actor waits in 1005 instead. Leave mid-animation hiding to the game. */
+    const uint8_t *actor = object;
+    if (*(const int32_t *)(actor + 0x7A4) != 1005 || actor[0x70F])
+        return original_actor_tick(object);
+
+    const int32_t *role = (const int32_t *)(actor + 0x84C);
+    uint32_t before = RoleEffects(role);
+    int result = original_actor_tick(object);
+    /* Poison can kill the actor and clear every effect inside the tick. */
+    if (before && role[12] > 0 && !actor[0x70F] && before != RoleEffects(role))
+        ((RefreshEffectsFn)BATTLE_EFFECT_REFRESH_ADDRESS)(object, NULL, 0);
+    return result;
 }
 
 static int __fastcall DrawBattleStatus(void *object) {
@@ -243,6 +264,8 @@ bool InstallOriginalFixes(void) {
     static const uint8_t tick[] = {0x56, 0x8B, 0xF1, 0x8B, 0x86, 0xC0, 0x05, 0, 0};
     static const uint8_t records[] = {0x8B, 0x34, 0x85, 0x04, 0xFD, 0x89, 0};
     static const uint8_t clear[] = {0x57, 0x8D, 0xB9, 0x34, 0x0A, 0, 0};
+    static const uint8_t actor_tick[] = {0x56, 0x8B, 0xF1, 0x57, 0x6A, 0x09, 0x8B, 0x86, 0xA4, 0x0B, 0, 0};
+    static const uint8_t refresh[] = {0xA0, 0xFC, 0xFD, 0x89, 0, 0x83, 0xEC, 0x18, 0x84, 0xC0};
     static const uint8_t action_check[] = {0x83, 0xEC, 0x08, 0x53, 0x55, 0x57, 0x8B, 0xF9};
     static const uint8_t collect[] = {0x51, 0x8B, 0x44, 0x24, 0x08, 0x53, 0x55, 0x56, 0x85, 0xC0};
     static const uint8_t spell_roll[] = {0x8B, 0x47, 0x44, 0x85, 0xC0, 0x75, 0x1B, 0x84, 0xC9, 0x74, 0x17};
@@ -265,6 +288,7 @@ bool InstallOriginalFixes(void) {
         memcmp((void *)INN_CLOSE_ADDRESS, close, sizeof(close)) ||
         memcmp((void *)SHOP_CONFIRM_CALL_ADDRESS, confirm_call, sizeof(confirm_call)) ||
         memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
+        memcmp((void *)BATTLE_EFFECT_REFRESH_ADDRESS, refresh, sizeof(refresh)) ||
         memcmp((void *)BATTLE_PARTY_INIT_CALL_ADDRESS, init_call, sizeof(init_call)) ||
         memcmp((void *)BATTLE_COLLECT_TARGETS_ADDRESS, collect, sizeof(collect)) ||
         memcmp((void *)(SPEAR_RESULT_ADDRESS - sizeof(spear_flag)), spear_flag, sizeof(spear_flag))) {
@@ -288,6 +312,7 @@ bool InstallOriginalFixes(void) {
         FIX_HOOK(FIELD_SPELL_FUNCTION_ADDRESS, spell, CastFieldSpell, original_field_spell),
         FIX_HOOK(BATTLE_STATUS_FUNCTION_ADDRESS, status, DrawBattleStatus, original_status),
         FIX_HOOK(BATTLE_STATUS_TICK_ADDRESS, tick, TickBattleStatus, original_status_tick),
+        FIX_HOOK(BATTLE_ACTOR_TICK_ADDRESS, actor_tick, TickBattleActor, original_actor_tick),
         FIX_HOOK(BATTLE_CLEAR_STATUS_ADDRESS, clear, ClearBattleStatus, original_clear_status),
         FIX_HOOK(BATTLE_ACTION_CHECK_ADDRESS, action_check, CheckBattleAction, original_action_check),
         FIX_HOOK(BATTLE_ITEM_RESULT_ADDRESS, item_result, BattleItemResultHook, g_original_item_result),
