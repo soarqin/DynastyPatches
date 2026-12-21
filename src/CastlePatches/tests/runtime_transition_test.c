@@ -1864,8 +1864,9 @@ static uint8_t __fastcall RefreshTestEffects(void *object, void *edx, int hide) 
 
 static int __fastcall TickTestActor(void *object) {
     int32_t *actor = object;
-    int32_t *timer = actor + 0xA6C / 4;
-    *timer = *timer > 10 ? *timer - 10 : 0;
+    int32_t *timers = actor + 0xA34 / 4;
+    for (int i = 0; i < 39; ++i)
+        if (timers[i] > 0) timers[i] = timers[i] > 10 ? timers[i] - 10 : 0;
     if (actor[0x7A4 / 4] == 1001) RefreshTestEffects(actor, NULL, 0);
     return 42;
 }
@@ -1882,7 +1883,20 @@ static void TestBattleEffectExpiry(void) {
     role[136] = 13;
     REQUIRE(TickBattleActor(actor) == 42 && role[136] == 3 && *sprite && !effect_refreshes);
     REQUIRE(TickBattleActor(actor) == 42 && !role[136] && !*sprite && effect_refreshes == 1);
-    REQUIRE(TickBattleActor(actor) == 42 && role[143] == 600 && effect_refreshes == 1);
+    REQUIRE(TickBattleActor(actor) == 42 && role[143] == 570 && effect_refreshes == 1);
+    role[143] = 0;
+
+    /* All tracked timers can trigger a refresh, even with another effect active. */
+    for (int slot = 122; slot <= 148; ++slot) {
+        int other = slot == 122 ? 148 : 122;
+        role[other] = 100;
+        role[slot] = 11;
+        effect_refreshes = 0;
+        REQUIRE(TickBattleActor(actor) == 42 && role[slot] == 1 && !effect_refreshes);
+        REQUIRE(TickBattleActor(actor) == 42 && !role[slot] && effect_refreshes == 1);
+        REQUIRE(role[other] == 80);
+        role[other] = 0;
+    }
 
     /* Initial idle already refreshes. Attacks and item animations own their effects. */
     for (int phase = 1001; phase <= 1007; ++phase) {
@@ -1915,15 +1929,18 @@ static void TestPartyFixes(void) {
         REQUIRE(DrawBattleStatus(panel) == (id == 8 ? 2 : id));
         REQUIRE(panel[0x588 / 4] == id && panel[0x5B8 / 4] == 1);
     }
-    status_draw_count = 0;
-    g_test_party[1][136] = 20;
-    REQUIRE(TickBattleStatus(panel) && status_draw_count == 0); /* hidden */
-    ((uint8_t *)panel)[0x579] = 1;
-    REQUIRE(TickBattleStatus(panel) && status_draw_count == 1);
-    g_test_party[1][136] = 10;
-    REQUIRE(TickBattleStatus(panel) && status_draw_count == 1);
-    g_test_party[1][136] = 0;
-    REQUIRE(TickBattleStatus(panel) && status_draw_count == 2);
+    for (int slot = 122; slot <= 148; ++slot) {
+        status_draw_count = 0;
+        ((uint8_t *)panel)[0x579] = 0;
+        g_test_party[1][slot] = 20;
+        REQUIRE(TickBattleStatus(panel) && status_draw_count == 0); /* hidden */
+        ((uint8_t *)panel)[0x579] = 1;
+        REQUIRE(TickBattleStatus(panel) && status_draw_count == 1);
+        g_test_party[1][slot] = 10;
+        REQUIRE(TickBattleStatus(panel) && status_draw_count == 1);
+        g_test_party[1][slot] = 0;
+        REQUIRE(TickBattleStatus(panel) && status_draw_count == 2);
+    }
     REQUIRE(panel[0x588 / 4] == 8);
     g_test_party[1] = NULL;
     int32_t *timer = &actor[0xCA8 / 4];
