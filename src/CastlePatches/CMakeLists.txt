@@ -32,6 +32,8 @@ dynasty_add_x86_runtime(CastleRuntime CastleRuntime.dll runtime_x86 RUNTIME_X86_
     runtime/widescreen_backdrop.h
     runtime/widescreen_map.c
     runtime/widescreen_map.h
+    runtime/widescreen_actors.c
+    runtime/widescreen_actors.h
     runtime/widescreen_transition.c
     runtime/widescreen_transition.h
     ../display/frame_columns.h
@@ -93,6 +95,7 @@ if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         runtime/display_mode.c
         runtime/windowed_cursor.c
         runtime/widescreen_map.c
+        runtime/widescreen_actors.c
         runtime/widescreen_transition.c
         runtime/widescreen_backdrop.c
         ../display/glsl_shader.c

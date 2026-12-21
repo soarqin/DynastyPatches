@@ -7,6 +7,9 @@ static struct {
     uintptr_t renderer, scene, state, system_menu, ordinary_menu, command, cursor_sprite;
     int32_t effect_state;
     int32_t camera[2];
+    uintptr_t camera_target;
+    int32_t script_event;
+    const void *player;
     uint8_t portrait_frame;
     int16_t brightness, fade_in, fade_out;
     uint16_t color;
@@ -45,6 +48,13 @@ static struct {
 #define TIMER_PRESENT_DIVISOR_ADDRESS ((uintptr_t)&g_test_globals.timer_divisor)
 #define MAP_CURSOR_SPRITE_POINTER_ADDRESS ((uintptr_t)&g_test_globals.cursor_sprite)
 #define MAP_CAMERA_POSITION_ADDRESS ((uintptr_t)g_test_globals.camera)
+#undef MAP_CAMERA_TARGET_ADDRESS
+#undef MAP_PLAYER_LOOKUP_ADDRESS
+#undef SCRIPT_EVENT_ADDRESS
+static const void *__cdecl TestPlayerLookup(void) { return g_test_globals.player; }
+#define MAP_CAMERA_TARGET_ADDRESS ((uintptr_t)&g_test_globals.camera_target)
+#define MAP_PLAYER_LOOKUP_ADDRESS ((uintptr_t)TestPlayerLookup)
+#define SCRIPT_EVENT_ADDRESS ((uintptr_t)&g_test_globals.script_event)
 #define DIALOG_PORTRAIT_FRAME_ADDRESS ((uintptr_t)&g_test_globals.portrait_frame)
 
 static int32_t *g_test_party[8];
@@ -433,6 +443,7 @@ static void TestOriginalDestinations(void) {
     BeginGrayMenu(0x35);
     REQUIRE(RuntimeMapLoad(g_test_scene, NULL, "another map") == 5);
     REQUIRE(g_test_loads == 1 && g_transition.phase == CASTLE_TRANSITION_NONE);
+    RuntimeMapSceneRelease(g_test_scene, NULL);
     *(int32_t *)MAP_EFFECT_STATE_ADDRESS = 7;
     REQUIRE(RuntimeMapEffect() == 17 && g_test_effect_calls == 1);
     for (size_t y = 0; y < GAME_CLIENT_HEIGHT; ++y) {
@@ -616,11 +627,13 @@ static int FollowCamera(int x, int target, int right) {
 }
 
 static void TestCameraFollow(void) {
-    int initial = CameraOperand(MAP_CAMERA_RESET_LEFT_ADDRESS);
+    RuntimeCameraResetLeft();
+    int initial = g_test_globals.camera[0];
     REQUIRE(FollowCamera(initial, 718, 3840) == 334 - SIDE); /* Jiuquan */
     REQUIRE(FollowCamera(initial, 444, 960) == 0);          /* Inn */
     REQUIRE(FollowCamera(initial, 1600, 1920) == 1920 - WIDESCREEN_CLIENT_WIDTH);
-    REQUIRE(FollowCamera(CameraOperand(MAP_CAMERA_RESET_RIGHT_ADDRESS), 1100, 1920)
+    RuntimeCameraResetRight();
+    REQUIRE(FollowCamera(g_test_globals.camera[0], 1100, 1920)
             == 800 - SIDE);
 
     /* Turn around at each edge. The camera holds for 128 pixels. */
@@ -637,6 +650,166 @@ static void TestCameraFollow(void) {
         x = FollowCamera(x, target, 1920);
         REQUIRE(x == (target <= 805 ? 677 - 256 : target - 384) - SIDE);
     }
+}
+
+static int __cdecl TestCameraUpdate(void) { return 42; }
+
+static uint8_t __cdecl TestEndEvent(void) {
+    g_test_globals.script_event = 0;
+    return 1;
+}
+
+static uintptr_t __cdecl TestActorCommand(const void *record) {
+    return (uintptr_t)record;
+}
+
+static uintptr_t __cdecl TestBounds(int left, int top, int right, int bottom, int width, int height) {
+    REQUIRE(top == 0 && bottom == 480 && height == 480 && width == 864);
+    REQUIRE((left == 0 && right == 960) || (left == -112 && right == 752));
+    return 1;
+}
+
+static int g_actor_blits, g_actor_calls;
+
+static int __fastcall CountActorBlit(int32_t *image, void *edx, uintptr_t map,
+                                     int mode, int a, int b, int c) {
+    (void)image; (void)edx; (void)map; (void)mode; (void)a; (void)b; (void)c;
+    ++g_actor_blits;
+    return 1;
+}
+
+static void __fastcall DrawTestActor(void *sprite, void *edx, int mode) {
+    (void)edx; (void)mode;
+    int32_t *image = *(int32_t **)((uint8_t *)sprite + MAP_SPRITE_IMAGE_OFFSET);
+    DrawMapUiSprite(MAP_SPRITE_EXTRA_CALL_ADDRESS + 5, image, 0, 0, 0, 0, 0);
+    DrawMapUiSprite(MAP_SPRITE_BODY_CALL_ADDRESS + 5, image, 0, 0, 0, 0, 0);
+    ++g_actor_calls; /* Native sound dispatch still runs. */
+}
+
+static void CheckActor(void *sprite, bool visible) {
+    g_actor_calls = g_actor_blits = 0;
+    RuntimeMapSpriteDraw(sprite, NULL, 0);
+    REQUIRE(g_actor_calls == 1 && g_actor_blits == (visible ? 2 : 0));
+    REQUIRE(!g_hidden_map_image);
+}
+
+static void TestScriptActors(void) {
+    Setup(true);
+    g_widescreen = true;
+    g_original_map_bounds = TestBounds;
+    g_original_camera_update = TestCameraUpdate;
+    g_original_script_end = TestEndEvent;
+    g_original_command_factory = TestActorCommand;
+    g_original_map_sprite_draw = DrawTestActor;
+    g_original_map_ui_sprite = CountActorBlit;
+    uint8_t target[MAP_SPRITE_SIZE] = {0}, sprite[MAP_SPRITE_SIZE] = {0};
+    uint8_t record[551] = "actor", image[132] = {0}, resource[256] = "SF2";
+    int32_t *focus = (int32_t *)(target + MAP_SPRITE_X_OFFSET);
+    int32_t *x = (int32_t *)image;
+    int32_t *done = (int32_t *)(sprite + MAP_SPRITE_MOVE_DONE_OFFSET);
+    int32_t *dest = (int32_t *)(sprite + MAP_SPRITE_DEST_X_OFFSET);
+    SetTestPointer(sprite, MAP_SPRITE_RECORD_OFFSET, record);
+    SetTestPointer(sprite, MAP_SPRITE_IMAGE_OFFSET, image);
+    record[MAP_RECORD_DIRECTIONS_OFFSET] = 8;
+    SetTestPointer(image, MAP_IMAGE_DATA_OFFSET, resource);
+    SetTestPointer(image, MAP_IMAGE_FRAMES_OFFSET, resource + 64);
+    *(uint32_t *)(image + MAP_IMAGE_FRAME_OFFSET) = 1;
+    *(uint32_t *)(image + MAP_IMAGE_EXTRA_OFFSET) = 1;
+    *(uint16_t *)(resource + 20) = 2;
+    *(uint32_t *)(resource + 22) = 64;
+    *(uint32_t *)(resource + 26) = 192;
+    *(uint32_t *)(resource + 64) = 80;
+    *(uint32_t *)(resource + 68) = 180;
+    const int32_t shadow[] = {302, 253, 37, 15}, body[] = {310, 178, 22, 87};
+    memcpy(resource + 80, shadow, sizeof(shadow));
+    memcpy(resource + 180, body, sizeof(body));
+    *x = 820 - 320;
+    *done = 1;
+    g_test_globals.player = sprite;
+    g_test_globals.camera_target = (uintptr_t)target;
+    g_test_globals.cursor_sprite = 0;
+    g_test_globals.script_event = 10;
+    REQUIRE(RuntimeMapLoad(g_test_scene, NULL, "map") == 5 && g_view);
+    RuntimeMapBounds(0, 0, 960, 480, 864, 480);
+    RuntimeCameraResetLeft();
+    MarkMapFrame((uintptr_t)g_test_scene);
+    CheckActor(sprite, true); /* No camera tick yet. */
+    REQUIRE(RuntimeCameraUpdate() == 42 && g_view->x == 0);
+    CheckActor(sprite, false);
+    *x = 657 - 320;
+    CheckActor(sprite, true); /* Just one column of the shadow remains. */
+    *x += 1;
+    CheckActor(sprite, false);
+    ++g_test_globals.camera[0]; /* Shake only this frame. */
+    CheckActor(sprite, true);
+    --g_test_globals.camera[0];
+    *x = 820 - 320;
+    *focus = 900;
+    g_test_globals.camera[0] = 96;
+    REQUIRE(RuntimeCameraUpdate() == 42 && g_view->x == 320);
+    CheckActor(sprite, true);
+    *x = 100 - 320;
+    CheckActor(sprite, false); /* Left margin at the right clamp. */
+    *focus = 400;
+    RuntimeCameraUpdate();
+    REQUIRE(g_view->x == 144);
+    RuntimeCameraResetLeft();
+    RuntimeCameraUpdate();
+    REQUIRE(g_view->x == 64);
+    RuntimeCameraResetRight();
+    REQUIRE(g_view->x == 800 && g_test_globals.camera[0] == 688);
+    RuntimeCameraResetLeft();
+    *focus = 0;
+    RuntimeCameraUpdate();
+    *x = 820 - 320;
+    g_test_globals.player = target;
+    CheckActor(sprite, true); /* Ordinary NPC. */
+    struct { uint32_t op; char name[20]; } command = {11, "ACTOR"};
+    RuntimeCommandFactory(&command);
+    CheckActor(sprite, false); /* Spawn at the default map position. */
+    record[MAP_RECORD_DIRECTIONS_OFFSET] = 0;
+    CheckActor(sprite, true); /* Independent animation. */
+    record[MAP_RECORD_DIRECTIONS_OFFSET] = 4;
+    *done = 0;
+    dest[0] = 780;
+    dest[1] = 306;
+    CheckActor(sprite, false);
+    dest[0] = 550;
+    CheckActor(sprite, true);
+    dest[0] = 780;
+    CheckActor(sprite, true); /* Continuous exit. */
+    *done = 1;
+    CheckActor(sprite, false);
+    command.op = 12;
+    RuntimeCommandFactory(&command);
+    CheckActor(sprite, false); /* Removal can fade out over multiple frames. */
+    command.op = 1;
+    RuntimeCommandFactory(&command);
+    CheckActor(sprite, true);
+    command.op = 20;
+    RuntimeCommandFactory(&command);
+    CheckActor(sprite, false);
+    uint8_t other[sizeof(g_test_scene)] = {0};
+    RuntimeMapLoad(other, NULL, "second");
+    RuntimeMapBounds(0, 0, 640, 480, 864, 480);
+    RuntimeCameraUpdate();
+    REQUIRE(g_view->left == 0 && g_view->right == 640 && g_view->x == 0);
+    MarkMapFrame((uintptr_t)other);
+    CheckActor(sprite, true);
+    RuntimeMapSceneRelease(other, NULL);
+    RuntimeMapResume(g_test_scene, NULL);
+    MarkMapFrame((uintptr_t)g_test_scene);
+    CheckActor(sprite, false);
+    resource[0] = 0;
+    CheckActor(sprite, true);
+    resource[0] = 'S';
+    REQUIRE(RuntimeScriptEnd() == 1 && g_view->count == 0);
+    g_test_globals.player = sprite;
+    CheckActor(sprite, true);
+    RuntimeMapSceneRelease(g_test_scene, NULL);
+    REQUIRE(!g_view && !g_views);
+    g_test_globals.player = NULL;
+    g_test_globals.camera_target = 0;
 }
 
 static void __fastcall TestDrawNight(void *sprite, void *unused_edx, int mode) {
@@ -1973,6 +2146,7 @@ int main(void) {
     TestUiCursorBounds();
     TestSystemCursor();
     TestCameraFollow();
+    TestScriptActors();
     TestJiuquanNight(false);
     TestJiuquanNight(true);
     TestCursorOutputSize();

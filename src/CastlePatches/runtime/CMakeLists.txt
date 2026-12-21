@@ -24,6 +24,7 @@ add_library(CastleRuntime SHARED
     windowed_cursor.c
     widescreen_backdrop.c
     widescreen_map.c
+    widescreen_actors.c
     widescreen_transition.c
     ../../display/glsl_shader.c
     ../../ini_path.c

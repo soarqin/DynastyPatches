@@ -10,6 +10,7 @@
 #include "../../display/glsl_shader.h"
 #include "display_mode.h"
 #include "runtime_patch.h"
+#include "widescreen_actors.h"
 #include "widescreen_backdrop.h"
 #include "widescreen_map.h"
 #include "widescreen_transition.h"
@@ -17,6 +18,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -91,6 +93,11 @@ void *g_original_encounter_battle_capture;
 void *g_original_script_battle_capture;
 void *g_original_screenshot_capture;
 static MapBoundsFn g_original_map_bounds;
+static int (__cdecl *g_original_camera_update)(void);
+static uint8_t (__cdecl *g_original_script_end)(void);
+static CastleScriptView *g_views, *g_view;
+static uintptr_t g_render_scene;
+static __declspec(thread) const void *g_hidden_map_image;
 static MapUiSpriteFn g_original_map_ui_sprite;
 void *g_original_dialog_name;
 void *g_original_dialog_body;
@@ -294,6 +301,9 @@ void __cdecl ApplySurfaceFormat(void *descriptor) {
 
 static int DrawMapUiSprite(uintptr_t caller, int32_t *position, uintptr_t map,
                            int mode, int a, int b, int c) {
+    if (g_hidden_map_image && g_hidden_map_image == position &&
+        (caller == MAP_SPRITE_EXTRA_CALL_ADDRESS + 5 || caller == MAP_SPRITE_BODY_CALL_ADDRESS + 5))
+        return 0;
     /* Only stages 1..3 call this site. The name text is drawn from stage 4. */
     if (caller == DIALOG_EMPTY_NAME_RETURN_ADDRESS) return 0;
     if (!g_widescreen || caller < DIALOG_DRAW_ADDRESS || caller >= DIALOG_DRAW_END_ADDRESS)
@@ -618,7 +628,9 @@ void __cdecl ApplyWidescreenRendererWidth(void) {
 
 void __cdecl MarkMapFrame(uintptr_t scene) {
     g_jiuquan_night = false;
+    g_render_scene = 0;
     if (*(const uint8_t *)(scene + MAP_SCENE_RENDER_SUPPRESSED_OFFSET) == 0) {
+        g_render_scene = scene;
         InterlockedExchange(&g_map_frame, 1);
     } else {
         InterlockedExchange(&g_map_frame_suppressed, 1);
@@ -626,6 +638,7 @@ void __cdecl MarkMapFrame(uintptr_t scene) {
 }
 
 void __cdecl CaptureCurrentMapBackdrop(uintptr_t scene) {
+    g_render_scene = 0;
     uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
     CaptureMapBackdrop(renderer, scene);
 }
@@ -645,6 +658,10 @@ void __cdecl AdjustBattleCapture(int32_t *source_stride, int32_t *source_x) {
 
 static uintptr_t __cdecl RuntimeMapBounds(int left, int top, int right, int bottom,
                                           int width, int height) {
+    if (g_view) {
+        g_view->left = left;
+        g_view->right = right;
+    }
     /* The native camera applies the right clamp last. Give a narrow map a
        single centered camera position, including when resuming from a menu. */
     int span = right - left;
@@ -653,6 +670,24 @@ static uintptr_t __cdecl RuntimeMapBounds(int left, int top, int right, int bott
         right = left + width;
     }
     return g_original_map_bounds(left, top, right, bottom, width, height);
+}
+
+static int __cdecl RuntimeCameraUpdate(void) {
+    int result = g_original_camera_update();
+    const uintptr_t target = *(const uintptr_t *)MAP_CAMERA_TARGET_ADDRESS;
+    if (g_view && target)
+        FollowScriptView(g_view, *(const int32_t *)(target + MAP_SPRITE_X_OFFSET),
+                         *(const int32_t *)MAP_CAMERA_POSITION_ADDRESS);
+    return result;
+}
+
+static uint8_t __cdecl RuntimeScriptEnd(void) {
+    for (CastleScriptView *view = g_views; view; view = view->next) {
+        view->count = 0;
+        view->removing = 0;
+        view->player = (CastleActor){0};
+    }
+    return g_original_script_end();
 }
 
 static bool CurrentMapTarget(CastleMapTarget *target) {
@@ -682,6 +717,14 @@ static void __fastcall RuntimeMapTiles(const CastleMapTiles *tiles) {
 
 static void __fastcall RuntimeMapSceneRelease(void *scene, void *unused_edx) {
     (void)unused_edx;
+    CastleScriptView **slot = &g_views;
+    while (*slot && (*slot)->scene != (uintptr_t)scene) slot = &(*slot)->next;
+    if (*slot) {
+        CastleScriptView *old = *slot;
+        *slot = old->next;
+        if (g_view == old) g_view = NULL;
+        free(old);
+    }
     InvalidateMapBackdrop((uintptr_t)scene);
     if (g_transition.scene == (uintptr_t)scene) {
         CancelFixedTransition(&g_transition);
@@ -720,6 +763,7 @@ static uint32_t FixedUiAfterCurrentFade(void) {
 static uintptr_t __cdecl RuntimeCommandFactory(const void *record) {
     uint32_t opcode = *(const uint32_t *)record;
     uintptr_t scene = *(const uintptr_t *)CURRENT_MAP_SCENE_ADDRESS;
+    if (g_view && g_view->scene == scene) TrackScriptActor(g_view, record);
     if (IsFixedUiCommand(opcode)) {
         BeginFixedTransition(&g_transition, scene, opcode);
         SetBackdropTransitionColor(0);
@@ -793,11 +837,23 @@ static int __cdecl RuntimeMapEffect(void) {
 static int __fastcall RuntimeMapLoad(void *scene, void *unused_edx, const char *path) {
     (void)unused_edx;
     CancelMapTransition();
+    /* Command 59 can stack a second map. Keep the suspended map's actors and
+       camera until its own resume or destructor. A failed allocation draws normally. */
+    int32_t origin = g_view ? g_view->x : 0;
+    g_view = calloc(1, sizeof(*g_view));
+    if (g_view) {
+        g_view->scene = (uintptr_t)scene;
+        g_view->x = origin;
+        g_view->next = g_views;
+        g_views = g_view;
+    }
     return g_original_map_load(scene, NULL, path);
 }
 
 static int __fastcall RuntimeMapResume(void *scene, void *unused_edx) {
     (void)unused_edx;
+    g_view = g_views;
+    while (g_view && g_view->scene != (uintptr_t)scene) g_view = g_view->next;
     int result = g_original_map_resume(scene);
     ReturnFromFixedTransition(&g_transition, (uintptr_t)scene);
     return result;
@@ -1080,6 +1136,20 @@ static void __fastcall RuntimeMapSpriteDraw(void *sprite, void *unused_edx, int 
     const uintptr_t cursor_sprite = *(const uintptr_t *)MAP_CURSOR_SPRITE_POINTER_ADDRESS;
     bool cursor = cursor_sprite != 0 && (uintptr_t)sprite == cursor_sprite;
     if (!cursor && g_widescreen && !PrepareJiuquanSprite(sprite)) return;
+    if (!cursor && g_widescreen && g_view && g_view->scene == g_render_scene &&
+        *(const int32_t *)SCRIPT_EVENT_ADDRESS != 0) {
+        typedef const void *(__cdecl *PlayerLookup)(void);
+        bool player = sprite == ((PlayerLookup)MAP_PLAYER_LOOKUP_ADDRESS)();
+        if (HideScriptActor(g_view, sprite, player, (const int32_t *)MAP_CAMERA_POSITION_ADDRESS)) {
+            /* Keep the native frame selection and sound dispatch. Suppress
+               only this image's two blits, including the shadow and mask. */
+            const void *previous = g_hidden_map_image;
+            g_hidden_map_image = *(const void *const *)((uintptr_t)sprite + MAP_SPRITE_IMAGE_OFFSET);
+            g_original_map_sprite_draw(sprite, unused_edx, mode);
+            g_hidden_map_image = previous;
+            return;
+        }
+    }
     if (!cursor || g_display_mode == CASTLE_FULLSCREEN || g_cursor_lock) {
         g_original_map_sprite_draw(sprite, unused_edx, mode);
         return;
@@ -1179,7 +1249,6 @@ enum {
 };
 static const uint8_t camera_compare[] = {0x8D, 0x90};
 static const uint8_t camera_reposition[] = {0x8D, 0x81};
-static const uint8_t camera_reset[] = {0xC7, 0x05, 0x14, 0x85, 0x97, 0x00};
 static const struct {
     uintptr_t address;
     const uint8_t *prefix;
@@ -1191,11 +1260,40 @@ static const struct {
     {MAP_CAMERA_LEFT_REPOSITION_ADDRESS, camera_reposition, sizeof(camera_reposition), -256, -CAMERA_LEFT},
     {MAP_CAMERA_RIGHT_ADDRESS, camera_compare, sizeof(camera_compare), 384, CAMERA_RIGHT},
     {MAP_CAMERA_RIGHT_REPOSITION_ADDRESS, camera_reposition, sizeof(camera_reposition), -384, -CAMERA_RIGHT},
-    {MAP_CAMERA_RESET_LEFT_ADDRESS, camera_reset, sizeof(camera_reset), 64, CAMERA_START},
-    {MAP_CAMERA_RESET_RIGHT_ADDRESS, camera_reset, sizeof(camera_reset), 800, 800 - CAMERA_SIDE},
 };
 
+/* Each reset function consists solely of assigning camera X and returning. */
+static void __cdecl RuntimeCameraResetLeft(void) {
+    if (g_view) {
+        g_view->x = 64;
+        g_view->wide_x = CAMERA_START;
+    }
+    *(int32_t *)MAP_CAMERA_POSITION_ADDRESS = CAMERA_START;
+}
+
+static void __cdecl RuntimeCameraResetRight(void) {
+    if (g_view) {
+        g_view->x = 800;
+        g_view->wide_x = 800 - CAMERA_SIDE;
+    }
+    *(int32_t *)MAP_CAMERA_POSITION_ADDRESS = 800 - CAMERA_SIDE;
+}
+
 static bool InstallWidescreenHooks(void) {
+    static const uint8_t camera_update[] = {
+        0xA1, 0x50, 0x85, 0x97, 0, 0x53, 0x56, 0x57, 0x8B, 0x48, 0x10, 0x8B, 0x78, 0x14,
+    };
+    static const uint8_t reset_left[] = {0xC7, 5, 0x14, 0x85, 0x97, 0, 0x40, 0, 0, 0, 0xC3};
+    static const uint8_t reset_right[] = {0xC7, 5, 0x14, 0x85, 0x97, 0, 0x20, 3, 0, 0, 0xC3};
+    static const uint8_t script_end[] = {
+        0xA0, 0x77, 0xF6, 0x46, 0, 0x53, 0x33, 0xDB, 0x3A, 0xC3, 0x89, 0x1D, 8, 0xF8, 0x89, 0,
+    };
+    static const uint8_t player_lookup[] = {
+        0xA1, 0xF0, 0x8B, 0x46, 0, 0x8D, 0x0C, 0xC5, 0, 0, 0, 0, 0x2B, 0xC8,
+        0x8D, 0x14, 0x88, 0xA1, 0xF0, 0xF7, 0x89, 0, 0x8D, 4, 0x90, 0xC3,
+    };
+    static const uint8_t extra_call[] = {0xE8, 0x36, 0, 0, 0};
+    static const uint8_t body_call[] = {0xE8, 0x17, 0, 0, 0};
     static const uint8_t renderer_width_expected[] = {0xE8, 0xDC, 0x43, 0x00, 0x00};
     static const uint8_t map_render_expected[] = {
         0x56, 0x8B, 0xF1, 0x8A, 0x86, 0x19, 0x02, 0x00, 0x00, 0x84, 0xC0,
@@ -1271,6 +1369,14 @@ static bool InstallWidescreenHooks(void) {
          HOOK_ADDRESS(ScreenshotCaptureHook), &g_original_screenshot_capture},
         {MAP_BOUNDS_FUNCTION_ADDRESS, bounds_expected, sizeof(bounds_expected),
          HOOK_ADDRESS(RuntimeMapBounds), (LPVOID *)&g_original_map_bounds},
+        {MAP_CAMERA_UPDATE_ADDRESS, camera_update, sizeof(camera_update),
+         HOOK_ADDRESS(RuntimeCameraUpdate), (LPVOID *)&g_original_camera_update},
+        {MAP_CAMERA_RESET_LEFT_ADDRESS, reset_left, sizeof(reset_left),
+         HOOK_ADDRESS(RuntimeCameraResetLeft), NULL},
+        {MAP_CAMERA_RESET_RIGHT_ADDRESS, reset_right, sizeof(reset_right),
+         HOOK_ADDRESS(RuntimeCameraResetRight), NULL},
+        {SCRIPT_END_FUNCTION_ADDRESS, script_end, sizeof(script_end),
+         HOOK_ADDRESS(RuntimeScriptEnd), (LPVOID *)&g_original_script_end},
         {MAP_LAYER_DRAW_FUNCTION_ADDRESS, layer_expected, sizeof(layer_expected),
          HOOK_ADDRESS(RuntimeMapLayer), NULL},
         {MAP_MASK_CLEAR_FUNCTION_ADDRESS, clear_expected, sizeof(clear_expected),
@@ -1298,7 +1404,10 @@ static bool InstallWidescreenHooks(void) {
          HOOK_ADDRESS(ColorGlyphBlitHook), &g_original_color_glyph_blit},
     };
 
-    if (memcmp((const void *)SCREENSHOT_SIGNATURE_ADDRESS, signature_expected,
+    if (memcmp((const void *)MAP_PLAYER_LOOKUP_ADDRESS, player_lookup, sizeof(player_lookup)) != 0 ||
+        memcmp((const void *)MAP_SPRITE_EXTRA_CALL_ADDRESS, extra_call, sizeof(extra_call)) != 0 ||
+        memcmp((const void *)MAP_SPRITE_BODY_CALL_ADDRESS, body_call, sizeof(body_call)) != 0 ||
+        memcmp((const void *)SCREENSHOT_SIGNATURE_ADDRESS, signature_expected,
                sizeof(signature_expected)) != 0 ||
         memcmp((const void *)MAP_MASK_BLIT_FUNCTION_ADDRESS, mask_blit_expected,
                sizeof(mask_blit_expected)) != 0 ||
