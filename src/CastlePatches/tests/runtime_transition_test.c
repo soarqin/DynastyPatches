@@ -48,8 +48,14 @@ static struct {
 #define DIALOG_PORTRAIT_FRAME_ADDRESS ((uintptr_t)&g_test_globals.portrait_frame)
 
 static int32_t *g_test_party[8];
+static uint8_t *g_test_map_block;
+#undef MAP_SAVE_BUFFER_ADDRESS
+#define MAP_SAVE_BUFFER_ADDRESS ((uintptr_t)&g_test_map_block)
 #undef BATTLE_PARTY_RECORDS_ADDRESS
 #define BATTLE_PARTY_RECORDS_ADDRESS ((uintptr_t)g_test_party)
+static int __stdcall CollectTestTargets(int primary, int side, int area, int capacity, int32_t *targets);
+#undef BATTLE_COLLECT_TARGETS_ADDRESS
+#define BATTLE_COLLECT_TARGETS_ADDRESS ((uintptr_t)CollectTestTargets)
 
 static DWORD g_test_tick;
 static int64_t g_test_counter;
@@ -1658,6 +1664,154 @@ static uint8_t __fastcall TestStatusTick(void *object) {
     return 1;
 }
 
+static unsigned living_slots, target_queries;
+
+/* Slots 8..15 occupy two rows of four in this fixture. */
+static int __stdcall CollectTestTargets(int primary, int side, int area, int capacity, int32_t *targets) {
+    REQUIRE(primary == 9 && side == 0 && capacity == 16);
+    ++target_queries;
+    int count = 0;
+    for (int slot = 8; slot < 16; ++slot) {
+        if (!(living_slots & (1u << slot))) continue;
+        if (area == 1 && slot % 4 != primary % 4) continue;
+        if (area == 2 && slot / 4 != primary / 4) continue;
+        targets[count++] = slot;
+    }
+    return count;
+}
+
+static uint8_t __fastcall CheckTestAction(void *object) {
+    /* Capture the count as seen by the original release check, before fallback targeting. */
+    return (uint8_t)((int32_t *)object)[0xC8 / 4];
+}
+
+static uint8_t __fastcall ReadTestCommand(void *menu, void *edx, int32_t *command) {
+    (void)edx;
+    (void)command;
+    return ((uint8_t *)menu)[0x5A4];
+}
+
+static void TestBattleItemCommand(void) {
+    uint8_t menu[0x600] = {0};
+    int32_t items[0x630 / 4] = {0}, command[57] = {0};
+    static const int expected[] = {5, 4, 2, 0, -1};
+    original_read_command = ReadTestCommand;
+    SetTestPointer(menu, 0x5E4, items);
+    command[0] = 7;
+    command[53] = items[0x5F0 / 4] = 367;
+    command[56] = 42;
+    REQUIRE(!ReadBattleCommand(menu, NULL, command) && command[56] == 42);
+    menu[0x5A4] = 1;
+    for (int i = 0; i < 5; ++i) {
+        items[0x5F8 / 4] = i;
+        REQUIRE(ReadBattleCommand(menu, NULL, command));
+        REQUIRE(command[56] == expected[i] && command[53] == 367);
+    }
+    items[0x5F8 / 4] = 0;
+    command[53] = 363;
+    REQUIRE(ReadBattleCommand(menu, NULL, command) && command[56] == -1);
+    command[0] = 3;
+    command[56] = 42;
+    REQUIRE(ReadBattleCommand(menu, NULL, command) && command[56] == 42);
+}
+
+static void TestRevivedTargets(void) {
+    int32_t actor[0xDE4 / 4] = {0}, skill[140] = {0};
+    int32_t *targets = &actor[0x88 / 4];
+    original_action_check = CheckTestAction;
+    SetTestPointer(actor, 0x848, skill);
+    actor[0xCF0 / 4] = 1;
+    actor[0x7A0 / 4] = 9;
+    skill[6] = 2;
+    skill[9] = 1;
+    living_slots = (1u << 9) | (1u << 10);
+    actor[0xC8 / 4] = CollectTestTargets(9, 0, 1, 16, targets);
+    REQUIRE(actor[0xC8 / 4] == 1 && targets[0] == 9);
+    living_slots |= 1u << 13;
+    REQUIRE(CheckBattleAction(actor) == 2 && targets[0] == 9 && targets[1] == 13);
+    REQUIRE(CheckBattleAction(actor) == 2); /* retries cannot duplicate a target */
+    skill[6] = 1;
+    skill[9] = 2;
+    REQUIRE(CheckBattleAction(actor) == 2 && targets[0] == 9 && targets[1] == 10);
+    skill[9] = 3;
+    REQUIRE(CheckBattleAction(actor) == 3 && targets[2] == 13);
+    living_slots = 1u << 13;
+    REQUIRE(CheckBattleAction(actor) == 1 && targets[0] == 13 && actor[0x7A0 / 4] == 9);
+    living_slots = 0;
+    REQUIRE(CheckBattleAction(actor) == 0);
+
+    target_queries = 0;
+    actor[0xC8 / 4] = 1;
+    targets[0] = 9;
+    skill[9] = 0;
+    REQUIRE(CheckBattleAction(actor) == 1); /* single target */
+    skill[9] = 3;
+    actor[0x850 / 4] = 1;
+    REQUIRE(CheckBattleAction(actor) == 1); /* player */
+    actor[0x850 / 4] = 0;
+    skill[8] = 1;
+    REQUIRE(CheckBattleAction(actor) == 1); /* friendly effect */
+    skill[8] = 0;
+    skill[6] = 0;
+    REQUIRE(CheckBattleAction(actor) == 1); /* ordinary attack */
+    skill[6] = 2;
+    actor[0xCF0 / 4] = 7;
+    REQUIRE(CheckBattleAction(actor) == 1); /* item */
+    actor[0xCF0 / 4] = 1;
+    actor[0x7A0 / 4] = -1;
+    REQUIRE(CheckBattleAction(actor) == 1);
+    REQUIRE(target_queries == 0 && targets[0] == 9);
+}
+
+static SavedLayer saved_layer;
+
+static uint8_t __fastcall CaptureLayer(void *state, void *edx, const char *name) {
+    (void)edx;
+    (void)name;
+    uint8_t *block = *(uint8_t **)((uint8_t *)state + 0x140);
+    memcpy(&saved_layer, block + MAP_LAYER_TAG_OFFSET, sizeof(saved_layer));
+    return 1;
+}
+
+static int __cdecl LoadLayer(void) { return 7; }
+
+static void TestMapLayerSave(void) {
+    char name[1139] = "\xB7\x73\xB9\xCF" "004";
+    REQUIRE(IsUnnamedLayer(name));
+    name[716] = 'M';
+    REQUIRE(!IsUnnamedLayer(name));
+    name[716] = 0;
+    name[4] = 'X';
+    REQUIRE(!IsUnnamedLayer(name));
+    uint8_t scene[0x284] = {0}, state[0x180] = {0}, block[MAP_BLOCK_SIZE] = {0};
+    int32_t layers[] = {4, 3};
+    g_test_globals.scene = (uintptr_t)scene;
+    g_test_map_block = block;
+    SetTestPointer(scene, 0x280, layers);
+    SetTestPointer(state, 0x140, block);
+    *(int32_t *)(state + 0x13C) = sizeof(block);
+    original_save_file = CaptureLayer;
+    original_restore_map = LoadLayer;
+    uint8_t *tag = block + MAP_LAYER_TAG_OFFSET;
+    block[200] = 0xFF;
+    block[200 + 998 * 2] = 15;
+    REQUIRE(SaveMapLayer(state, NULL, "Save010") == 1);
+    REQUIRE(saved_layer.index == 3 && saved_layer.count == 4 && !tag[0]);
+    layers[1] = 0;
+    REQUIRE(RestoreMapLayer() == 7 && layers[1] == 0); /* untagged original save */
+    memcpy(tag, &saved_layer, sizeof(saved_layer));
+    REQUIRE(RestoreMapLayer() == 7 && layers[1] == 3 && !tag[0]);
+    REQUIRE(block[200] == 0xFF && block[200 + 998 * 2] == 15);
+    layers[1] = 0;
+    saved_layer.index = 4;
+    memcpy(tag, &saved_layer, sizeof(saved_layer));
+    REQUIRE(RestoreMapLayer() == 7 && layers[1] == 0);
+    tag[0] = 42;
+    REQUIRE(SaveMapLayer(state, NULL, "Save010") == 1 && tag[0] == 42 && saved_layer.magic[0] == 42);
+    g_test_globals.scene = 0;
+    g_test_map_block = NULL;
+}
+
 static void TestPartyFixes(void) {
     int32_t panel[0x5C0 / 4] = {0}, actor[0xDE4 / 4] = {0};
     original_status = ReadStatusId;
@@ -1693,6 +1847,9 @@ int main(void) {
     TestShopConfirmation();
     TestFieldSpell();
     TestPartyFixes();
+    TestRevivedTargets();
+    TestBattleItemCommand();
+    TestMapLayerSave();
     TestSystemMenuReturn(true, false);
     TestSystemMenuReturn(true, true);
     TestSystemMenuReturn(false, false);
@@ -1751,3 +1908,5 @@ TEST_ASM_STUB(FramePacingTimerSetupHook)
 TEST_ASM_STUB(GameLogicTickHook)
 TEST_ASM_STUB(InnRecoveryHook)
 TEST_ASM_STUB(SpearResultHook)
+TEST_ASM_STUB(BattleItemResultHook)
+TEST_ASM_STUB(BattleItemSearchHook)

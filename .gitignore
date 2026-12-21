@@ -50,6 +50,7 @@ cursor_diagnostics.txt
 !/analysis/castle_widescreen_transition.md
 !/analysis/castle_windowed_cursor.md
 /tools/*
+!/tools/make_castle_pansha_saves.py
 !/tools/ida_castle_widescreen_backdrop.py
 !/tools/ida_castle_draw_audit.py
 !/tools/ida_castle_transition.py

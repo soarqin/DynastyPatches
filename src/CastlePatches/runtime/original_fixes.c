@@ -7,17 +7,91 @@
 _Static_assert(sizeof(uintptr_t) == 4, "Castle game objects require x86");
 
 typedef int (__fastcall *ObjectFn)(void *object);
+typedef int (__stdcall *CollectTargetsFn)(int primary, int side, int area, int capacity, int32_t *targets);
+static uint8_t (__fastcall *original_action_check)(void *actor);
+static uint8_t (__fastcall *original_read_command)(void *menu, void *edx, int32_t *command);
 typedef uint8_t (__fastcall *FieldSpellFn)(void *state, void *unused_edx, int32_t *command);
 static ObjectFn original_confirm, original_status, original_clear_status;
 static uint8_t (__fastcall *original_status_tick)(void *object);
 static uint32_t displayed_effects;
 static FieldSpellFn original_field_spell;
+static int (__cdecl *original_set_name)(const char *name);
+static uint8_t (__fastcall *original_save_file)(void *state, void *edx, const char *name);
+static int (__cdecl *original_restore_map)(void);
 void *g_original_inn_recovery;
 void *g_original_spear_result;
+void *g_original_item_result;
+void *g_original_item_search;
+void BattleItemResultHook(void);
+void BattleItemSearchHook(void);
 void InnRecoveryHook(void);
 void SpearResultHook(void);
 
 enum { ROLE_SIZE = 0x350, SPELL_SIZE = 0x230, TELEPORT_SPELL = 468 };
+
+/* sub_409400 passes SCI + 1. A layer without an event file (SCI + 717)
+   cannot replace the editor's Big5 "新圖nnn" label with a title from MSG. */
+static bool IsUnnamedLayer(const char *name) {
+    return !memcmp(name, "\xB7\x73\xB9\xCF", 4) &&
+           name[4] >= '0' && name[4] <= '9' && name[5] >= '0' && name[5] <= '9' &&
+           name[6] >= '0' && name[6] <= '9' && !name[7] && !name[717 - 1];
+}
+
+static int __cdecl SetMapName(const char *name) {
+    if ((uintptr_t)_ReturnAddress() == MAP_LAYER_NAME_CALL_ADDRESS + 5 && IsUnnamedLayer(name))
+        return 0;
+    return original_set_name(name);
+}
+
+static int32_t *MapLayers(void) {
+    uint8_t *scene = *(uint8_t **)CURRENT_MAP_SCENE_ADDRESS;
+    return scene ? *(int32_t **)(scene + 0x280) : NULL;
+}
+
+/* The native 10200-byte map block stores the path and player at 0..65 and
+   script variables from 200. Use only the final eight zero bytes of the gap.
+   Never repurpose variable 998: it dispatches a script after loading. */
+enum { MAP_LAYER_TAG_OFFSET = 192, MAP_BLOCK_SIZE = 10200 };
+typedef struct {
+    char magic[6];
+    uint8_t count, index;
+} SavedLayer;
+static const char layer_magic[6] = {'C', 'P', 'L', 'A', 'Y', 1};
+_Static_assert(MAP_LAYER_TAG_OFFSET + sizeof(SavedLayer) == 200, "Keep script variables intact");
+
+static uint8_t __fastcall SaveMapLayer(void *object, void *edx, const char *name) {
+    uint8_t *state = object;
+    uint8_t *block = *(uint8_t **)(state + 0x140);
+    int32_t *layers = MapLayers();
+    static const SavedLayer empty = {0};
+    if (!block || *(int32_t *)(state + 0x13C) != MAP_BLOCK_SIZE ||
+        !layers || layers[0] < 2 || layers[0] > UINT8_MAX || layers[1] < 0 || layers[1] >= layers[0] ||
+        memcmp(block + MAP_LAYER_TAG_OFFSET, &empty, sizeof(empty)))
+        return original_save_file(object, edx, name);
+
+    SavedLayer tag;
+    memcpy(tag.magic, layer_magic, sizeof(layer_magic));
+    tag.count = (uint8_t)layers[0];
+    tag.index = (uint8_t)layers[1];
+    memcpy(block + MAP_LAYER_TAG_OFFSET, &tag, sizeof(tag));
+    uint8_t result = original_save_file(object, edx, name);
+    memset(block + MAP_LAYER_TAG_OFFSET, 0, sizeof(tag));
+    return result;
+}
+
+static int __cdecl RestoreMapLayer(void) {
+    uint8_t *block = *(uint8_t **)MAP_SAVE_BUFFER_ADDRESS;
+    SavedLayer tag;
+    memcpy(&tag, block + MAP_LAYER_TAG_OFFSET, sizeof(tag));
+    if (memcmp(tag.magic, layer_magic, sizeof(layer_magic))) return original_restore_map();
+
+    memset(block + MAP_LAYER_TAG_OFFSET, 0, sizeof(tag));
+    int result = original_restore_map();
+    int32_t *layers = MapLayers();
+    if (layers && tag.count == layers[0] && tag.index < tag.count)
+        layers[1] = tag.index;
+    return result;
+}
 
 static int __fastcall ConfirmShopQuantity(void *object) {
     int result = original_confirm(object);
@@ -99,7 +173,60 @@ static int __fastcall ClearBattleStatus(void *object) {
     return original_clear_status(object);
 }
 
+static uint8_t __fastcall ReadBattleCommand(void *menu, void *edx, int32_t *command) {
+    uint8_t ready = original_read_command(menu, edx, command);
+    if (!ready || command[0] != 7) return ready;
+
+    /* sub_423A00 copies 57 dwords. The native reader leaves the last one
+       uninitialized, but sub_420310 uses it as the inventory category. */
+    static const int32_t categories[] = {5, 4, 2, 0};
+    const uint8_t *items = *(const uint8_t *const *)((uint8_t *)menu + 0x5E4);
+    command[56] = -1;
+    if (items && *(const int32_t *)(items + 0x5F0) == command[53]) {
+        uint32_t tab = *(const uint32_t *)(items + 0x5F8);
+        if (tab < sizeof(categories) / sizeof(categories[0])) command[56] = categories[tab];
+    }
+    return ready;
+}
+
+static void RefreshEnemyTargets(uint8_t *actor) {
+    /* The dispatcher sends actions 1..3 to the attack path and 7 to the item path. */
+    int action = *(int32_t *)(actor + 0xCF0);
+    if (action < 1 || action > 3 || *(int32_t *)(actor + 0x850) != 0) return;
+
+    const int32_t *skill = *(const int32_t *const *)(actor + 0x848);
+    int primary = *(int32_t *)(actor + 0x7A0);
+    if (!skill || primary < 0 || primary >= 16) return;
+    int type = skill[6], side = skill[8], area = skill[9];
+    if ((type != 1 && type != 2 && type != 4) || side != 0 || area < 1 || area > 3) return;
+
+    /* Reuse the original row/column/party lookup without rolling another primary target.
+       A zero count lets the native action check handle an empty area as usual. */
+    CollectTargetsFn collect = (CollectTargetsFn)BATTLE_COLLECT_TARGETS_ADDRESS;
+    *(int32_t *)(actor + 0xC8) = collect(primary, side, area, 16, (int32_t *)(actor + 0x88));
+}
+
+static uint8_t __fastcall CheckBattleAction(void *actor) {
+    /* The original check may replace the skill if all its old targets have died. */
+    RefreshEnemyTargets(actor);
+    return original_action_check(actor);
+}
+
 bool InstallOriginalFixes(void) {
+    static const uint8_t selection[] = {0x89, 0xBE, 0xF0, 0x05, 0, 0};
+    static const uint8_t lookup[] = {0xE8, 0x8C, 0x10, 0x02, 0};
+    static const uint8_t item_result[] = {0x8B, 0xF0, 0x8B, 0x54, 0x24, 0x10};
+    static const uint8_t read_command[] = {0x8A, 0x81, 0xA4, 0x05, 0, 0, 0x84, 0xC0};
+    static const uint8_t copy_command[] = {0x8D, 0xBB, 0xFC, 0x0C, 0, 0, 0xB9, 0x39, 0, 0, 0,
+                                           0x8B, 0xF5, 0x33, 0xC0, 0xF3, 0xA5};
+    static const uint8_t item_search[] = {0xE8, 0x1C, 0x6A, 0x01, 0, 0x8B, 0x86, 0xC8, 0, 0, 0};
+    static const uint8_t item_debit[] = {0x8B, 0x86, 0xDC, 0x0D, 0, 0, 0x8B, 0x8E, 0xD0, 0x0D, 0, 0,
+                                         0x8B, 0x15, 0x48, 0x1C, 0x8E, 0, 0x50, 0x6A, 1, 0x51,
+                                         0x8B, 0x8A, 0x90, 0, 0, 0, 0xE8, 0x4F, 0x90, 1, 0};
+    static const uint8_t set_name[] = {0x56, 0x57, 0x8B, 0x3D, 0xBC, 0xF3, 0x46, 0};
+    static const uint8_t layer_name[] = {0xE8, 0x51, 0x8D, 0xFF, 0xFF};
+    static const uint8_t save_file[] = {0x6A, 0xFF, 0x64, 0xA1, 0, 0, 0, 0, 0x68, 0xB9, 0xF3, 0x45, 0};
+    static const uint8_t restore_map[] = {0x6A, 0xFF, 0x68, 0x7B, 0xFF, 0x45, 0};
     static const uint8_t load[] = {0x3D, 0x80, 0x1A, 0, 0};
     static const uint8_t exit_action[] = {0xC6, 0x44, 0x24, 0x17, 1};
     static const uint8_t close[] = {0x88, 0x9E, 0x79, 0x05, 0, 0};
@@ -112,6 +239,8 @@ bool InstallOriginalFixes(void) {
     static const uint8_t tick[] = {0x56, 0x8B, 0xF1, 0x8B, 0x86, 0xC0, 0x05, 0, 0};
     static const uint8_t records[] = {0x8B, 0x34, 0x85, 0x04, 0xFD, 0x89, 0};
     static const uint8_t clear[] = {0x57, 0x8D, 0xB9, 0x34, 0x0A, 0, 0};
+    static const uint8_t action_check[] = {0x83, 0xEC, 0x08, 0x53, 0x55, 0x57, 0x8B, 0xF9};
+    static const uint8_t collect[] = {0x51, 0x8B, 0x44, 0x24, 0x08, 0x53, 0x55, 0x56, 0x85, 0xC0};
     static const uint8_t spear[] = {0x8B, 0x8F, 0xE8, 0x01, 0, 0, 0x5F, 0x89, 0x4E, 0x44};
     static const uint8_t spear_flag[] = {0xC6, 0x46, 0x48, 0x01};
     const uint32_t role_limit = 9 * ROLE_SIZE;
@@ -121,11 +250,17 @@ bool InstallOriginalFixes(void) {
     const uint8_t *limit = (const uint8_t *)SAVE_ROLE_LIMIT_ADDRESS;
     bool fixed = limit[0] == load[0] && !memcmp(limit + 1, &role_limit, sizeof(role_limit));
     if ((!fixed && memcmp(limit, load, sizeof(load))) ||
+        memcmp((void *)BATTLE_ITEM_SELECTION_ADDRESS, selection, sizeof(selection)) ||
+        memcmp((void *)BATTLE_ITEM_LOOKUP_ADDRESS, lookup, sizeof(lookup)) ||
+        memcmp((void *)BATTLE_COMMAND_COPY_ADDRESS, copy_command, sizeof(copy_command)) ||
+        memcmp((void *)BATTLE_ITEM_DEBIT_ADDRESS, item_debit, sizeof(item_debit)) ||
+        memcmp((void *)MAP_LAYER_NAME_CALL_ADDRESS, layer_name, sizeof(layer_name)) ||
         memcmp((void *)INN_EXIT_ACTION_ADDRESS, exit_action, sizeof(exit_action)) ||
         memcmp((void *)INN_CLOSE_ADDRESS, close, sizeof(close)) ||
         memcmp((void *)SHOP_CONFIRM_CALL_ADDRESS, confirm_call, sizeof(confirm_call)) ||
         memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
         memcmp((void *)BATTLE_PARTY_INIT_CALL_ADDRESS, init_call, sizeof(init_call)) ||
+        memcmp((void *)BATTLE_COLLECT_TARGETS_ADDRESS, collect, sizeof(collect)) ||
         memcmp((void *)(SPEAR_RESULT_ADDRESS - sizeof(spear_flag)), spear_flag, sizeof(spear_flag))) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
@@ -139,12 +274,19 @@ bool InstallOriginalFixes(void) {
     } hooks[] = {
 #define FIX_HOOK(address, bytes, hook, original) \
         {address, bytes, sizeof(bytes), (LPVOID)(uintptr_t)(hook), (LPVOID *)&(original)}
+        FIX_HOOK(MAP_SET_NAME_ADDRESS, set_name, SetMapName, original_set_name),
+        FIX_HOOK(MAP_SAVE_FILE_ADDRESS, save_file, SaveMapLayer, original_save_file),
+        FIX_HOOK(MAP_RESTORE_ADDRESS, restore_map, RestoreMapLayer, original_restore_map),
         FIX_HOOK(INN_RECOVERY_ADDRESS, recover, InnRecoveryHook, g_original_inn_recovery),
         FIX_HOOK(SHOP_CONFIRM_FUNCTION_ADDRESS, confirm, ConfirmShopQuantity, original_confirm),
         FIX_HOOK(FIELD_SPELL_FUNCTION_ADDRESS, spell, CastFieldSpell, original_field_spell),
         FIX_HOOK(BATTLE_STATUS_FUNCTION_ADDRESS, status, DrawBattleStatus, original_status),
         FIX_HOOK(BATTLE_STATUS_TICK_ADDRESS, tick, TickBattleStatus, original_status_tick),
         FIX_HOOK(BATTLE_CLEAR_STATUS_ADDRESS, clear, ClearBattleStatus, original_clear_status),
+        FIX_HOOK(BATTLE_ACTION_CHECK_ADDRESS, action_check, CheckBattleAction, original_action_check),
+        FIX_HOOK(BATTLE_ITEM_RESULT_ADDRESS, item_result, BattleItemResultHook, g_original_item_result),
+        FIX_HOOK(BATTLE_COMMAND_READ_ADDRESS, read_command, ReadBattleCommand, original_read_command),
+        FIX_HOOK(BATTLE_ITEM_SEARCH_CALL_ADDRESS, item_search, BattleItemSearchHook, g_original_item_search),
         FIX_HOOK(SPEAR_RESULT_ADDRESS, spear, SpearResultHook, g_original_spear_result),
 #undef FIX_HOOK
     };

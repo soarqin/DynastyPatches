@@ -34,6 +34,8 @@ extern _g_original_timer_setup
 extern _g_original_game_logic_tick
 extern _g_original_inn_recovery
 extern _g_original_spear_result
+extern _g_original_item_result
+extern _g_original_item_search
 
 global _SurfaceFormatHook
 global _RendererWidthHook
@@ -60,8 +62,31 @@ global _FramePacingTimerSetupHook
 global _GameLogicTickHook
 global _InnRecoveryHook
 global _SpearResultHook
+global _BattleItemResultHook
+global _BattleItemSearchHook
 
 section .text
+
+_BattleItemResultHook:
+    ; The menu moved the selected stack to the front. Its former slot now
+    ; contains the preceding item. Use the ID captured before the move.
+    mov eax, [ebp+5F0h]
+    jmp [_g_original_item_result]
+
+_BattleItemSearchHook:
+    ; Skip only the all-bag debit for a player item command. The animation
+    ; at 42036C consumes one from the category carried in the command.
+    cmp dword [esi+850h], 1
+    jne .native
+    cmp dword [esi+0CF0h], 7
+    jne .native
+    cmp dword [esi+0DDCh], 5
+    ja .native
+    add esp, 4                      ; discard the pending item ID argument
+    mov eax, CASTLE_BATTLE_ITEM_SEARCH_CONTINUE
+    jmp eax
+.native:
+    jmp [_g_original_item_search]
 
 _InnRecoveryHook:
     ; Only the inn's own exit button sets 2. Loading a save sets 1.
