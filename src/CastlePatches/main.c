@@ -86,7 +86,6 @@ typedef struct PatchSite {
 } PatchSite;
 
 typedef struct PatchGroup {
-    const wchar_t *name;
     const PatchSite *sites;
     size_t count;
 } PatchGroup;
@@ -98,47 +97,20 @@ static const uint8_t kNoCdDriveReplacement[] = {0x83, 0xF8, 0x02, 0x7C};
 static const uint8_t kNoCdAccessExpected[] = {0x74, 0x2E};
 static const uint8_t kNoCdAccessReplacement[] = {0xEB, 0x2E};
 static const PatchSite kNoCdSites[] = {
-    {0x00402A3Fu, kNoCdDriveExpected, kNoCdDriveReplacement, PATCH_LENGTH(kNoCdDriveExpected)},
-    {0x00402A62u, kNoCdAccessExpected, kNoCdAccessReplacement, PATCH_LENGTH(kNoCdAccessExpected)},
-};
-
-static const uint8_t kMingyuExpected[] = {0x83, 0xFE, 0x28};
-static const uint8_t kMingyuReplacement[] = {0x83, 0xFE, 0x30};
-static const PatchSite kMingyuSites[] = {
-    {0x00423590u, kMingyuExpected, kMingyuReplacement, PATCH_LENGTH(kMingyuExpected)},
-};
-
-static const uint8_t kResistance1Expected[] = {0x89, 0x54, 0x39, 0x74};
-static const uint8_t kResistance1Replacement[] = {0x89, 0x54, 0x39, 0x70};
-static const uint8_t kResistance2Expected[] = {0x89, 0x54, 0x39, 0x78};
-static const uint8_t kResistance2Replacement[] = {0x89, 0x54, 0x39, 0x74};
-static const uint8_t kResistance3Expected[] = {0x89, 0x54, 0x39, 0x7C};
-static const uint8_t kResistance3Replacement[] = {0x89, 0x54, 0x39, 0x78};
-static const uint8_t kResistance4Expected[] = {0x89, 0x94, 0x39, 0x80, 0x00, 0x00, 0x00};
-static const uint8_t kResistance4Replacement[] = {0x89, 0x94, 0x39, 0x7C, 0x00, 0x00, 0x00};
-static const uint8_t kResistance5Expected[] = {0x89, 0x94, 0x39, 0x84, 0x00, 0x00, 0x00};
-static const uint8_t kResistance5Replacement[] = {0x89, 0x94, 0x39, 0x80, 0x00, 0x00, 0x00};
-static const uint8_t kResistance6Expected[] = {0x89, 0x84, 0x3A, 0x88, 0x00, 0x00, 0x00};
-static const uint8_t kResistance6Replacement[] = {0x89, 0x84, 0x3A, 0x84, 0x00, 0x00, 0x00};
-static const PatchSite kResistanceSites[] = {
-    {0x00440E90u, kResistance1Expected, kResistance1Replacement, PATCH_LENGTH(kResistance1Expected)},
-    {0x00440EB6u, kResistance2Expected, kResistance2Replacement, PATCH_LENGTH(kResistance2Expected)},
-    {0x00440EDCu, kResistance3Expected, kResistance3Replacement, PATCH_LENGTH(kResistance3Expected)},
-    {0x00440F02u, kResistance4Expected, kResistance4Replacement, PATCH_LENGTH(kResistance4Expected)},
-    {0x00440F2Bu, kResistance5Expected, kResistance5Replacement, PATCH_LENGTH(kResistance5Expected)},
-    {0x00440F54u, kResistance6Expected, kResistance6Replacement, PATCH_LENGTH(kResistance6Expected)},
+    {(uint32_t)NO_CD_DRIVE_ADDRESS, kNoCdDriveExpected, kNoCdDriveReplacement, PATCH_LENGTH(kNoCdDriveExpected)},
+    {(uint32_t)NO_CD_ACCESS_ADDRESS, kNoCdAccessExpected, kNoCdAccessReplacement, PATCH_LENGTH(kNoCdAccessExpected)},
 };
 
 static const uint8_t kAnywhereSaveExpected[] = {0x8B, 0x80, 0x80, 0x03, 0x00, 0x00};
 static const uint8_t kAnywhereSaveReplacement[] = {0xB8, 0x01, 0x00, 0x00, 0x00, 0x90};
 static const PatchSite kAnywhereSaveSites[] = {
-    {0x0040A0C2u, kAnywhereSaveExpected, kAnywhereSaveReplacement, PATCH_LENGTH(kAnywhereSaveExpected)},
+    {(uint32_t)ANYWHERE_SAVE_ADDRESS, kAnywhereSaveExpected, kAnywhereSaveReplacement, PATCH_LENGTH(kAnywhereSaveExpected)},
 };
 
 static const uint8_t kMaxLootExpected[] = {0x99, 0xB9, 0x64, 0x00, 0x00, 0x00, 0xF7, 0xF9};
 static const uint8_t kMaxLootReplacement[] = {0x99, 0xBA, 0x01, 0x00, 0x00, 0x00, 0x90, 0x90};
 static const PatchSite kMaxLootSites[] = {
-    {0x00443A22u, kMaxLootExpected, kMaxLootReplacement, PATCH_LENGTH(kMaxLootExpected)},
+    {(uint32_t)MAX_LOOT_ADDRESS, kMaxLootExpected, kMaxLootReplacement, PATCH_LENGTH(kMaxLootExpected)},
 };
 
 static const uint8_t kMaxGrowth1Expected[] = {0x99, 0xB9, 0x03, 0x00, 0x00, 0x00, 0xF7, 0xF9};
@@ -148,17 +120,15 @@ static const uint8_t kMaxGrowth2Replacement[] = {0x99, 0xBA, 0x02, 0x00, 0x00, 0
 static const uint8_t kMaxGrowth3Expected[] = {0xF7, 0xFE, 0x8B, 0xC2, 0x03, 0xC7};
 static const uint8_t kMaxGrowth3Replacement[] = {0x8D, 0x44, 0x3E, 0xFF, 0x90, 0x90};
 static const PatchSite kMaxGrowthSites[] = {
-    {0x00443BB9u, kMaxGrowth1Expected, kMaxGrowth1Replacement, PATCH_LENGTH(kMaxGrowth1Expected)},
-    {0x00443BFBu, kMaxGrowth2Expected, kMaxGrowth2Replacement, PATCH_LENGTH(kMaxGrowth2Expected)},
-    {0x00443D7Du, kMaxGrowth3Expected, kMaxGrowth3Replacement, PATCH_LENGTH(kMaxGrowth3Expected)},
+    {(uint32_t)MAX_GROWTH_1_ADDRESS, kMaxGrowth1Expected, kMaxGrowth1Replacement, PATCH_LENGTH(kMaxGrowth1Expected)},
+    {(uint32_t)MAX_GROWTH_2_ADDRESS, kMaxGrowth2Expected, kMaxGrowth2Replacement, PATCH_LENGTH(kMaxGrowth2Expected)},
+    {(uint32_t)MAX_GROWTH_3_ADDRESS, kMaxGrowth3Expected, kMaxGrowth3Replacement, PATCH_LENGTH(kMaxGrowth3Expected)},
 };
 
-static const PatchGroup kNoCdGroup = {L"免 CD", kNoCdSites, _countof(kNoCdSites)};
-static const PatchGroup kMingyuGroup = {L"修复冥杀狱阵", kMingyuSites, _countof(kMingyuSites)};
-static const PatchGroup kResistanceGroup = {L"修复抗性", kResistanceSites, _countof(kResistanceSites)};
-static const PatchGroup kAnywhereSaveGroup = {L"随时存档", kAnywhereSaveSites, _countof(kAnywhereSaveSites)};
-static const PatchGroup kMaxGrowthGroup = {L"最大成长", kMaxGrowthSites, _countof(kMaxGrowthSites)};
-static const PatchGroup kMaxLootGroup = {L"最大掉宝", kMaxLootSites, _countof(kMaxLootSites)};
+static const PatchGroup kNoCdGroup = {kNoCdSites, _countof(kNoCdSites)};
+static const PatchGroup kAnywhereSaveGroup = {kAnywhereSaveSites, _countof(kAnywhereSaveSites)};
+static const PatchGroup kMaxGrowthGroup = {kMaxGrowthSites, _countof(kMaxGrowthSites)};
+static const PatchGroup kMaxLootGroup = {kMaxLootSites, _countof(kMaxLootSites)};
 
 static bool ReadProcessExact(HANDLE process, uint32_t address, void *buffer, uint32_t length) {
     SIZE_T read = 0;
@@ -183,6 +153,7 @@ static bool WriteProtected(HANDLE process, uint32_t address, const void *data, u
                                          (SIZE_T)length,
                                          &written) &&
                       written == (SIZE_T)length;
+    DWORD write_error = written_ok ? ERROR_SUCCESS : GetLastError();
     DWORD ignored = 0;
     bool restored = VirtualProtectEx(process,
                                      (LPVOID)(uintptr_t)address,
@@ -191,6 +162,8 @@ static bool WriteProtected(HANDLE process, uint32_t address, const void *data, u
                                      &ignored) != FALSE;
     if (written_ok) {
         FlushInstructionCache(process, (LPCVOID)(uintptr_t)address, (SIZE_T)length);
+    } else if (write_error != ERROR_SUCCESS) {
+        SetLastError(write_error);
     }
     return written_ok && restored;
 }
@@ -242,30 +215,9 @@ static bool InjectRuntimeDll(HANDLE process) {
         return false;
     }
 
-    LPVOID remote_data = VirtualAllocEx(process,
-                                        NULL,
-                                        RUNTIME_STUB_DATA_SIZE,
-                                        MEM_RESERVE | MEM_COMMIT,
-                                        PAGE_READWRITE);
-    LPVOID remote_code = VirtualAllocEx(process,
-                                        NULL,
-                                        kRuntimeLoaderStubSize,
-                                        MEM_RESERVE | MEM_COMMIT,
-                                        PAGE_READWRITE);
-    if (remote_data == NULL || remote_code == NULL ||
-        (uintptr_t)remote_data > UINT32_MAX || (uintptr_t)remote_code > UINT32_MAX) {
-        if (remote_data != NULL) VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
-        if (remote_code != NULL) VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
-        SetLastError(ERROR_NOT_SUPPORTED);
-        return false;
-    }
-
-    uint32_t code_address = (uint32_t)(uintptr_t)remote_code;
     uint8_t data[RUNTIME_STUB_DATA_SIZE] = {0};
     size_t path_bytes = (wcslen(dll_path) + 1u) * sizeof(wchar_t);
     if (path_bytes > RUNTIME_STUB_KERNEL_NAME_OFFSET) {
-        VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
-        VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
         SetLastError(ERROR_BUFFER_OVERFLOW);
         return false;
     }
@@ -274,83 +226,86 @@ static bool InjectRuntimeDll(HANDLE process) {
     memcpy(data + RUNTIME_STUB_LOAD_NAME_OFFSET, "LoadLibraryW", sizeof("LoadLibraryW"));
     memcpy(data + RUNTIME_STUB_START_NAME_OFFSET, "CastleRuntimeStart", sizeof("CastleRuntimeStart"));
 
-    SIZE_T written = 0;
-    if (!WriteProcessMemory(process, remote_data, data, sizeof(data), &written) || written != sizeof(data)) {
-        VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
-        VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
+    LPVOID remote_data = VirtualAllocEx(process,
+                                        NULL,
+                                        RUNTIME_STUB_DATA_SIZE,
+                                        MEM_RESERVE | MEM_COMMIT,
+                                        PAGE_READWRITE);
+    LPVOID remote_code = remote_data != NULL
+        ? VirtualAllocEx(process,
+                         NULL,
+                         kRuntimeLoaderStubSize,
+                         MEM_RESERVE | MEM_COMMIT,
+                         PAGE_READWRITE)
+        : NULL;
+    if (remote_data == NULL || remote_code == NULL ||
+        (uintptr_t)remote_data > UINT32_MAX || (uintptr_t)remote_code > UINT32_MAX) {
+        DWORD error = (remote_data == NULL || remote_code == NULL)
+            ? GetLastError()
+            : ERROR_NOT_SUPPORTED;
+        if (remote_data != NULL) VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
+        if (remote_code != NULL) VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
+        SetLastError(error != ERROR_SUCCESS ? error : ERROR_NOT_SUPPORTED);
         return false;
     }
 
-    if (!WriteProcessMemory(process, remote_code, kRuntimeLoaderStub, kRuntimeLoaderStubSize, &written) ||
-        written != kRuntimeLoaderStubSize) {
-        VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
-        VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
-        return false;
-    }
+    SIZE_T written = 0;
     DWORD old_protection = 0;
-    if (!VirtualProtectEx(process,
-                          remote_code,
-                          kRuntimeLoaderStubSize,
-                          PAGE_EXECUTE_READ,
-                          &old_protection)) {
-        VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
-        VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
-        return false;
-    }
-    FlushInstructionCache(process, remote_code, kRuntimeLoaderStubSize);
+    bool prepared =
+        WriteProcessMemory(process, remote_data, data, sizeof(data), &written) &&
+        written == sizeof(data) &&
+        WriteProcessMemory(process, remote_code, kRuntimeLoaderStub, kRuntimeLoaderStubSize, &written) &&
+        written == kRuntimeLoaderStubSize &&
+        VirtualProtectEx(process, remote_code, kRuntimeLoaderStubSize, PAGE_EXECUTE_READ, &old_protection);
+    if (prepared) FlushInstructionCache(process, remote_code, kRuntimeLoaderStubSize);
 
     /* Pass the data block as lpParameter; the stub reads it from [ebp+8]. */
-    HANDLE thread = CreateRemoteThread(process,
-                                       NULL,
-                                       0,
-                                       (LPTHREAD_START_ROUTINE)(uintptr_t)code_address,
-                                       remote_data,
-                                       0,
-                                       NULL);
+    HANDLE thread = prepared
+        ? CreateRemoteThread(process,
+                             NULL,
+                             0,
+                             (LPTHREAD_START_ROUTINE)(uintptr_t)remote_code,
+                             remote_data,
+                             0,
+                             NULL)
+        : NULL;
     if (thread == NULL) {
+        DWORD error = GetLastError();
         VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
         VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
+        SetLastError(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
         return false;
     }
 
     DWORD wait_result = WaitForSingleObject(thread, 10000);
     DWORD exit_code = 0;
-    if (wait_result == WAIT_OBJECT_0) {
-        if (!GetExitCodeThread(thread, &exit_code)) {
-            DWORD error = GetLastError();
-            CloseHandle(thread);
-            /* The remote thread has terminated, so both temporary mappings
-               are safe to release even when querying its exit code failed. */
-            VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
-            VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
-            SetLastError(error);
-            return false;
-        }
-    } else if (wait_result == WAIT_TIMEOUT) {
+    if (wait_result != WAIT_OBJECT_0) {
         /* The loader stub only waits while import slots are unresolved.  Do
            not resume the game with a half-installed runtime and do not leave
-           this as a silent success: its thread is still executing, so the
+           this as a silent success: its thread may still be executing, so the
            caller must terminate the suspended process instead of freeing its
            code/data mappings underneath it. */
-        CloseHandle(thread);
-        SetLastError(ERROR_TIMEOUT);
-        return false;
-    } else {
-        DWORD error = GetLastError();
+        DWORD error = wait_result == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
         CloseHandle(thread);
         SetLastError(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
         return false;
     }
+
+    bool got_exit_code = GetExitCodeThread(thread, &exit_code) != FALSE;
+    DWORD exit_error = got_exit_code ? ERROR_SUCCESS : GetLastError();
     CloseHandle(thread);
+    /* The remote thread has terminated, so both temporary mappings are safe to release. */
+    VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
+    VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
+    if (!got_exit_code) {
+        SetLastError(exit_error != ERROR_SUCCESS ? exit_error : ERROR_GEN_FAILURE);
+        return false;
+    }
     g_runtime_start_result = exit_code;
-    if (wait_result == WAIT_OBJECT_0 && exit_code != 1) {
-        VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
-        VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
+    if (exit_code != 1) {
         SetLastError(ERROR_DLL_INIT_FAILED);
         return false;
     }
-    VirtualFreeEx(process, remote_data, 0, MEM_RELEASE);
-    VirtualFreeEx(process, remote_code, 0, MEM_RELEASE);
     return true;
 }
 
@@ -360,7 +315,6 @@ static void ApplySelectedPatches(HANDLE process) {
         const PatchGroup *group;
     } groups[] = {
         {ID_NO_CD, &kNoCdGroup}, {ID_ANYWHERE_SAVE, &kAnywhereSaveGroup},
-        {ID_ORIGINAL_FIXES, &kMingyuGroup}, {ID_ORIGINAL_FIXES, &kResistanceGroup},
         {ID_MAX_GROWTH, &kMaxGrowthGroup}, {ID_MAX_LOOT, &kMaxLootGroup},
     };
     for (size_t index = 0; index < _countof(groups); ++index) {

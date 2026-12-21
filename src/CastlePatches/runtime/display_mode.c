@@ -64,8 +64,10 @@ void CastleLogDisplayEvent(UINT message, WPARAM w_param, LPARAM l_param) {
     if (message == WM_ERASEBKGND) {
         /* Coalesce bursts of invalidations without logging every frame. */
         static DWORD last;
+        static bool logged;
         DWORD now = GetTickCount();
-        if (last && now - last < 1000) return;
+        if (logged && now - last < 1000) return;
+        logged = true;
         last = now;
     }
     FILE *file = OpenDisplayEvent();

@@ -119,6 +119,17 @@ static void TestTiles(void) {
     for (int y = Y; y < Y + 480; ++y)
         for (int x = X; x < X + 864; ++x)
             CHECK(video[y][x] == 1 + ((x + 1) / X) % 11 + 11 * (((y + 1) / Y) % 11));
+
+    /* Null or zero-sized inputs must return without calling the blitters. */
+    int calls_before = mask_calls;
+    CastleMapLayer empty_layer = {.pixels = image, .width = 0, .height = 480};
+    CastleMapTiles incomplete_tiles = {.frame = frame, .data = NULL, .offsets = offsets};
+    DrawMapMask(&target, NULL, &layer, false, Mask);
+    DrawMapMask(&target, &incomplete_tiles, &layer, false, Mask);
+    DrawMapMask(&target, &tiles, &empty_layer, false, Mask);
+    DrawMapTiles(&target, NULL, 0, Tile);
+    DrawMapTiles(&target, &incomplete_tiles, 0, Tile);
+    CHECK(mask_calls == calls_before);
     free(frame);
 }
 

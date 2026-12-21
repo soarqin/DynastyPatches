@@ -55,19 +55,24 @@ static void DrawFix(const DRAWITEMSTRUCT *item) {
 /* Keep the footer reachable on a short work area. The list scrolls at the
    original font and line height when it cannot fit all rows at once. */
 static void FitFixList(HWND dialog, HWND list) {
-    RECT window, rect;
+    RECT window, list_rect, rect;
     GetWindowRect(dialog, &window);
     GetClientRect(list, &rect);
-    SendMessageW(list, LB_SETITEMHEIGHT, 0, rect.bottom / (int)ARRAYSIZE(fixes));
+    int item_height = rect.bottom / (int)ARRAYSIZE(fixes);
+    if (item_height > 0) SendMessageW(list, LB_SETITEMHEIGHT, 0, item_height);
     MONITORINFO monitor = {sizeof(monitor)};
     if (!GetMonitorInfoW(MonitorFromWindow(dialog, MONITOR_DEFAULTTONEAREST), &monitor)) return;
     int height = monitor.rcWork.bottom - monitor.rcWork.top;
     int excess = window.bottom - window.top - height;
     if (excess <= 0) return;
 
+    GetWindowRect(list, &list_rect);
+    int list_height = list_rect.bottom - list_rect.top - excess;
+    if (item_height > 0 && list_height < item_height) list_height = item_height;
     SetWindowPos(dialog, NULL, window.left, monitor.rcWork.top, window.right - window.left, height,
                  SWP_NOACTIVATE | SWP_NOZORDER);
-    SetWindowPos(list, NULL, 0, 0, rect.right, rect.bottom - excess, SWP_NOMOVE | SWP_NOZORDER);
+    SetWindowPos(list, NULL, 0, 0, list_rect.right - list_rect.left, list_height,
+                 SWP_NOMOVE | SWP_NOZORDER);
     const int footer[] = {IDC_FIX_NOTE, IDOK};
     for (size_t i = 0; i < ARRAYSIZE(footer); ++i) {
         HWND control = GetDlgItem(dialog, footer[i]);

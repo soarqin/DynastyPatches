@@ -257,7 +257,7 @@ static void Setup(bool rgb565) {
     g_logic_updated = false;
     g_map_frame = g_map_frame_suppressed = g_frame_upload_prepared = 0;
     g_map_active = g_cursor_map_active = 0;
-    g_suppressed_ui_sprite = 0;
+    g_suppress_ui_sprite = false;
     g_factory_opcode = UINT32_MAX;
     g_test_mode[1] = WIDESCREEN_CLIENT_WIDTH;
     g_test_mode[2] = GAME_CLIENT_HEIGHT;
@@ -806,6 +806,8 @@ static void TestScriptActors(void) {
     REQUIRE(RuntimeScriptEnd() == 1 && g_view->count == 0);
     g_test_globals.player = sprite;
     CheckActor(sprite, true);
+    /* Reloading into the same scene reuses its view without leaking duplicates. */
+    REQUIRE(RuntimeMapLoad(g_test_scene, NULL, "reload") == 5 && g_view && !g_view->next);
     RuntimeMapSceneRelease(g_test_scene, NULL);
     REQUIRE(!g_view && !g_views);
     g_test_globals.player = NULL;
@@ -1686,6 +1688,27 @@ static void TestWindowHotkeys(void) {
     g_display_mode = CASTLE_BORDERLESS;
     REQUIRE(RuntimeWindowProcedure(NULL, WM_SYSKEYUP, VK_RETURN, 0) == 0);
     REQUIRE(g_test_wndproc_calls == 2);
+    /* Title restore timer must survive GetTickCount() + 1500 wrapping to 0. */
+    HWND window = CreateWindowExW(0, L"STATIC", L"Castle", WS_POPUP, 0, 0, 16, 16,
+                                  NULL, NULL, GetModuleHandleW(NULL), NULL);
+    REQUIRE(window != NULL);
+    wcscpy_s(g_original_window_title, _countof(g_original_window_title), L"Castle");
+    WriteRuntimeWindow(window);
+    g_display_mode = CASTLE_WINDOWED;
+    g_test_tick = (DWORD)(0u - 1500u);
+    ShowEncounterRateFeedback(75);
+    REQUIRE(g_title_restore_due == 1);
+    wchar_t title[64] = L"";
+    REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"遇敌率：75%") == 0);
+    g_test_tick = 0;
+    REQUIRE(RuntimeWindowProcedure(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0) == 0);
+    REQUIRE(g_title_restore_due == 1);
+    g_test_tick = 1;
+    REQUIRE(RuntimeWindowProcedure(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0) == 0);
+    REQUIRE(g_title_restore_due == 0);
+    REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"Castle") == 0);
+    WriteRuntimeWindow(NULL);
+    REQUIRE(DestroyWindow(window));
     g_display_mode = CASTLE_FULLSCREEN;
     g_original_window_proc = NULL;
 }
@@ -1795,6 +1818,14 @@ static void TestShopConfirmation(void) {
     dialog[0x5D8 / 4] = 0;
     dialog[0x5B0 / 4] = 1;
     REQUIRE(ConfirmShopQuantity(dialog) == 1); /* selling */
+    dialog[0x5D8 / 4] = 1;
+    dialog[0x5B0 / 4] = 1;
+    g_test_globals.state = 0;
+    REQUIRE(ConfirmShopQuantity(dialog) == 0);
+    g_test_globals.state = (uintptr_t)state;
+    SetTestPointer(dialog, 0x598, NULL);
+    dialog[0x5B0 / 4] = 1;
+    REQUIRE(ConfirmShopQuantity(dialog) == 0);
     g_test_globals.state = 0;
 }
 
@@ -1827,6 +1858,12 @@ static void TestFieldSpell(void) {
     REQUIRE(CastFieldSpell(state, NULL, command) && *mp == 10);
     spell[0x1EC / 4] = 0;
     REQUIRE(CastFieldSpell(state, NULL, command) && *mp == 10);
+    spell[0x1EC / 4] = 12;
+    SetTestPointer(state, 0xB4, NULL);
+    REQUIRE(!CastFieldSpell(state, NULL, command));
+    SetTestPointer(state, 0xB4, spells);
+    SetTestPointer(state, 0xA4, NULL);
+    REQUIRE(!CastFieldSpell(state, NULL, command));
 }
 
 static int status_draw_count;
@@ -2020,8 +2057,22 @@ static void TestMapLayerSave(void) {
     REQUIRE(RestoreMapLayer() == 7 && layers[1] == 0);
     tag[0] = 42;
     REQUIRE(SaveMapLayer(state, NULL, "Save010") == 1 && tag[0] == 42 && saved_layer.magic[0] == 42);
-    g_test_globals.scene = 0;
     g_test_map_block = NULL;
+    REQUIRE(RestoreMapLayer() == 7);
+    g_test_globals.scene = 0;
+
+    /* Byte-patch validator accepts original or already-patched bytes, rejects mismatch. */
+    uint8_t sample[4] = {0x83, 0xFE, 0x28, 0x90};
+    const uint8_t expected[3] = {0x83, 0xFE, 0x28}, patched[3] = {0x83, 0xFE, 0x30};
+    OriginalBytePatch patch = {(uintptr_t)sample, expected, patched, sizeof(expected), true};
+    REQUIRE(ValidateBytePatches(&patch, 1));
+    REQUIRE(ApplyBytePatches(&patch, 1) && memcmp(sample, patched, sizeof(patched)) == 0);
+    REQUIRE(ValidateBytePatches(&patch, 1));
+    patch.accept_patched = false;
+    REQUIRE(!ValidateBytePatches(&patch, 1));
+    sample[2] = 0x29;
+    patch.accept_patched = true;
+    REQUIRE(!ValidateBytePatches(&patch, 1));
 }
 
 static unsigned effect_refreshes;

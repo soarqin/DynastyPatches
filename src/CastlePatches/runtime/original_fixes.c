@@ -44,7 +44,7 @@ static bool IsUnnamedLayer(const char *name) {
 }
 
 static int __cdecl SetMapName(const char *name) {
-    if ((uintptr_t)_ReturnAddress() == MAP_LAYER_NAME_CALL_ADDRESS + 5 && IsUnnamedLayer(name))
+    if (name && (uintptr_t)_ReturnAddress() == MAP_LAYER_NAME_CALL_ADDRESS + 5 && IsUnnamedLayer(name))
         return 0;
     return original_set_name(name);
 }
@@ -87,6 +87,7 @@ static uint8_t __fastcall SaveMapLayer(void *object, void *edx, const char *name
 
 static int __cdecl RestoreMapLayer(void) {
     uint8_t *block = *(uint8_t **)MAP_SAVE_BUFFER_ADDRESS;
+    if (!block) return original_restore_map();
     SavedLayer tag;
     memcpy(&tag, block + MAP_LAYER_TAG_OFFSET, sizeof(tag));
     if (memcmp(tag.magic, layer_magic, sizeof(layer_magic))) return original_restore_map();
@@ -105,11 +106,12 @@ static int __fastcall ConfirmShopQuantity(void *object) {
     if (result != 1 || !*(const int32_t *)(dialog + 0x5D8)) return result; /* cancelled or selling */
 
     const uint8_t *quantity = *(const uint8_t *const *)(dialog + 0x598);
+    const uint8_t *state = *(const uint8_t *const *)GAME_STATE_OBJECT_ADDRESS;
+    const uint8_t *bag = state ? *(const uint8_t *const *)(state + 0x90) : NULL;
+    if (!quantity || !bag) return 0;
     int32_t count = *(const int32_t *)(quantity + 0x44);
     int32_t limit = *(const int32_t *)(dialog + 0x5D0);
     int32_t price = *(const int32_t *)(dialog + 0x5DC);
-    const uint8_t *state = *(const uint8_t *const *)GAME_STATE_OBJECT_ADDRESS;
-    const uint8_t *bag = *(const uint8_t *const *)(state + 0x90);
     int32_t money = *(const int32_t *)(bag + 0x5DD8);
     /* The native debit clamps a negative balance to zero and still delivers the goods. */
     return count > 0 && count <= limit && price >= 0 && (int64_t)price * count <= money ? result : 0;
@@ -117,16 +119,19 @@ static int __fastcall ConfirmShopQuantity(void *object) {
 
 static uint8_t __fastcall CastFieldSpell(void *object, void *unused_edx, int32_t *command) {
     uint8_t *state = object;
-    if (command[0] != TELEPORT_SPELL || *(int32_t *)(state + 0xB0) <= TELEPORT_SPELL)
+    if (!state || !command || command[0] != TELEPORT_SPELL || *(int32_t *)(state + 0xB0) <= TELEPORT_SPELL)
         return original_field_spell(object, unused_edx, command);
 
-    const uint8_t *spell = *(uint8_t **)(state + 0xB4) + SPELL_SIZE * TELEPORT_SPELL;
+    const uint8_t *spells = *(const uint8_t *const *)(state + 0xB4);
+    uint8_t *roles = *(uint8_t **)(state + 0xA4);
+    if (!spells || !roles) return 0;
+    const uint8_t *spell = spells + SPELL_SIZE * TELEPORT_SPELL;
     /* Only the event path returns before the game's normal MP deduction. */
     if (*(const int32_t *)(spell + 0x1EC) <= 0)
         return original_field_spell(object, unused_edx, command);
     int32_t caster = command[1];
     if (caster < 0 || caster >= *(int32_t *)(state + 0xA0)) return 0;
-    int32_t *mp = (int32_t *)(*(uint8_t **)(state + 0xA4) + caster * ROLE_SIZE + 0x38);
+    int32_t *mp = (int32_t *)(roles + caster * ROLE_SIZE + 0x38);
     int32_t cost = *(const int32_t *)(spell + 0x38);
     if (cost < 0 || *mp < cost) return 0;
     uint8_t result = original_field_spell(object, unused_edx, command);
@@ -248,7 +253,58 @@ static uint8_t __fastcall CheckBattleAction(void *actor) {
     return original_action_check(actor);
 }
 
+typedef struct {
+    uintptr_t address;
+    const uint8_t *expected;
+    const uint8_t *replacement;
+    size_t size;
+    bool accept_patched;
+} OriginalBytePatch;
+
+static bool ValidateBytePatches(const OriginalBytePatch *patches, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        const void *target = (const void *)patches[i].address;
+        bool matches_expected = memcmp(target, patches[i].expected, patches[i].size) == 0;
+        bool matches_patched = patches[i].accept_patched &&
+                               memcmp(target, patches[i].replacement, patches[i].size) == 0;
+        if (!matches_expected && !matches_patched) {
+            SetLastError(ERROR_REVISION_MISMATCH);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool ApplyBytePatches(const OriginalBytePatch *patches, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (patches[i].accept_patched &&
+            memcmp((const void *)patches[i].address, patches[i].replacement, patches[i].size) == 0) {
+            continue;
+        }
+        if (!WriteCode(patches[i].address, patches[i].replacement, patches[i].size)) return false;
+    }
+    return true;
+}
+
 bool InstallOriginalFixes(void) {
+    static const uint8_t mingyu_expected[] = {0x83, 0xFE, 0x28};
+    static const uint8_t mingyu_replacement[] = {0x83, 0xFE, 0x30};
+    static const uint8_t resistance1_expected[] = {0x89, 0x54, 0x39, 0x74};
+    static const uint8_t resistance1_replacement[] = {0x89, 0x54, 0x39, 0x70};
+    static const uint8_t resistance2_expected[] = {0x89, 0x54, 0x39, 0x78};
+    static const uint8_t resistance2_replacement[] = {0x89, 0x54, 0x39, 0x74};
+    static const uint8_t resistance3_expected[] = {0x89, 0x54, 0x39, 0x7C};
+    static const uint8_t resistance3_replacement[] = {0x89, 0x54, 0x39, 0x78};
+    static const uint8_t resistance4_expected[] = {0x89, 0x94, 0x39, 0x80, 0x00, 0x00, 0x00};
+    static const uint8_t resistance4_replacement[] = {0x89, 0x94, 0x39, 0x7C, 0x00, 0x00, 0x00};
+    static const uint8_t resistance5_expected[] = {0x89, 0x94, 0x39, 0x84, 0x00, 0x00, 0x00};
+    static const uint8_t resistance5_replacement[] = {0x89, 0x94, 0x39, 0x80, 0x00, 0x00, 0x00};
+    static const uint8_t resistance6_expected[] = {0x89, 0x84, 0x3A, 0x88, 0x00, 0x00, 0x00};
+    static const uint8_t resistance6_replacement[] = {0x89, 0x84, 0x3A, 0x84, 0x00, 0x00, 0x00};
+    static const uint8_t load_expected[] = {0x3D, 0x80, 0x1A, 0x00, 0x00};
+    static const uint8_t load_replacement[] = {0x3D, 0xD0, 0x1D, 0x00, 0x00};
+    static const uint8_t exit_action_expected[] = {0xC6, 0x44, 0x24, 0x17, 1};
+    static const uint8_t exit_action_replacement[] = {0xC6, 0x44, 0x24, 0x17, 2};
     static const uint8_t selection[] = {0x89, 0xBE, 0xF0, 0x05, 0, 0};
     static const uint8_t lookup[] = {0xE8, 0x8C, 0x10, 0x02, 0};
     static const uint8_t item_result[] = {0x8B, 0xF0, 0x8B, 0x54, 0x24, 0x10};
@@ -263,8 +319,6 @@ bool InstallOriginalFixes(void) {
     static const uint8_t layer_name[] = {0xE8, 0x51, 0x8D, 0xFF, 0xFF};
     static const uint8_t save_file[] = {0x6A, 0xFF, 0x64, 0xA1, 0, 0, 0, 0, 0x68, 0xB9, 0xF3, 0x45, 0};
     static const uint8_t restore_map[] = {0x6A, 0xFF, 0x68, 0x7B, 0xFF, 0x45, 0};
-    static const uint8_t load[] = {0x3D, 0x80, 0x1A, 0, 0};
-    static const uint8_t exit_action[] = {0xC6, 0x44, 0x24, 0x17, 1};
     static const uint8_t close[] = {0x88, 0x9E, 0x79, 0x05, 0, 0};
     static const uint8_t confirm_call[] = {0xE8, 0xC9, 0x3B, 0x01, 0, 0x83, 0xF8, 1};
     static const uint8_t recover[] = {0x8A, 0x44, 0x24, 0x13, 0x5F, 0x3A, 0xC3, 0x5D, 0x74, 0x4B};
@@ -281,19 +335,46 @@ bool InstallOriginalFixes(void) {
     static const uint8_t damage_text[] = {0x8B, 0x0D, 0x14, 0x24, 0x8E, 0, 0xE8, 0xE3, 0x57, 2, 0};
     static const uint8_t spear[] = {0x8B, 0x8F, 0xE8, 0x01, 0, 0, 0x5F, 0x89, 0x4E, 0x44};
     static const uint8_t spear_flag[] = {0xC6, 0x46, 0x48, 0x01};
-    const uint32_t role_limit = 9 * ROLE_SIZE;
-    const uint8_t leave_inn = 2;
 
-    /* Accept the existing standalone save fix as well. Check the full group before writing. */
-    const uint8_t *limit = (const uint8_t *)SAVE_ROLE_LIMIT_ADDRESS;
-    bool fixed = limit[0] == load[0] && !memcmp(limit + 1, &role_limit, sizeof(role_limit));
-    if ((!fixed && memcmp(limit, load, sizeof(load))) ||
+    /* Accept earlier offline patches for Mingyu, Resistance and the save role limit. */
+    static const OriginalBytePatch byte_patches[] = {
+        {MINGYU_FIX_ADDRESS, mingyu_expected, mingyu_replacement, sizeof(mingyu_expected), true},
+        {RESISTANCE_FIX_1_ADDRESS, resistance1_expected, resistance1_replacement, sizeof(resistance1_expected), true},
+        {RESISTANCE_FIX_2_ADDRESS, resistance2_expected, resistance2_replacement, sizeof(resistance2_expected), true},
+        {RESISTANCE_FIX_3_ADDRESS, resistance3_expected, resistance3_replacement, sizeof(resistance3_expected), true},
+        {RESISTANCE_FIX_4_ADDRESS, resistance4_expected, resistance4_replacement, sizeof(resistance4_expected), true},
+        {RESISTANCE_FIX_5_ADDRESS, resistance5_expected, resistance5_replacement, sizeof(resistance5_expected), true},
+        {RESISTANCE_FIX_6_ADDRESS, resistance6_expected, resistance6_replacement, sizeof(resistance6_expected), true},
+        {SAVE_ROLE_LIMIT_ADDRESS, load_expected, load_replacement, sizeof(load_expected), true},
+        {INN_EXIT_ACTION_ADDRESS, exit_action_expected, exit_action_replacement, sizeof(exit_action_expected), false},
+    };
+    const CastleHook hooks[] = {
+        CASTLE_HOOK(MAP_SET_NAME_ADDRESS, set_name, SetMapName, &original_set_name),
+        CASTLE_HOOK(MAP_SAVE_FILE_ADDRESS, save_file, SaveMapLayer, &original_save_file),
+        CASTLE_HOOK(MAP_RESTORE_ADDRESS, restore_map, RestoreMapLayer, &original_restore_map),
+        CASTLE_HOOK(INN_RECOVERY_ADDRESS, recover, InnRecoveryHook, &g_original_inn_recovery),
+        CASTLE_HOOK(SHOP_CONFIRM_FUNCTION_ADDRESS, confirm, ConfirmShopQuantity, &original_confirm),
+        CASTLE_HOOK(FIELD_SPELL_FUNCTION_ADDRESS, spell, CastFieldSpell, &original_field_spell),
+        CASTLE_HOOK(BATTLE_STATUS_FUNCTION_ADDRESS, status, DrawBattleStatus, &original_status),
+        CASTLE_HOOK(BATTLE_STATUS_TICK_ADDRESS, tick, TickBattleStatus, &original_status_tick),
+        CASTLE_HOOK(BATTLE_ACTOR_TICK_ADDRESS, actor_tick, TickBattleActor, &original_actor_tick),
+        CASTLE_HOOK(BATTLE_ACTION_CHECK_ADDRESS, action_check, CheckBattleAction, &original_action_check),
+        CASTLE_HOOK(BATTLE_ITEM_RESULT_ADDRESS, item_result, BattleItemResultHook, &g_original_item_result),
+        CASTLE_HOOK(BATTLE_COMMAND_READ_ADDRESS, read_command, ReadBattleCommand, &original_read_command),
+        CASTLE_HOOK(BATTLE_ITEM_SEARCH_CALL_ADDRESS, item_search, BattleItemSearchHook, &g_original_item_search),
+        CASTLE_HOOK(BATTLE_SPELL_ROLL_ADDRESS, spell_roll, BattleSpellRollHook, &g_original_spell_roll),
+        CASTLE_HOOK(BATTLE_DAMAGE_TEXT_ADDRESS, damage_text, BattleDamageTextHook, &g_original_damage_text),
+        CASTLE_HOOK(SPEAR_RESULT_ADDRESS, spear, SpearResultHook, &g_original_spear_result),
+    };
+
+    /* Check the full group before writing any byte or installing any hook. */
+    if (!ValidateBytePatches(byte_patches, sizeof(byte_patches) / sizeof(byte_patches[0])) ||
+        !ValidateGameHooks(hooks, sizeof(hooks) / sizeof(hooks[0])) ||
         memcmp((void *)BATTLE_ITEM_SELECTION_ADDRESS, selection, sizeof(selection)) ||
         memcmp((void *)BATTLE_ITEM_LOOKUP_ADDRESS, lookup, sizeof(lookup)) ||
         memcmp((void *)BATTLE_COMMAND_COPY_ADDRESS, copy_command, sizeof(copy_command)) ||
         memcmp((void *)BATTLE_ITEM_DEBIT_ADDRESS, item_debit, sizeof(item_debit)) ||
         memcmp((void *)MAP_LAYER_NAME_CALL_ADDRESS, layer_name, sizeof(layer_name)) ||
-        memcmp((void *)INN_EXIT_ACTION_ADDRESS, exit_action, sizeof(exit_action)) ||
         memcmp((void *)INN_CLOSE_ADDRESS, close, sizeof(close)) ||
         memcmp((void *)SHOP_CONFIRM_CALL_ADDRESS, confirm_call, sizeof(confirm_call)) ||
         memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
@@ -303,45 +384,6 @@ bool InstallOriginalFixes(void) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
-    struct {
-        uintptr_t address;
-        const uint8_t *expected;
-        size_t size;
-        LPVOID detour;
-        LPVOID *original;
-    } hooks[] = {
-#define FIX_HOOK(address, bytes, hook, original) \
-        {address, bytes, sizeof(bytes), (LPVOID)(uintptr_t)(hook), (LPVOID *)&(original)}
-        FIX_HOOK(MAP_SET_NAME_ADDRESS, set_name, SetMapName, original_set_name),
-        FIX_HOOK(MAP_SAVE_FILE_ADDRESS, save_file, SaveMapLayer, original_save_file),
-        FIX_HOOK(MAP_RESTORE_ADDRESS, restore_map, RestoreMapLayer, original_restore_map),
-        FIX_HOOK(INN_RECOVERY_ADDRESS, recover, InnRecoveryHook, g_original_inn_recovery),
-        FIX_HOOK(SHOP_CONFIRM_FUNCTION_ADDRESS, confirm, ConfirmShopQuantity, original_confirm),
-        FIX_HOOK(FIELD_SPELL_FUNCTION_ADDRESS, spell, CastFieldSpell, original_field_spell),
-        FIX_HOOK(BATTLE_STATUS_FUNCTION_ADDRESS, status, DrawBattleStatus, original_status),
-        FIX_HOOK(BATTLE_STATUS_TICK_ADDRESS, tick, TickBattleStatus, original_status_tick),
-        FIX_HOOK(BATTLE_ACTOR_TICK_ADDRESS, actor_tick, TickBattleActor, original_actor_tick),
-        FIX_HOOK(BATTLE_ACTION_CHECK_ADDRESS, action_check, CheckBattleAction, original_action_check),
-        FIX_HOOK(BATTLE_ITEM_RESULT_ADDRESS, item_result, BattleItemResultHook, g_original_item_result),
-        FIX_HOOK(BATTLE_COMMAND_READ_ADDRESS, read_command, ReadBattleCommand, original_read_command),
-        FIX_HOOK(BATTLE_ITEM_SEARCH_CALL_ADDRESS, item_search, BattleItemSearchHook, g_original_item_search),
-        FIX_HOOK(BATTLE_SPELL_ROLL_ADDRESS, spell_roll, BattleSpellRollHook, g_original_spell_roll),
-        FIX_HOOK(BATTLE_DAMAGE_TEXT_ADDRESS, damage_text, BattleDamageTextHook, g_original_damage_text),
-        FIX_HOOK(SPEAR_RESULT_ADDRESS, spear, SpearResultHook, g_original_spear_result),
-#undef FIX_HOOK
-    };
-    const size_t hook_count = sizeof(hooks) / sizeof(hooks[0]);
-    for (size_t i = 0; i < hook_count; ++i) {
-        if (memcmp((void *)hooks[i].address, hooks[i].expected, hooks[i].size)) {
-            SetLastError(ERROR_REVISION_MISMATCH);
-            return false;
-        }
-    }
-    if (!fixed && !WriteCode(SAVE_ROLE_LIMIT_ADDRESS + 1, &role_limit, sizeof(role_limit))) return false;
-    if (!WriteCode(INN_EXIT_ACTION_ADDRESS + 4, &leave_inn, sizeof(leave_inn))) return false;
-    for (size_t i = 0; i < hook_count; ++i) {
-        if (!InstallGameHook(hooks[i].address, hooks[i].expected, hooks[i].size,
-                             hooks[i].detour, hooks[i].original)) return false;
-    }
-    return true;
+    return ApplyBytePatches(byte_patches, sizeof(byte_patches) / sizeof(byte_patches[0])) &&
+           InstallGameHooks(hooks, sizeof(hooks) / sizeof(hooks[0]));
 }

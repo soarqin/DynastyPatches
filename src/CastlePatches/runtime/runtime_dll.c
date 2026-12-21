@@ -138,7 +138,7 @@ static MenuReleaseFn g_original_menu_release;
 static MenuReleaseFn g_original_system_menu_release;
 static UiObjectDrawFn g_original_ui_object_draw;
 static UiSpriteBlitFn g_original_ui_sprite_blit;
-static uintptr_t g_suppressed_ui_sprite;
+static bool g_suppress_ui_sprite;
 static SaveLoadFn g_original_save_load;
 static CastleTransition g_transition;
 static uint32_t g_factory_opcode = UINT32_MAX;
@@ -162,7 +162,6 @@ static wchar_t g_original_window_title[256];
 static WNDPROC g_original_window_proc;
 static volatile LONG g_encounter_rate_percent = 100;
 static volatile LONG g_title_restore_due;
-static volatile LONG g_window_proc_installed;
 static volatile LONG g_map_frame;
 static bool g_jiuquan_night;
 static volatile LONG g_map_frame_suppressed;
@@ -174,14 +173,7 @@ static volatile LONG g_shutdown_watchdog_armed;
 
 static void ResizeGameWindow(HWND window);
 static void UpdateCursorLock(HWND window, bool active);
-static bool InstallRuntimeWindowProcedure(void);
-
-enum {
-    WINDOW_PROC_NONE = 0,
-    WINDOW_PROC_INSTALLING = 1,
-    WINDOW_PROC_INSTALLED = 2,
-    WINDOW_PROC_DESTROYED = 3,
-};
+static void InstallRuntimeWindowProcedure(void);
 
 static bool GetConfigPath(wchar_t *path, size_t capacity) {
     DWORD length = GetModuleFileNameW(g_instance, path, (DWORD)capacity);
@@ -311,11 +303,10 @@ static int DrawMapUiSprite(uintptr_t caller, int32_t *position, uintptr_t map,
 
     /* Multiple draws can share a single position update. */
     int32_t x = position[0];
-    const int32_t extra = WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH;
-    int32_t offset = extra / 2;
+    int32_t offset = WIDESCREEN_SIDE_WIDTH;
     if (caller == DIALOG_PORTRAIT_RETURN_ADDRESS) {
         /* Mirror the game's name placement. Both portraits start at the camera origin. */
-        offset = *(const uint8_t *)DIALOG_PORTRAIT_FRAME_ADDRESS < 0x10 ? 0 : extra;
+        offset = *(const uint8_t *)DIALOG_PORTRAIT_FRAME_ADDRESS < 0x10 ? 0 : 2 * WIDESCREEN_SIDE_WIDTH;
     }
     position[0] = x + offset;
     int result = g_original_map_ui_sprite(position, NULL, map, mode, a, b, c);
@@ -378,9 +369,8 @@ static bool GetFixedColumns(RECT viewport, FrameColumns *columns) {
     /* Keep the native window blit when one stretch already fits (1x). */
     if ((int64_t)width * GAME_CLIENT_WIDTH ==
         (int64_t)(center.right - center.left) * WIDESCREEN_CLIENT_WIDTH) return false;
-    const LONG side = (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
     *columns = (FrameColumns){
-        {0, side, side + GAME_CLIENT_WIDTH, WIDESCREEN_CLIENT_WIDTH},
+        {0, WIDESCREEN_SIDE_WIDTH, WIDESCREEN_SIDE_WIDTH + GAME_CLIENT_WIDTH, WIDESCREEN_CLIENT_WIDTH},
         {0, center.left - viewport.left, center.right - viewport.left, width}
     };
     return true;
@@ -426,7 +416,7 @@ static BOOL WINAPI RuntimeGetCursorPos(LPPOINT point) {
     point->x = (LONG)(((int64_t)point->x - viewport.left) * width / (viewport.right - viewport.left));
     point->y = (LONG)(((int64_t)point->y - viewport.top) * GAME_CLIENT_HEIGHT / (viewport.bottom - viewport.top));
     if (fixed_ui && wide) {
-        point->x -= (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
+        point->x -= WIDESCREEN_SIDE_WIDTH;
         if (point->x < 0 || point->x >= GAME_CLIENT_WIDTH) *point = (POINT){-1, -1};
     }
     return TRUE;
@@ -526,6 +516,24 @@ bool InstallGameHook(uintptr_t address, const uint8_t *expected, size_t expected
     return MH_EnableHook((LPVOID)address) == MH_OK;
 }
 
+bool ValidateGameHooks(const CastleHook *hooks, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (memcmp((const void *)hooks[i].address, hooks[i].expected, hooks[i].size) != 0) {
+            SetLastError(ERROR_REVISION_MISMATCH);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool InstallGameHooks(const CastleHook *hooks, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (!InstallGameHook(hooks[i].address, hooks[i].expected, hooks[i].size,
+                             hooks[i].detour, hooks[i].original)) return false;
+    }
+    return true;
+}
+
 /* The scene destructor can also run with the original 640x480 renderer. */
 static bool InstallShutdownHook(void) {
     static const uint8_t request[] = {0xC6, 0x05, 0x08, 0xED, 0x8D, 0x00, 0x01, 0xC3};
@@ -597,32 +605,10 @@ int ShouldRunGameLogic(void) {
     return g_logic_updated;
 }
 
-static bool PatchEffectStride(uintptr_t address) {
-    static const uint8_t expected[] = {0x68, 0x00, 0x03, 0x00, 0x00};
-    static const uint8_t replacement[] = {0x68, 0xE0, 0x03, 0x00, 0x00};
-    if (memcmp((const void *)address, replacement, sizeof(replacement)) == 0) return true;
-    if (memcmp((const void *)address, expected, sizeof(expected)) != 0) {
-        SetLastError(ERROR_REVISION_MISMATCH);
-        return false;
-    }
-    return WriteCode(address, replacement, sizeof(replacement));
-}
-
-static bool PatchEffectRight(uintptr_t address) {
-    static const uint8_t expected[] = {0x68, 0xC0, 0x02, 0x00, 0x00};
-    static const uint8_t replacement[] = {0x68, 0xA0, 0x03, 0x00, 0x00};
-    if (memcmp((const void *)address, replacement, sizeof(replacement)) == 0) return true;
-    if (memcmp((const void *)address, expected, sizeof(expected)) != 0) {
-        SetLastError(ERROR_REVISION_MISMATCH);
-        return false;
-    }
-    return WriteCode(address, replacement, sizeof(replacement));
-}
-
 void __cdecl ApplyWidescreenRendererWidth(void) {
     uintptr_t renderer = *(volatile uintptr_t *)RENDERER_GLOBAL_ADDRESS;
     if (renderer == 0) return;
-    uintptr_t descriptor = *(volatile uintptr_t *)(renderer + 0x28u);
+    uintptr_t descriptor = *(volatile uintptr_t *)(renderer + RENDERER_MODE_OFFSET);
     if (descriptor != 0) *(volatile uint32_t *)(descriptor + 0x04u) = WIDESCREEN_CLIENT_WIDTH;
 }
 
@@ -650,7 +636,7 @@ void __cdecl AdjustBattleCapture(int32_t *source_stride, int32_t *source_x) {
     int32_t width = *(const int32_t *)(renderer + RENDERER_BUFFER_WIDTH_OFFSET);
     int32_t x = *source_x;
     /* The map is full-width. Fixed scenes already draw their center at source x. */
-    if (IsMapActive()) x += (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
+    if (IsMapActive()) x += WIDESCREEN_SIDE_WIDTH;
     if (x < 0 || width < GAME_CLIENT_WIDTH || x > width - GAME_CLIENT_WIDTH) return;
     *source_stride = width;
     *source_x = x;
@@ -840,12 +826,23 @@ static int __fastcall RuntimeMapLoad(void *scene, void *unused_edx, const char *
     /* Command 59 can stack a second map. Keep the suspended map's actors and
        camera until its own resume or destructor. A failed allocation draws normally. */
     int32_t origin = g_view ? g_view->x : 0;
-    g_view = calloc(1, sizeof(*g_view));
+    CastleScriptView *view = g_views;
+    while (view && view->scene != (uintptr_t)scene) view = view->next;
+    if (view) {
+        CastleScriptView *next = view->next;
+        memset(view, 0, sizeof(*view));
+        view->next = next;
+    } else {
+        view = calloc(1, sizeof(*view));
+        if (view) {
+            view->next = g_views;
+            g_views = view;
+        }
+    }
+    g_view = view;
     if (g_view) {
         g_view->scene = (uintptr_t)scene;
         g_view->x = origin;
-        g_view->next = g_views;
-        g_views = g_view;
     }
     return g_original_map_load(scene, NULL, path);
 }
@@ -922,25 +919,23 @@ static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
     uintptr_t menu = *(const uintptr_t *)SYSTEM_MENU_OBJECT_ADDRESS;
     uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
     uintptr_t scene = *(const uintptr_t *)CURRENT_MAP_SCENE_ADDRESS;
-    uintptr_t previous = g_suppressed_ui_sprite;
-    g_suppressed_ui_sprite = 0;
-    if (menu != 0 && ui == *(const uintptr_t *)(menu + SYSTEM_MENU_RETURN_MASK_OFFSET) &&
+    bool previous = g_suppress_ui_sprite;
+    g_suppress_ui_sprite = menu != 0 &&
+        ui == *(const uintptr_t *)(menu + SYSTEM_MENU_RETURN_MASK_OFFSET) &&
         IsGraySystemMenuReturn(menu, renderer, scene) &&
         *(const uint8_t *)(ui + UI_OBJECT_ENABLED_OFFSET) != 0 &&
-        *(const uint8_t *)(ui + UI_OBJECT_VISIBLE_OFFSET) != 0) {
-        /* Keep the menu background while its elements slide outward. Suppress
-           only FANIN pixels; switch to the gray map after menu destruction. */
-        g_suppressed_ui_sprite = *(const uintptr_t *)(ui + UI_OBJECT_SPRITE_OFFSET);
-    }
+        *(const uint8_t *)(ui + UI_OBJECT_VISIBLE_OFFSET) != 0;
+    /* Keep the menu background while its elements slide outward. Suppress
+       only FANIN pixels; switch to the gray map after menu destruction. */
     uint8_t result = g_original_ui_object_draw(object);
-    g_suppressed_ui_sprite = previous;
+    g_suppress_ui_sprite = previous;
     return result;
 }
 
 static int __fastcall RuntimeUiSpriteBlit(void *resource, void *unused_edx, uintptr_t destination,
                                          int32_t x, int32_t y, int32_t mode,
                                          int32_t a6, int32_t a7, int32_t a8) {
-    if (g_suppressed_ui_sprite != 0) return 0;
+    if (g_suppress_ui_sprite) return 0;
     if (g_ui_cursor_target == 0) {
         return g_original_ui_sprite_blit(resource, unused_edx, destination, x, y, mode, a6, a7, a8);
     }
@@ -1088,17 +1083,19 @@ static void __fastcall RuntimeUiCursorDraw(void *input_manager, void *unused_edx
     bool shift = g_widescreen && !map_coordinates &&
         InterlockedCompareExchange(&g_map_frame, 0, 0) != 0 &&
         *(const uintptr_t *)ORDINARY_MENU_OBJECT_ADDRESS == 0;
-    if (shift) cursor->x = x + (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
+    if (shift) cursor->x = x + WIDESCREEN_SIDE_WIDTH;
     if (g_display_mode != CASTLE_FULLSCREEN && !g_cursor_lock) {
         uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
         if (BeginWindowedCursorFrame(renderer, cursor->x, cursor->y)) {
             g_ui_cursor_target = *(const uintptr_t *)(renderer + RENDERER_PIXELS_OFFSET);
             g_ui_cursor_stride = *(const int32_t *)(renderer + RENDERER_BUFFER_WIDTH_OFFSET);
             g_ui_cursor_height = *(const int32_t *)(renderer + RENDERER_BUFFER_HEIGHT_OFFSET);
-            if (g_ui_cursor_target != 0) {
+            if (g_ui_cursor_target != 0 && g_original_ui_cursor_draw != NULL) {
                 g_original_ui_cursor_draw(input_manager);
                 g_ui_cursor_target = 0;
                 EndWindowedCursorFrame();
+            } else {
+                g_ui_cursor_target = 0;
             }
         }
     } else if (g_original_ui_cursor_draw != NULL) {
@@ -1192,60 +1189,30 @@ static bool InstallTransitionHooks(void) {
     static const uint8_t system_menu_release_expected[] = {0x6A, 0xFF, 0x68, 0xA6, 0xEF, 0x45, 0x00};
     static const uint8_t ui_draw_expected[] = {0x56, 0x8B, 0xF1, 0x8A, 0x86, 0x78, 0x05, 0x00, 0x00};
     static const uint8_t save_load_expected[] = {0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF};
-    struct {
-        uintptr_t address;
-        const uint8_t *expected;
-        size_t size;
-        LPVOID hook;
-        LPVOID *original;
-    } hooks[] = {
-        {MAP_EFFECT_FUNCTION_ADDRESS, effect_expected, sizeof(effect_expected),
-         HOOK_ADDRESS(RuntimeMapEffect), (LPVOID *)&g_original_map_effect},
-        {FADE_OUT_FUNCTION_ADDRESS, fade_out_expected, sizeof(fade_out_expected),
-         HOOK_ADDRESS(RuntimeFadeOut), (LPVOID *)&g_original_fade_out},
-        {FADE_IN_FUNCTION_ADDRESS, fade_in_expected, sizeof(fade_in_expected),
-         HOOK_ADDRESS(RuntimeFadeIn), (LPVOID *)&g_original_fade_in},
-        {SCRIPT_COMMAND_FACTORY_ADDRESS, factory_expected, sizeof(factory_expected),
-         HOOK_ADDRESS(RuntimeCommandFactory), (LPVOID *)&g_original_command_factory},
-        {MAP_SCENE_LOAD_FUNCTION_ADDRESS, load_expected, sizeof(load_expected),
-         HOOK_ADDRESS(RuntimeMapLoad), (LPVOID *)&g_original_map_load},
-        {MAP_SCENE_RESUME_FUNCTION_ADDRESS, resume_expected, sizeof(resume_expected),
-         HOOK_ADDRESS(RuntimeMapResume), (LPVOID *)&g_original_map_resume},
-        {MAP_SCENE_SUSPEND_FUNCTION_ADDRESS, suspend_expected, sizeof(suspend_expected),
-         HOOK_ADDRESS(RuntimeMapSuspend), (LPVOID *)&g_original_map_suspend},
-        {ORDINARY_MENU_RELEASE_FUNCTION_ADDRESS, menu_release_expected, sizeof(menu_release_expected),
-         HOOK_ADDRESS(RuntimeMenuRelease), (LPVOID *)&g_original_menu_release},
-        {SYSTEM_MENU_RELEASE_FUNCTION_ADDRESS, system_menu_release_expected, sizeof(system_menu_release_expected),
-         HOOK_ADDRESS(RuntimeSystemMenuRelease), (LPVOID *)&g_original_system_menu_release},
-        {UI_OBJECT_DRAW_FUNCTION_ADDRESS, ui_draw_expected, sizeof(ui_draw_expected),
-         HOOK_ADDRESS(RuntimeUiObjectDraw), (LPVOID *)&g_original_ui_object_draw},
-        {UI_SPRITE_BLIT_FUNCTION_ADDRESS, ui_blit_expected, sizeof(ui_blit_expected),
-         HOOK_ADDRESS(RuntimeUiSpriteBlit), (LPVOID *)&g_original_ui_sprite_blit},
-        {SAVE_LOAD_FUNCTION_ADDRESS, save_load_expected, sizeof(save_load_expected),
-         HOOK_ADDRESS(RuntimeSaveLoad), (LPVOID *)&g_original_save_load},
+    const CastleHook hooks[] = {
+        CASTLE_HOOK(MAP_EFFECT_FUNCTION_ADDRESS, effect_expected, RuntimeMapEffect, &g_original_map_effect),
+        CASTLE_HOOK(FADE_OUT_FUNCTION_ADDRESS, fade_out_expected, RuntimeFadeOut, &g_original_fade_out),
+        CASTLE_HOOK(FADE_IN_FUNCTION_ADDRESS, fade_in_expected, RuntimeFadeIn, &g_original_fade_in),
+        CASTLE_HOOK(SCRIPT_COMMAND_FACTORY_ADDRESS, factory_expected, RuntimeCommandFactory, &g_original_command_factory),
+        CASTLE_HOOK(MAP_SCENE_LOAD_FUNCTION_ADDRESS, load_expected, RuntimeMapLoad, &g_original_map_load),
+        CASTLE_HOOK(MAP_SCENE_RESUME_FUNCTION_ADDRESS, resume_expected, RuntimeMapResume, &g_original_map_resume),
+        CASTLE_HOOK(MAP_SCENE_SUSPEND_FUNCTION_ADDRESS, suspend_expected, RuntimeMapSuspend, &g_original_map_suspend),
+        CASTLE_HOOK(ORDINARY_MENU_RELEASE_FUNCTION_ADDRESS, menu_release_expected, RuntimeMenuRelease, &g_original_menu_release),
+        CASTLE_HOOK(SYSTEM_MENU_RELEASE_FUNCTION_ADDRESS, system_menu_release_expected, RuntimeSystemMenuRelease, &g_original_system_menu_release),
+        CASTLE_HOOK(UI_OBJECT_DRAW_FUNCTION_ADDRESS, ui_draw_expected, RuntimeUiObjectDraw, &g_original_ui_object_draw),
+        CASTLE_HOOK(UI_SPRITE_BLIT_FUNCTION_ADDRESS, ui_blit_expected, RuntimeUiSpriteBlit, &g_original_ui_sprite_blit),
+        CASTLE_HOOK(SAVE_LOAD_FUNCTION_ADDRESS, save_load_expected, RuntimeSaveLoad, &g_original_save_load),
     };
-    /* Validate the entire set before any of these hooks is installed. */
-    for (size_t i = 0; i < _countof(hooks); ++i) {
-        if (memcmp((const void *)hooks[i].address, hooks[i].expected, hooks[i].size) != 0) {
-            SetLastError(ERROR_REVISION_MISMATCH);
-            return false;
-        }
-    }
-    for (size_t i = 0; i < _countof(hooks); ++i) {
-        if (!InstallGameHook(hooks[i].address, hooks[i].expected, hooks[i].size,
-                             hooks[i].hook, hooks[i].original)) return false;
-    }
-    return true;
+    return ValidateGameHooks(hooks, _countof(hooks)) && InstallGameHooks(hooks, _countof(hooks));
 }
 
 /* Preserve the native follow range and shift its initial origin as well.
    The game clamps the resulting camera position to the current map. */
 enum {
-    CAMERA_SIDE = (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2,
-    CAMERA_LEFT = 256 + CAMERA_SIDE,
-    CAMERA_RIGHT = 384 + CAMERA_SIDE,
+    CAMERA_LEFT = 256 + WIDESCREEN_SIDE_WIDTH,
+    CAMERA_RIGHT = 384 + WIDESCREEN_SIDE_WIDTH,
     /* Do not expose a negative origin before the first map update. */
-    CAMERA_START = CAMERA_SIDE < 64 ? 64 - CAMERA_SIDE : 0,
+    CAMERA_START = WIDESCREEN_SIDE_WIDTH < 64 ? 64 - WIDESCREEN_SIDE_WIDTH : 0,
 };
 static const uint8_t camera_compare[] = {0x8D, 0x90};
 static const uint8_t camera_reposition[] = {0x8D, 0x81};
@@ -1274,9 +1241,9 @@ static void __cdecl RuntimeCameraResetLeft(void) {
 static void __cdecl RuntimeCameraResetRight(void) {
     if (g_view) {
         g_view->x = 800;
-        g_view->wide_x = 800 - CAMERA_SIDE;
+        g_view->wide_x = 800 - WIDESCREEN_SIDE_WIDTH;
     }
-    *(int32_t *)MAP_CAMERA_POSITION_ADDRESS = 800 - CAMERA_SIDE;
+    *(int32_t *)MAP_CAMERA_POSITION_ADDRESS = 800 - WIDESCREEN_SIDE_WIDTH;
 }
 
 static bool InstallWidescreenHooks(void) {
@@ -1342,69 +1309,47 @@ static bool InstallWidescreenHooks(void) {
     };
     static const uint8_t choice_left[] = {0xC7, 0x05, 0x30, 0xF6, 0x46, 0, 0x6E, 0, 0, 0};
     static const uint8_t choice_right[] = {0xC7, 0x05, 0x38, 0xF6, 0x46, 0, 0x80, 0x02, 0, 0};
-    const int32_t side = (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2;
-    const int32_t choice_x1 = 110 + side, choice_x2 = 640 + side;
+    static const uint8_t effect_stride_expected[] = {0x68, 0x00, 0x03, 0x00, 0x00};
+    static const uint8_t effect_stride_replacement[] = {0x68, 0xE0, 0x03, 0x00, 0x00};
+    static const uint8_t effect_right_expected[] = {0x68, 0xC0, 0x02, 0x00, 0x00};
+    static const uint8_t effect_right_replacement[] = {0x68, 0xA0, 0x03, 0x00, 0x00};
+    static const uintptr_t effect_strides[] = {
+        EFFECT_STRIDE_1_ADDRESS, EFFECT_STRIDE_2_ADDRESS, EFFECT_STRIDE_3_ADDRESS,
+        EFFECT_STRIDE_4_ADDRESS, MAP_FLASH_565_STRIDE_ADDRESS, MAP_FLASH_555_STRIDE_ADDRESS,
+    };
+    static const uintptr_t effect_rights[] = {
+        EFFECT_RIGHT_1_ADDRESS, EFFECT_RIGHT_2_ADDRESS, EFFECT_RIGHT_3_ADDRESS,
+        MAP_FLASH_565_RIGHT_ADDRESS, MAP_FLASH_555_RIGHT_ADDRESS,
+    };
+    const int32_t choice_x1 = 110 + WIDESCREEN_SIDE_WIDTH, choice_x2 = 640 + WIDESCREEN_SIDE_WIDTH;
 
-    struct {
-        uintptr_t address;
-        const uint8_t *expected;
-        size_t size;
-        LPVOID hook;
-        LPVOID *original;
-    } hooks[] = {
-        {RENDERER_WIDTH_HOOK_ADDRESS, renderer_width_expected, sizeof(renderer_width_expected),
-         HOOK_ADDRESS(RendererWidthHook), &g_original_renderer_width},
-        {MAP_RENDER_HOOK_ADDRESS, map_render_expected, sizeof(map_render_expected),
-         HOOK_ADDRESS(MapRenderHook), &g_original_map_render},
-        {MAP_BACKDROP_CAPTURE_HOOK_ADDRESS, map_backdrop_capture_expected,
-         sizeof(map_backdrop_capture_expected), HOOK_ADDRESS(MapBackdropCaptureHook),
-         &g_original_map_backdrop_capture},
-        {ENCOUNTER_BATTLE_CAPTURE_CALL_ADDRESS, encounter_battle_capture_expected,
-         sizeof(encounter_battle_capture_expected), HOOK_ADDRESS(EncounterBattleCaptureHook),
-         &g_original_encounter_battle_capture},
-        {SCRIPT_BATTLE_CAPTURE_CALL_ADDRESS, script_battle_capture_expected,
-         sizeof(script_battle_capture_expected), HOOK_ADDRESS(ScriptBattleCaptureHook),
-         &g_original_script_battle_capture},
-        {SCREENSHOT_CAPTURE_CALL_ADDRESS, screenshot_expected, sizeof(screenshot_expected),
-         HOOK_ADDRESS(ScreenshotCaptureHook), &g_original_screenshot_capture},
-        {MAP_BOUNDS_FUNCTION_ADDRESS, bounds_expected, sizeof(bounds_expected),
-         HOOK_ADDRESS(RuntimeMapBounds), (LPVOID *)&g_original_map_bounds},
-        {MAP_CAMERA_UPDATE_ADDRESS, camera_update, sizeof(camera_update),
-         HOOK_ADDRESS(RuntimeCameraUpdate), (LPVOID *)&g_original_camera_update},
-        {MAP_CAMERA_RESET_LEFT_ADDRESS, reset_left, sizeof(reset_left),
-         HOOK_ADDRESS(RuntimeCameraResetLeft), NULL},
-        {MAP_CAMERA_RESET_RIGHT_ADDRESS, reset_right, sizeof(reset_right),
-         HOOK_ADDRESS(RuntimeCameraResetRight), NULL},
-        {SCRIPT_END_FUNCTION_ADDRESS, script_end, sizeof(script_end),
-         HOOK_ADDRESS(RuntimeScriptEnd), (LPVOID *)&g_original_script_end},
-        {MAP_LAYER_DRAW_FUNCTION_ADDRESS, layer_expected, sizeof(layer_expected),
-         HOOK_ADDRESS(RuntimeMapLayer), NULL},
-        {MAP_MASK_CLEAR_FUNCTION_ADDRESS, clear_expected, sizeof(clear_expected),
-         HOOK_ADDRESS(ClearMapMask), NULL},
-        {MAP_MASK_MARK_FUNCTION_ADDRESS, mark_expected, sizeof(mark_expected),
-         HOOK_ADDRESS(MarkMapMask), NULL},
-        {MAP_MASK_DRAW_FUNCTION_ADDRESS, mask_expected, sizeof(mask_expected),
-         HOOK_ADDRESS(RuntimeMapMask), NULL},
-        {MAP_TILE_LAYER_DRAW_FUNCTION_ADDRESS, tiles_expected, sizeof(tiles_expected),
-         HOOK_ADDRESS(RuntimeMapTiles), NULL},
-        {MAP_SCENE_RELEASE_FUNCTION_ADDRESS, map_scene_release_expected,
-         sizeof(map_scene_release_expected), HOOK_ADDRESS(RuntimeMapSceneRelease),
-         (LPVOID *)&g_original_map_scene_release},
-        {FRAME_COPY_FUNCTION_ADDRESS, frame_copy_expected, sizeof(frame_copy_expected),
-         HOOK_ADDRESS(RuntimeFrameCopy), (LPVOID *)&g_original_frame_copy},
-        {DIALOG_TEXT_NAME_CALL_ADDRESS, dialog_text_name_call_expected,
-         sizeof(dialog_text_name_call_expected), HOOK_ADDRESS(DialogTextNameHook),
-         &g_original_dialog_name},
-        {DIALOG_TEXT_BODY_CALL_ADDRESS, dialog_text_body_call_expected,
-         sizeof(dialog_text_body_call_expected), HOOK_ADDRESS(DialogTextBodyHook),
-         &g_original_dialog_body},
-        {GLYPH_BLIT_HOOK_ADDRESS, glyph_blit_expected, sizeof(glyph_blit_expected),
-         HOOK_ADDRESS(GlyphBlitHook), &g_original_glyph_blit},
-        {COLOR_GLYPH_BLIT_HOOK_ADDRESS, color_glyph_expected, sizeof(color_glyph_expected),
-         HOOK_ADDRESS(ColorGlyphBlitHook), &g_original_color_glyph_blit},
+    const CastleHook hooks[] = {
+        CASTLE_HOOK(RENDERER_WIDTH_HOOK_ADDRESS, renderer_width_expected, RendererWidthHook, &g_original_renderer_width),
+        CASTLE_HOOK(MAP_RENDER_HOOK_ADDRESS, map_render_expected, MapRenderHook, &g_original_map_render),
+        CASTLE_HOOK(MAP_BACKDROP_CAPTURE_HOOK_ADDRESS, map_backdrop_capture_expected, MapBackdropCaptureHook, &g_original_map_backdrop_capture),
+        CASTLE_HOOK(ENCOUNTER_BATTLE_CAPTURE_CALL_ADDRESS, encounter_battle_capture_expected, EncounterBattleCaptureHook, &g_original_encounter_battle_capture),
+        CASTLE_HOOK(SCRIPT_BATTLE_CAPTURE_CALL_ADDRESS, script_battle_capture_expected, ScriptBattleCaptureHook, &g_original_script_battle_capture),
+        CASTLE_HOOK(SCREENSHOT_CAPTURE_CALL_ADDRESS, screenshot_expected, ScreenshotCaptureHook, &g_original_screenshot_capture),
+        CASTLE_HOOK(MAP_BOUNDS_FUNCTION_ADDRESS, bounds_expected, RuntimeMapBounds, &g_original_map_bounds),
+        CASTLE_HOOK(MAP_CAMERA_UPDATE_ADDRESS, camera_update, RuntimeCameraUpdate, &g_original_camera_update),
+        CASTLE_HOOK(MAP_CAMERA_RESET_LEFT_ADDRESS, reset_left, RuntimeCameraResetLeft, NULL),
+        CASTLE_HOOK(MAP_CAMERA_RESET_RIGHT_ADDRESS, reset_right, RuntimeCameraResetRight, NULL),
+        CASTLE_HOOK(SCRIPT_END_FUNCTION_ADDRESS, script_end, RuntimeScriptEnd, &g_original_script_end),
+        CASTLE_HOOK(MAP_LAYER_DRAW_FUNCTION_ADDRESS, layer_expected, RuntimeMapLayer, NULL),
+        CASTLE_HOOK(MAP_MASK_CLEAR_FUNCTION_ADDRESS, clear_expected, ClearMapMask, NULL),
+        CASTLE_HOOK(MAP_MASK_MARK_FUNCTION_ADDRESS, mark_expected, MarkMapMask, NULL),
+        CASTLE_HOOK(MAP_MASK_DRAW_FUNCTION_ADDRESS, mask_expected, RuntimeMapMask, NULL),
+        CASTLE_HOOK(MAP_TILE_LAYER_DRAW_FUNCTION_ADDRESS, tiles_expected, RuntimeMapTiles, NULL),
+        CASTLE_HOOK(MAP_SCENE_RELEASE_FUNCTION_ADDRESS, map_scene_release_expected, RuntimeMapSceneRelease, &g_original_map_scene_release),
+        CASTLE_HOOK(FRAME_COPY_FUNCTION_ADDRESS, frame_copy_expected, RuntimeFrameCopy, &g_original_frame_copy),
+        CASTLE_HOOK(DIALOG_TEXT_NAME_CALL_ADDRESS, dialog_text_name_call_expected, DialogTextNameHook, &g_original_dialog_name),
+        CASTLE_HOOK(DIALOG_TEXT_BODY_CALL_ADDRESS, dialog_text_body_call_expected, DialogTextBodyHook, &g_original_dialog_body),
+        CASTLE_HOOK(GLYPH_BLIT_HOOK_ADDRESS, glyph_blit_expected, GlyphBlitHook, &g_original_glyph_blit),
+        CASTLE_HOOK(COLOR_GLYPH_BLIT_HOOK_ADDRESS, color_glyph_expected, ColorGlyphBlitHook, &g_original_color_glyph_blit),
     };
 
-    if (memcmp((const void *)MAP_PLAYER_LOOKUP_ADDRESS, player_lookup, sizeof(player_lookup)) != 0 ||
+    if (!ValidateGameHooks(hooks, _countof(hooks)) ||
+        memcmp((const void *)MAP_PLAYER_LOOKUP_ADDRESS, player_lookup, sizeof(player_lookup)) != 0 ||
         memcmp((const void *)MAP_SPRITE_EXTRA_CALL_ADDRESS, extra_call, sizeof(extra_call)) != 0 ||
         memcmp((const void *)MAP_SPRITE_BODY_CALL_ADDRESS, body_call, sizeof(body_call)) != 0 ||
         memcmp((const void *)SCREENSHOT_SIGNATURE_ADDRESS, signature_expected,
@@ -1429,8 +1374,14 @@ static bool InstallWidescreenHooks(void) {
             return false;
         }
     }
-    for (size_t i = 0; i < _countof(hooks); ++i) {
-        if (memcmp((const void *)hooks[i].address, hooks[i].expected, hooks[i].size) != 0) {
+    for (size_t i = 0; i < _countof(effect_strides); ++i) {
+        if (memcmp((const void *)effect_strides[i], effect_stride_expected, sizeof(effect_stride_expected)) != 0) {
+            SetLastError(ERROR_REVISION_MISMATCH);
+            return false;
+        }
+    }
+    for (size_t i = 0; i < _countof(effect_rights); ++i) {
+        if (memcmp((const void *)effect_rights[i], effect_right_expected, sizeof(effect_right_expected)) != 0) {
             SetLastError(ERROR_REVISION_MISMATCH);
             return false;
         }
@@ -1445,24 +1396,15 @@ static bool InstallWidescreenHooks(void) {
         if (!WriteCode(camera_offsets[i].address, &camera_offsets[i].wide,
                        sizeof(camera_offsets[i].wide))) return false;
     }
-    for (size_t i = 0; i < _countof(hooks); ++i) {
-        if (!InstallGameHook(hooks[i].address, hooks[i].expected, hooks[i].size,
-                             hooks[i].hook, hooks[i].original)) return false;
+    for (size_t i = 0; i < _countof(effect_strides); ++i) {
+        if (!WriteCode(effect_strides[i], effect_stride_replacement, sizeof(effect_stride_replacement)))
+            return false;
     }
-    if (!PatchEffectStride(EFFECT_STRIDE_1_ADDRESS) ||
-        !PatchEffectStride(EFFECT_STRIDE_2_ADDRESS) ||
-        !PatchEffectStride(EFFECT_STRIDE_3_ADDRESS) ||
-        !PatchEffectStride(EFFECT_STRIDE_4_ADDRESS) ||
-        !PatchEffectStride(MAP_FLASH_565_STRIDE_ADDRESS) ||
-        !PatchEffectStride(MAP_FLASH_555_STRIDE_ADDRESS) ||
-        !PatchEffectRight(EFFECT_RIGHT_1_ADDRESS) ||
-        !PatchEffectRight(EFFECT_RIGHT_2_ADDRESS) ||
-        !PatchEffectRight(EFFECT_RIGHT_3_ADDRESS) ||
-        !PatchEffectRight(MAP_FLASH_565_RIGHT_ADDRESS) ||
-        !PatchEffectRight(MAP_FLASH_555_RIGHT_ADDRESS)) {
-        return false;
+    for (size_t i = 0; i < _countof(effect_rights); ++i) {
+        if (!WriteCode(effect_rights[i], effect_right_replacement, sizeof(effect_right_replacement)))
+            return false;
     }
-    return InstallTransitionHooks();
+    return InstallGameHooks(hooks, _countof(hooks)) && InstallTransitionHooks();
 }
 
 static bool PatchSurfaceOperand(uintptr_t address, const uint8_t expected[3], uint8_t offset) {
@@ -1662,6 +1604,9 @@ void ApplyEncounterInitialRate(uint32_t map_record) {
 }
 
 static DWORD InstallEncounterHooks(void) {
+    static const uint8_t init_expected[] = {
+        0x8B, 0x44, 0x24, 0x04, 0x85, 0xC0, 0x75, 0x0B,
+    };
     static const uint8_t initial_expected[] = {
         0x8B, 0x8B, 0x7C, 0x03, 0x00, 0x00,
         0x51,
@@ -1672,7 +1617,10 @@ static DWORD InstallEncounterHooks(void) {
         0x74, 0x6E,
     };
 
-    if (memcmp((const void *)ENCOUNTER_INITIAL_HOOK_ADDRESS,
+    if (memcmp((const void *)ENCOUNTER_INIT_FUNCTION_ADDRESS,
+               init_expected,
+               sizeof(init_expected)) != 0 ||
+        memcmp((const void *)ENCOUNTER_INITIAL_HOOK_ADDRESS,
                initial_expected,
                sizeof(initial_expected)) != 0 ||
         memcmp((const void *)ENCOUNTER_REGENERATION_HOOK_ADDRESS,
@@ -1737,14 +1685,15 @@ static void ResizeGameWindow(HWND window) {
     }
     SIZE size = CastleOutputSize(g_scale4, g_widescreen);
     RECT rect = {0, 0, size.cx, size.cy};
-    if (!AdjustWindowRectEx(&rect, (DWORD)GetWindowLongA(window, GWL_STYLE), GetMenu(window) != NULL,
-                            (DWORD)GetWindowLongA(window, GWL_EXSTYLE))) return;
+    if (!AdjustWindowRectEx(&rect, (DWORD)GetWindowLongW(window, GWL_STYLE), GetMenu(window) != NULL,
+                            (DWORD)GetWindowLongW(window, GWL_EXSTYLE))) return;
     LONG width = rect.right - rect.left;
     LONG height = rect.bottom - rect.top;
     RECT work_area = {0};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0);
     LONG x = work_area.left + ((work_area.right - work_area.left) - width) / 2;
     LONG y = work_area.top + ((work_area.bottom - work_area.top) - height) / 2;
+    if (y < work_area.top) y = work_area.top;
     MoveWindow(window, x, y, width, height, TRUE);
 }
 
@@ -1801,7 +1750,9 @@ static void ShowEncounterRateFeedback(uint32_t rate) {
             SetWindowTextW(window, title);
             SetTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID, 25, NULL);
         }
-        InterlockedExchange(&g_title_restore_due, (LONG)(GetTickCount() + 1500u));
+        DWORD due = GetTickCount() + 1500u;
+        if (due == 0) due = 1;
+        InterlockedExchange(&g_title_restore_due, (LONG)due);
     } else {
         MessageBeep(MB_OK);
     }
@@ -1927,7 +1878,6 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
         ReleaseWindowedCursor();
         UpdateCursorLock(window, false);
         KillTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID);
-        InterlockedExchange(&g_window_proc_installed, WINDOW_PROC_DESTROYED);
         WriteRuntimeWindow(NULL);
     }
     if (active_message && !active) UpdateCursorLock(window, false);
@@ -1940,24 +1890,17 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
     return result;
 }
 
-static bool InstallRuntimeWindowProcedure(void) {
+static void InstallRuntimeWindowProcedure(void) {
     HWND window = ReadRuntimeWindow();
-    if (window == NULL || !IsWindow(window)) return false;
-    InterlockedExchange(&g_window_proc_installed, WINDOW_PROC_INSTALLING);
+    if (window == NULL || !IsWindow(window)) return;
     GetWindowTextW(window, g_original_window_title, (int)_countof(g_original_window_title));
-    g_original_window_proc = DefWindowProcW;
     SetLastError(ERROR_SUCCESS);
     WNDPROC original = (WNDPROC)SetWindowLongPtrW(window,
                                                   GWLP_WNDPROC,
                                                   (LONG_PTR)RuntimeWindowProcedure);
-    if (original == NULL && GetLastError() != ERROR_SUCCESS) {
-        InterlockedExchange(&g_window_proc_installed, WINDOW_PROC_NONE);
-        return false;
+    if (original != NULL || GetLastError() == ERROR_SUCCESS) {
+        g_original_window_proc = original;
     }
-    g_original_window_proc = original;
-    return InterlockedCompareExchange(&g_window_proc_installed,
-                                      WINDOW_PROC_INSTALLED,
-                                      WINDOW_PROC_INSTALLING) == WINDOW_PROC_INSTALLING;
 }
 
 __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {

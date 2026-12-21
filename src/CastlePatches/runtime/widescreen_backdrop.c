@@ -9,7 +9,7 @@
 _Static_assert(sizeof(uintptr_t) == 4, "Castle renderer requires a 32-bit runtime");
 
 enum {
-    SIDE_WIDTH = (WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2,
+    SIDE_WIDTH = WIDESCREEN_SIDE_WIDTH,
     SIDE_PIXELS_PER_ROW = SIDE_WIDTH * 2,
 };
 

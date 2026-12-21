@@ -5,6 +5,21 @@
 
 /* Addresses belong to the supported RPG.exe image and must be checked against
    the expected bytes before any write or MinHook installation. */
+#define NO_CD_DRIVE_ADDRESS ((uintptr_t)0x00402A3Fu)
+#define NO_CD_ACCESS_ADDRESS ((uintptr_t)0x00402A62u)
+#define ANYWHERE_SAVE_ADDRESS ((uintptr_t)0x0040A0C2u)
+#define MAX_LOOT_ADDRESS ((uintptr_t)0x00443A22u)
+#define MAX_GROWTH_1_ADDRESS ((uintptr_t)0x00443BB9u)
+#define MAX_GROWTH_2_ADDRESS ((uintptr_t)0x00443BFBu)
+#define MAX_GROWTH_3_ADDRESS ((uintptr_t)0x00443D7Du)
+#define MINGYU_FIX_ADDRESS ((uintptr_t)0x00423590u)
+#define RESISTANCE_FIX_1_ADDRESS ((uintptr_t)0x00440E90u)
+#define RESISTANCE_FIX_2_ADDRESS ((uintptr_t)0x00440EB6u)
+#define RESISTANCE_FIX_3_ADDRESS ((uintptr_t)0x00440EDCu)
+#define RESISTANCE_FIX_4_ADDRESS ((uintptr_t)0x00440F02u)
+#define RESISTANCE_FIX_5_ADDRESS ((uintptr_t)0x00440F2Bu)
+#define RESISTANCE_FIX_6_ADDRESS ((uintptr_t)0x00440F54u)
+
 #define WINDOWED_STYLE_ADDRESS ((uintptr_t)0x0040183Au)
 #define GAME_CURSOR_HIDE_ADDRESS ((uintptr_t)0x0040187Au)
 #define WINDOWED_RENDERER_MODE_ADDRESS ((uintptr_t)0x00405C5Bu)
@@ -248,6 +263,6 @@ typedef struct {
 #define GAME_CLIENT_WIDTH 640
 #define GAME_CLIENT_HEIGHT 480
 #define WIDESCREEN_CLIENT_WIDTH 864
-#define WIDESCREEN_CLIENT_HEIGHT 480
+#define WIDESCREEN_SIDE_WIDTH ((WIDESCREEN_CLIENT_WIDTH - GAME_CLIENT_WIDTH) / 2)
 
 #endif

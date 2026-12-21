@@ -5,9 +5,22 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+typedef struct {
+    uintptr_t address;
+    const uint8_t *expected;
+    size_t size;
+    LPVOID detour;
+    LPVOID *original;
+} CastleHook;
+
+#define CASTLE_HOOK(address, bytes, detour, original) \
+    {(address), (bytes), sizeof(bytes), (LPVOID)(uintptr_t)(detour), (LPVOID *)(original)}
+
 bool WriteCode(uintptr_t address, const void *data, size_t length);
 bool InstallGameHook(uintptr_t address, const uint8_t *expected, size_t expected_length,
                      LPVOID detour, LPVOID *original);
+bool ValidateGameHooks(const CastleHook *hooks, size_t count);
+bool InstallGameHooks(const CastleHook *hooks, size_t count);
 bool InstallOriginalFixes(void);
 bool InstallBattleSpeedFix(void);
 

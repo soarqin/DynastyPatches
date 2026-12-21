@@ -111,7 +111,9 @@ static const uint8_t *TileData(const CastleMapTiles *tiles, int col, int row) {
 
 void DrawMapMask(const CastleMapTarget *target, const CastleMapTiles *tiles,
                  const CastleMapLayer *layer, bool night, CastleMaskBlit blit) {
-    if (!layer || !layer->pixels || !tiles->frame || tiles->column < 0 || tiles->row < 0) return;
+    if (!layer || !layer->pixels || layer->width <= 0 || layer->height <= 0 ||
+        !tiles || !tiles->frame || !tiles->data || !tiles->offsets ||
+        tiles->column < 0 || tiles->row < 0) return;
     uint16_t underlay[TILE_W * TILE_H];
     for (int j = 0; j < tiles->rows && tiles->row + j < tiles->frame->rows; ++j) {
         int y = tiles->screen_y + j * TILE_H;
@@ -133,7 +135,8 @@ void DrawMapMask(const CastleMapTarget *target, const CastleMapTiles *tiles,
 
 void DrawMapTiles(const CastleMapTarget *target, const CastleMapTiles *tiles,
                   int camera_delta, CastleTileBlit blit) {
-    if (!tiles->frame || tiles->frame->columns < REPEAT_COLUMNS || tiles->frame->rows < REPEAT_ROWS)
+    if (!tiles || !tiles->frame || !tiles->data || !tiles->offsets ||
+        tiles->frame->columns < REPEAT_COLUMNS || tiles->frame->rows < REPEAT_ROWS)
         return;
     /* Repeat the original 11x11 SF2 cells without indexing extra columns. */
     for (int j = 0; j < REPEAT_ROWS; ++j) {
