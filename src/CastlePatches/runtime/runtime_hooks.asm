@@ -36,6 +36,8 @@ extern _g_original_inn_recovery
 extern _g_original_spear_result
 extern _g_original_item_result
 extern _g_original_item_search
+extern _g_original_spell_roll
+extern _g_original_damage_text
 
 global _SurfaceFormatHook
 global _RendererWidthHook
@@ -64,6 +66,8 @@ global _InnRecoveryHook
 global _SpearResultHook
 global _BattleItemResultHook
 global _BattleItemSearchHook
+global _BattleSpellRollHook
+global _BattleDamageTextHook
 
 section .text
 
@@ -99,6 +103,36 @@ _InnRecoveryHook:
     jmp eax
 .native:
     jmp [_g_original_inn_recovery]
+
+%define THUNDER_SPELL_ID 418
+
+_BattleSpellRollHook:
+    ; Remember the actual roll, including evasion, in the padding after the
+    ; hit byte of this target's 80-byte result. Zero damage later clears [esi].
+    cmp dword [edi], THUNDER_SPELL_ID
+    jne .native
+    mov [esi+1], cl
+.native:
+    jmp [_g_original_spell_roll]
+
+_BattleDamageTextHook:
+    ; Five arguments are already pushed. Only change the Miss argument of
+    ; the floating text call. The native hit byte also controls status effects.
+    cmp byte [esp+0Ch], 1
+    jne .native
+    cmp byte [ebx-3], 1              ; EBX = result + 4
+    jne .native
+    mov ecx, [esp+28h]              ; actor at original ESP + 14h
+    cmp dword [ecx+0DD0h], 0        ; items bypass the spell roll (422AD3)
+    jge .native
+    mov ecx, [ecx+848h]
+    test ecx, ecx
+    jz .native
+    cmp dword [ecx], THUNDER_SPELL_ID
+    jne .native
+    mov byte [esp+0Ch], 0
+.native:
+    jmp [_g_original_damage_text]
 
 _SpearResultHook:
     ; The game already calculated drain using damage capped at current HP.

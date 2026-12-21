@@ -77,8 +77,18 @@ if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     add_test(NAME CastleTransitionTest COMMAND CastleTransitionTest)
 
     include(Dependencies)
+    # Build the same NASM hooks as the DLL, with test entry points for their register inputs.
+    add_custom_command(
+        OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/runtime_hooks_test.obj"
+        COMMAND "${NASM_EXECUTABLE}" -f win32 "-i${CMAKE_CURRENT_SOURCE_DIR}/runtime/"
+                -o "${CMAKE_CURRENT_BINARY_DIR}/runtime_hooks_test.obj"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime_hooks_test.asm"
+        DEPENDS tests/runtime_hooks_test.asm runtime/runtime_hooks.asm runtime/runtime_hook_addresses.inc
+        VERBATIM
+    )
     add_executable(CastleRuntimeTransitionTest
         tests/runtime_transition_test.c
+        "${CMAKE_CURRENT_BINARY_DIR}/runtime_hooks_test.obj"
         runtime/display_mode.c
         runtime/windowed_cursor.c
         runtime/widescreen_map.c

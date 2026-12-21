@@ -22,6 +22,10 @@ void *g_original_inn_recovery;
 void *g_original_spear_result;
 void *g_original_item_result;
 void *g_original_item_search;
+void *g_original_spell_roll;
+void *g_original_damage_text;
+void BattleSpellRollHook(void);
+void BattleDamageTextHook(void);
 void BattleItemResultHook(void);
 void BattleItemSearchHook(void);
 void InnRecoveryHook(void);
@@ -241,6 +245,8 @@ bool InstallOriginalFixes(void) {
     static const uint8_t clear[] = {0x57, 0x8D, 0xB9, 0x34, 0x0A, 0, 0};
     static const uint8_t action_check[] = {0x83, 0xEC, 0x08, 0x53, 0x55, 0x57, 0x8B, 0xF9};
     static const uint8_t collect[] = {0x51, 0x8B, 0x44, 0x24, 0x08, 0x53, 0x55, 0x56, 0x85, 0xC0};
+    static const uint8_t spell_roll[] = {0x8B, 0x47, 0x44, 0x85, 0xC0, 0x75, 0x1B, 0x84, 0xC9, 0x74, 0x17};
+    static const uint8_t damage_text[] = {0x8B, 0x0D, 0x14, 0x24, 0x8E, 0, 0xE8, 0xE3, 0x57, 2, 0};
     static const uint8_t spear[] = {0x8B, 0x8F, 0xE8, 0x01, 0, 0, 0x5F, 0x89, 0x4E, 0x44};
     static const uint8_t spear_flag[] = {0xC6, 0x46, 0x48, 0x01};
     const uint32_t role_limit = 9 * ROLE_SIZE;
@@ -287,6 +293,8 @@ bool InstallOriginalFixes(void) {
         FIX_HOOK(BATTLE_ITEM_RESULT_ADDRESS, item_result, BattleItemResultHook, g_original_item_result),
         FIX_HOOK(BATTLE_COMMAND_READ_ADDRESS, read_command, ReadBattleCommand, original_read_command),
         FIX_HOOK(BATTLE_ITEM_SEARCH_CALL_ADDRESS, item_search, BattleItemSearchHook, g_original_item_search),
+        FIX_HOOK(BATTLE_SPELL_ROLL_ADDRESS, spell_roll, BattleSpellRollHook, g_original_spell_roll),
+        FIX_HOOK(BATTLE_DAMAGE_TEXT_ADDRESS, damage_text, BattleDamageTextHook, g_original_damage_text),
         FIX_HOOK(SPEAR_RESULT_ADDRESS, spear, SpearResultHook, g_original_spear_result),
 #undef FIX_HOOK
     };

@@ -1691,6 +1691,42 @@ static uint8_t __fastcall ReadTestCommand(void *menu, void *edx, int32_t *comman
     return ((uint8_t *)menu)[0x5A4];
 }
 
+void TestSpellRoll(uint8_t *result, const int32_t *spell, int hit);
+int TestDamageText(const uint8_t *result, const void *actor, int miss);
+
+static void TestThunderText(void) {
+    uint8_t first[80] = {0}, second[80] = {0};
+    int32_t actor[0xDD4 / 4] = {0}, spell = 418;
+    actor[0xDD0 / 4] = -1;
+    SetTestPointer(actor, 0x848, &spell);
+
+    /* Two targets in one row. Neither took damage, only the second evaded. */
+    TestSpellRoll(first, &spell, 1);
+    TestSpellRoll(second, &spell, 0);
+    REQUIRE(TestDamageText(first, actor, 1) == 0);
+    REQUIRE(TestDamageText(second, actor, 1) == 1);
+    REQUIRE(first[0] == 0 && second[0] == 0);
+
+    /* Item commands bypass the roll and can still have the old spell pointer. */
+    actor[0xDD0 / 4] = 0;
+    REQUIRE(TestDamageText(first, actor, 1) == 1);
+    actor[0xDD0 / 4] = -1;
+    spell = 419;
+    TestSpellRoll(first, &spell, 1);
+    REQUIRE(TestDamageText(first, actor, 1) == 1);
+    SetTestPointer(actor, 0x848, NULL);
+    REQUIRE(TestDamageText(first, actor, 1) == 1);
+    spell = 418;
+    SetTestPointer(actor, 0x848, &spell);
+    TestSpellRoll(first, &spell, 0);
+    REQUIRE(TestDamageText(first, actor, 1) == 1);
+    first[0] = 1;
+    first[4] = 7;
+    TestSpellRoll(first, &spell, 1);
+    REQUIRE(TestDamageText(first, actor, 0) == 0 && first[0] == 1 && first[4] == 7);
+    g_original_spell_roll = g_original_damage_text = NULL;
+}
+
 static void TestBattleItemCommand(void) {
     uint8_t menu[0x600] = {0};
     int32_t items[0x630 / 4] = {0}, command[57] = {0};
@@ -1848,6 +1884,7 @@ int main(void) {
     TestFieldSpell();
     TestPartyFixes();
     TestRevivedTargets();
+    TestThunderText();
     TestBattleItemCommand();
     TestMapLayerSave();
     TestSystemMenuReturn(true, false);
@@ -1880,33 +1917,3 @@ int main(void) {
     puts("Castle transition, cursor, pacing, window and fullscreen tests passed; no game code executed");
     return 0;
 }
-
-/* Unused assembly detours are linked only to satisfy the included runtime. */
-#define TEST_ASM_STUB(name) void name(void) {}
-TEST_ASM_STUB(SurfaceFormatHook)
-TEST_ASM_STUB(RendererWidthHook)
-TEST_ASM_STUB(MapRenderHook)
-TEST_ASM_STUB(MapBackdropCaptureHook)
-TEST_ASM_STUB(EncounterBattleCaptureHook)
-TEST_ASM_STUB(ScriptBattleCaptureHook)
-TEST_ASM_STUB(ScreenshotCaptureHook)
-TEST_ASM_STUB(DialogTextNameHook)
-TEST_ASM_STUB(DialogTextBodyHook)
-TEST_ASM_STUB(GlyphBlitHook)
-TEST_ASM_STUB(ColorGlyphBlitHook)
-TEST_ASM_STUB(FullscreenModeHook)
-TEST_ASM_STUB(BinkPresentCallHook)
-TEST_ASM_STUB(FullscreenVblankHook)
-TEST_ASM_STUB(ShutdownScenePopHook)
-TEST_ASM_STUB(ExperienceGainHook)
-TEST_ASM_STUB(ExperienceDisplayHook)
-TEST_ASM_STUB(MoneyGainHook)
-TEST_ASM_STUB(MoneyDisplayHook)
-TEST_ASM_STUB(EncounterInitialHook)
-TEST_ASM_STUB(EncounterRegenerationHook)
-TEST_ASM_STUB(FramePacingTimerSetupHook)
-TEST_ASM_STUB(GameLogicTickHook)
-TEST_ASM_STUB(InnRecoveryHook)
-TEST_ASM_STUB(SpearResultHook)
-TEST_ASM_STUB(BattleItemResultHook)
-TEST_ASM_STUB(BattleItemSearchHook)
