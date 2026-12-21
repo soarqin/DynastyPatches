@@ -14,7 +14,22 @@ static struct {
     int16_t brightness, fade_in, fade_out;
     uint16_t color;
     uint32_t timer_interval, timer_divisor;
+    uint32_t threshold, progress, encounter_rolls;
 } g_test_globals;
+
+static int __cdecl TestEncounterInit(int enabled) {
+    ++g_test_globals.encounter_rolls;
+    g_test_globals.threshold = enabled ? 301 : 0;
+    g_test_globals.progress = 0;
+    return 0;
+}
+
+#undef ENCOUNTER_THRESHOLD_ADDRESS
+#undef ENCOUNTER_PROGRESS_ADDRESS
+#undef ENCOUNTER_INIT_FUNCTION_ADDRESS
+#define ENCOUNTER_THRESHOLD_ADDRESS ((uintptr_t)&g_test_globals.threshold)
+#define ENCOUNTER_PROGRESS_ADDRESS ((uintptr_t)&g_test_globals.progress)
+#define ENCOUNTER_INIT_FUNCTION_ADDRESS ((uintptr_t)TestEncounterInit)
 
 /* Only rebind globals; the runtime hook bodies and x86 object fields are real. */
 #undef RENDERER_GLOBAL_ADDRESS
@@ -313,7 +328,8 @@ static void BeginGrayMenu(uint32_t target) {
 }
 
 static void CheckGrayFrame(bool rgb565, bool child_pixel) {
-    REQUIRE(ComposeFixedFrame((uintptr_t)g_test_renderer, g_test_output, sizeof(g_test_output[0])));
+    REQUIRE(ComposeFixedFrame((uintptr_t)g_test_renderer, g_test_globals.scene,
+                              g_test_output, sizeof(g_test_output[0])));
     for (size_t y = 0; y < GAME_CLIENT_HEIGHT; ++y) {
         for (size_t x = 0; x < WIDESCREEN_CLIENT_WIDTH; ++x) {
             uint16_t expected = GrayPixel(g_test_original[BORDER_Y + y][BORDER_X + x], rgb565);
@@ -330,7 +346,8 @@ static void CheckGrayFrame(bool rgb565, bool child_pixel) {
 }
 
 static void CheckMenuFrame(bool rgb565) {
-    REQUIRE(ComposeFixedFrame((uintptr_t)g_test_renderer, g_test_output, sizeof(g_test_output[0])));
+    REQUIRE(ComposeFixedFrame((uintptr_t)g_test_renderer, g_test_globals.scene,
+                              g_test_output, sizeof(g_test_output[0])));
     for (size_t y = 0; y < GAME_CLIENT_HEIGHT; ++y) {
         for (size_t x = 0; x < WIDESCREEN_CLIENT_WIDTH; ++x) {
             uint16_t expected;
@@ -1472,7 +1489,8 @@ static void TestGdiScaling(void) {
 
     /* Measure the composed 640-pixel panel after the final 2.25x stretch. */
     SetupGdiFrame();
-    REQUIRE(ComposeFixedFrame((uintptr_t)g_test_renderer, g_test_output, sizeof(g_test_output[0])));
+    REQUIRE(ComposeFixedFrame((uintptr_t)g_test_renderer, g_test_globals.scene,
+                              g_test_output, sizeof(g_test_output[0])));
     g_display.frame.lpSurface = g_test_output;
     g_display.frame.lPitch = sizeof(g_test_output[0]);
     REQUIRE(RuntimePresent(g_test_renderer, NULL) == DD_OK);
@@ -1669,14 +1687,64 @@ static LRESULT CALLBACK TestOriginalWindowProc(HWND window, UINT message, WPARAM
     return 42;
 }
 
+static void TestEncounterRates(void) {
+    enum { ENABLED = ENCOUNTER_MAP_ENABLED_OFFSET / sizeof(uint32_t) };
+    uint32_t map[ENABLED + 1] = {0};
+    g_display_mode = CASTLE_WINDOWED;
+    g_dynamic_encounter_rate = true;
+    g_test_ctrl_state = INT16_MIN;
+    map[ENABLED] = 300;
+    TestEncounterInit(1);
+    ApplyEncounterInitialRate((uintptr_t)map);
+    g_test_globals.progress = 101;
+    /* Repeated hotkeys without movement must not change the remaining distance. */
+    for (int i = 0; i < 5; ++i) {
+        REQUIRE(RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F12, 0) == 0);
+        REQUIRE(g_test_globals.threshold == 201 && g_test_globals.progress == 67);
+        REQUIRE(RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F10, 0) == 0);
+        REQUIRE(g_test_globals.threshold == 301 && g_test_globals.progress == 101);
+    }
+    REQUIRE(g_test_globals.encounter_rolls == 1);
+    RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F11, 0);
+    REQUIRE(g_test_globals.threshold == 402 && g_test_globals.progress == 134);
+    g_test_globals.progress += 4;
+    RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F10, 0);
+    REQUIRE(g_test_globals.threshold == 301 && g_test_globals.progress == 104);
+    for (int i = 0; i < 3; ++i) RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F11, 0);
+    REQUIRE(GetEncounterRate() == 0 && !g_test_globals.threshold && !g_test_globals.progress);
+    RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F11, 0);
+    REQUIRE(GetEncounterRate() == 300 && g_test_globals.encounter_rolls == 2);
+    REQUIRE(g_test_globals.threshold == 101 && !g_test_globals.progress);
+    g_test_globals.threshold = 200;
+    ApplyEncounterThresholdRate();
+    RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F10, 0);
+    REQUIRE(g_test_globals.threshold == 200 && !g_test_globals.progress);
+    g_test_globals.progress = 200;
+    RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F10, 0);
+    REQUIRE(g_test_globals.progress == 200); /* Same rate leaves a pending encounter alone. */
+    RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F12, 0);
+    REQUIRE(g_test_globals.threshold == 134 && g_test_globals.progress == 133);
+    g_test_globals.progress = UINT32_MAX;
+    RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F10, 0);
+    REQUIRE(g_test_globals.encounter_rolls == 3 && g_test_globals.threshold == 301 && !g_test_globals.progress);
+    map[ENABLED] = 0;
+    ApplyEncounterInitialRate((uintptr_t)map);
+    for (int i = 0; i < 4; ++i) RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F11, 0);
+    REQUIRE(GetEncounterRate() == 300 && g_test_globals.encounter_rolls == 3);
+    REQUIRE(!g_test_globals.threshold && !g_test_globals.progress);
+    RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F10, 0);
+    g_dynamic_encounter_rate = false;
+    g_test_ctrl_state = 0;
+}
+
 static void TestWindowHotkeys(void) {
     g_test_ctrl_state = INT16_MIN;
     g_dynamic_encounter_rate = false;
-    g_encounter_rate_percent = 100;
+    g_encounter_index = DEFAULT_ENCOUNTER_INDEX;
     g_original_window_proc = TestOriginalWindowProc;
     g_test_wndproc_calls = 0;
     REQUIRE(RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F11, 0) == 42);
-    REQUIRE(g_test_wndproc_calls == 1 && g_encounter_rate_percent == 100);
+    REQUIRE(g_test_wndproc_calls == 1 && GetEncounterRate() == 100);
     g_test_ctrl_state = 0;
     g_display_mode = CASTLE_FULLSCREEN;
     g_scale4 = 8;
@@ -1692,7 +1760,6 @@ static void TestWindowHotkeys(void) {
     HWND window = CreateWindowExW(0, L"STATIC", L"Castle", WS_POPUP, 0, 0, 16, 16,
                                   NULL, NULL, GetModuleHandleW(NULL), NULL);
     REQUIRE(window != NULL);
-    wcscpy_s(g_original_window_title, _countof(g_original_window_title), L"Castle");
     WriteRuntimeWindow(window);
     g_display_mode = CASTLE_WINDOWED;
     g_test_tick = (DWORD)(0u - 1500u);
@@ -1707,6 +1774,17 @@ static void TestWindowHotkeys(void) {
     REQUIRE(RuntimeWindowProcedure(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0) == 0);
     REQUIRE(g_title_restore_due == 0);
     REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"Castle") == 0);
+    REQUIRE(RuntimeWindowProcedure(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0) == 42);
+    REQUIRE(SetWindowTextW(window, L"Updated"));
+    ShowEncounterRateFeedback(150);
+    g_test_tick += 1000;
+    ShowEncounterRateFeedback(200);
+    g_test_tick += 500;
+    RuntimeWindowProcedure(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0);
+    REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"遇敌率：200%") == 0);
+    g_test_tick += 1000;
+    RuntimeWindowProcedure(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0);
+    REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"Updated") == 0);
     WriteRuntimeWindow(NULL);
     REQUIRE(DestroyWindow(window));
     g_display_mode = CASTLE_FULLSCREEN;
@@ -2211,6 +2289,7 @@ int main(void) {
     TestWindowedPresentation();
     TestBorderless();
     TestWindowClassAtom();
+    TestEncounterRates();
     TestWindowHotkeys();
     TestFullscreenBackgroundErase();
     puts("Castle transition, cursor, pacing, window and fullscreen tests passed; no game code executed");

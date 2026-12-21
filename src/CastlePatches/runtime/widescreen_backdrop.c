@@ -33,14 +33,6 @@ static struct {
     uint16_t side_pixels[65536];
 } g_tint;
 
-typedef struct {
-    uintptr_t source;
-    int32_t pitch;
-    int32_t x;
-    int32_t y;
-    bool rgb565;
-} MapBuffer;
-
 void InvalidateMapBackdrop(uintptr_t scene) {
     if (g_backdrop.scene == scene) g_backdrop.valid = false;
 }
@@ -55,7 +47,7 @@ void SetBackdropTransitionColor(int color) {
 }
 
 static bool GetRendererBuffer(uintptr_t renderer, int32_t min_width, bool require_format,
-                              MapBuffer *buffer) {
+                              CastleMapTarget *buffer) {
     if (renderer == 0) return false;
 
     uintptr_t mode = *(const uintptr_t *)(renderer + RENDERER_MODE_OFFSET);
@@ -75,41 +67,39 @@ static bool GetRendererBuffer(uintptr_t renderer, int32_t min_width, bool requir
         return false;
     }
     if ((size_t)pitch > SIZE_MAX / sizeof(uint16_t) / (size_t)height) return false;
-    buffer->source = source;
-    buffer->pitch = pitch;
-    buffer->x = x;
-    buffer->y = border_y;
-    buffer->rgb565 = format == 16u;
-    return true;
-}
-
-static bool GetMapBuffer(uintptr_t renderer, MapBuffer *buffer) {
-    return GetRendererBuffer(renderer, WIDESCREEN_CLIENT_WIDTH, true, buffer);
-}
-
-bool GetMapTarget(uintptr_t renderer, const int32_t *camera, CastleMapTarget *target) {
-    MapBuffer buffer;
-    if (!GetMapBuffer(renderer, &buffer)) return false;
-    *target = (CastleMapTarget){
-        (uint16_t *)buffer.source, buffer.pitch,
-        *(const int32_t *)(renderer + RENDERER_BUFFER_HEIGHT_OFFSET),
-        buffer.x, buffer.y, camera[0], camera[1], buffer.rgb565
+    *buffer = (CastleMapTarget){
+        .pixels = (uint16_t *)source, .pitch = pitch, .height = height,
+        .border_x = x, .border_y = border_y, .rgb565 = format == 16u
     };
     return true;
 }
 
+static bool GetMapBuffer(uintptr_t renderer, CastleMapTarget *buffer) {
+    return GetRendererBuffer(renderer, WIDESCREEN_CLIENT_WIDTH, true, buffer);
+}
+
+bool GetMapTarget(uintptr_t renderer, const int32_t *camera, CastleMapTarget *target) {
+    if (!camera || !target || !GetMapBuffer(renderer, target)) return false;
+    target->camera_x = camera[0];
+    target->camera_y = camera[1];
+    return true;
+}
+
+static uint16_t *VisibleRow(const CastleMapTarget *buffer, size_t y) {
+    return buffer->pixels + (buffer->border_y + y) * buffer->pitch + buffer->border_x;
+}
+
 void CaptureMapBackdrop(uintptr_t renderer, uintptr_t scene) {
-    MapBuffer buffer;
+    CastleMapTarget buffer;
     g_backdrop.valid = false;
-    if (!GetMapBuffer(renderer, &buffer)) return;
+    if (!scene || !GetMapBuffer(renderer, &buffer)) return;
 
     for (size_t line = 0; line < GAME_CLIENT_HEIGHT; ++line) {
-        const uint16_t *row = (const uint16_t *)buffer.source +
-            ((size_t)buffer.y + line) * (size_t)buffer.pitch + (size_t)buffer.x;
+        const uint16_t *row = VisibleRow(&buffer, line);
         memcpy(g_backdrop.pixels[line], row, sizeof(g_backdrop.pixels[line]));
     }
     g_backdrop.renderer = renderer;
-    g_backdrop.source = buffer.source;
+    g_backdrop.source = (uintptr_t)buffer.pixels;
     g_backdrop.scene = scene;
     g_backdrop.rgb565 = buffer.rgb565;
     g_backdrop.prepared_color = -1;
@@ -155,42 +145,40 @@ static void PrepareTintedBackdrop(void) {
     g_backdrop.prepared_color = g_backdrop_color;
 }
 
-static bool GetTransitionBuffer(uintptr_t renderer, uintptr_t scene, MapBuffer *buffer) {
+static bool GetTransitionBuffer(uintptr_t renderer, uintptr_t scene, CastleMapTarget *buffer) {
     return g_backdrop.valid && g_backdrop.renderer == renderer && g_backdrop.scene == scene &&
-        GetMapBuffer(renderer, buffer) && g_backdrop.source == buffer->source &&
+        GetMapBuffer(renderer, buffer) && g_backdrop.source == (uintptr_t)buffer->pixels &&
         g_backdrop.rgb565 == buffer->rgb565;
 }
 
 bool HasTransitionBackdrop(uintptr_t renderer, uintptr_t scene) {
-    MapBuffer buffer;
+    CastleMapTarget buffer;
     return GetTransitionBuffer(renderer, scene, &buffer);
 }
 
 bool ApplyMapTransition(uintptr_t renderer, int color) {
-    MapBuffer buffer;
+    CastleMapTarget buffer;
     if (color < 0 || color > CASTLE_TRANSITION_COLOR || !GetMapBuffer(renderer, &buffer)) return false;
     SetBackdropTransitionColor(color);
     if (color == CASTLE_TRANSITION_COLOR) return true;
     PrepareTint(buffer.rgb565, color);
     for (size_t y = 0; y < GAME_CLIENT_HEIGHT; ++y) {
-        uint16_t *row = (uint16_t *)buffer.source +
-            ((size_t)buffer.y + y) * (size_t)buffer.pitch + (size_t)buffer.x;
+        uint16_t *row = VisibleRow(&buffer, y);
         for (size_t x = 0; x < WIDESCREEN_CLIENT_WIDTH; ++x) row[x] = g_tint.pixels[row[x]];
     }
     return true;
 }
 
-bool DrawTransitionBackdrop(uintptr_t renderer, int color) {
-    MapBuffer buffer;
+bool DrawTransitionBackdrop(uintptr_t renderer, uintptr_t scene, int color) {
+    CastleMapTarget buffer;
     if (color < 0 || color > CASTLE_TRANSITION_COLOR ||
-        !GetTransitionBuffer(renderer, g_backdrop.scene, &buffer)) {
+        !GetTransitionBuffer(renderer, scene, &buffer)) {
         return false;
     }
     SetBackdropTransitionColor(color);
     PrepareTint(buffer.rgb565, color);
     for (size_t y = 0; y < GAME_CLIENT_HEIGHT; ++y) {
-        uint16_t *row = (uint16_t *)buffer.source +
-            ((size_t)buffer.y + y) * (size_t)buffer.pitch + (size_t)buffer.x;
+        uint16_t *row = VisibleRow(&buffer, y);
         for (size_t x = 0; x < GAME_CLIENT_WIDTH; ++x) {
             row[x] = g_tint.pixels[g_backdrop.pixels[y][SIDE_WIDTH + x]];
         }
@@ -198,24 +186,25 @@ bool DrawTransitionBackdrop(uintptr_t renderer, int color) {
     return true;
 }
 
-bool ComposeFixedFrame(uintptr_t renderer, void *destination, int32_t destination_pitch) {
-    MapBuffer buffer;
+bool ComposeFixedFrame(uintptr_t renderer, uintptr_t scene, void *destination, int32_t destination_pitch) {
+    CastleMapTarget buffer;
     if (destination == NULL) return false;
     int64_t pitch_bytes = destination_pitch;
     if (pitch_bytes < 0) pitch_bytes = -pitch_bytes;
     if (pitch_bytes < WIDESCREEN_CLIENT_WIDTH * (int64_t)sizeof(uint16_t) ||
-        pitch_bytes > PTRDIFF_MAX / (GAME_CLIENT_HEIGHT - 1) ||
-        !GetRendererBuffer(renderer, GAME_CLIENT_WIDTH, false, &buffer)) return false;
+        pitch_bytes > PTRDIFF_MAX / (GAME_CLIENT_HEIGHT - 1)) return false;
 
-    bool use_map = g_backdrop.valid && g_backdrop.renderer == renderer &&
-        g_backdrop.source == buffer.source;
-    if (use_map) PrepareTintedBackdrop();
+    bool use_map = GetTransitionBuffer(renderer, scene, &buffer);
+    if (use_map) {
+        PrepareTintedBackdrop();
+    } else if (!GetRendererBuffer(renderer, GAME_CLIENT_WIDTH, false, &buffer)) {
+        return false;
+    }
 
     /* Upload directly from the normal CPU buffer. Never read pixels back from
        the DirectDraw destination or lock it a second time after game upload. */
     for (size_t y = 0; y < GAME_CLIENT_HEIGHT; ++y) {
-        const uint16_t *source_row = (const uint16_t *)buffer.source +
-            ((size_t)buffer.y + y) * (size_t)buffer.pitch + (size_t)buffer.x;
+        const uint16_t *source_row = VisibleRow(&buffer, y);
         uint16_t *pixels = (uint16_t *)((uint8_t *)destination + (ptrdiff_t)y * destination_pitch);
         memcpy(pixels + SIDE_WIDTH, source_row, GAME_CLIENT_WIDTH * sizeof(uint16_t));
         if (use_map) {

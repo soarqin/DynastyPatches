@@ -23,7 +23,7 @@ static void TestScrolling(int width, int height, int dx, int dy) {
         for (int x = 0; x < PITCH; ++x) {
             uint16_t expected = 0xAAAA;
             if (x >= X && y >= Y && x < X + 864 && y < Y + 480)
-                expected = image[((y - Y + 480 - dy) % 480) * width + (x - X + 640 - dx) % 640];
+                expected = image[((y - Y + 480 - dy % 480) % 480) * width + (x - X + 640 - dx % 640) % 640];
             CHECK(video[y][x] == expected);
         }
     }
@@ -57,6 +57,20 @@ static void TestClipping(void) {
     layer.offset_x = 640;
     DrawMapLayer(&target, &layer);
     CHECK(video[Y][X + 1] == 123);
+
+    /* Fully offscreen layers must not wrap back into the visible area. */
+    layer.offset_x = target.camera_x = INT32_MIN;
+    video[Y][X + 2] = 321;
+    DrawMapLayer(&target, &layer);
+    CHECK(video[Y][X + 2] == 321);
+    layer.kind = layer.transparent = 0;
+    DrawMapLayer(&target, &layer);
+    CHECK(video[Y][X + 1] == 0 && video[Y][X + 2] == 0);
+    target.camera_x = 0;
+    layer.offset_x = 0;
+    layer.width = INT32_MAX;
+    DrawMapLayer(&target, &layer);
+    CHECK(video[Y][X + 1] == 0);
 }
 
 static int mask_calls;
@@ -139,6 +153,7 @@ int main(void) {
     TestScrolling(640, 480, 2, 2);
     TestScrolling(640, 480, 640, 480);
     TestScrolling(800, 600, 0, 2);
+    TestScrolling(640, 480, INT32_MIN, INT32_MIN);
     TestClipping();
     TestTiles();
     return 0;

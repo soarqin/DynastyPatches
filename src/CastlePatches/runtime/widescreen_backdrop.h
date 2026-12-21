@@ -10,8 +10,8 @@ void ResetMapBackdrop(void);
 void SetBackdropTransitionColor(int color);
 bool HasTransitionBackdrop(uintptr_t renderer, uintptr_t scene);
 bool ApplyMapTransition(uintptr_t renderer, int color);
-bool DrawTransitionBackdrop(uintptr_t renderer, int color);
+bool DrawTransitionBackdrop(uintptr_t renderer, uintptr_t scene, int color);
 /* Write into the surface already locked by the game during frame upload. */
-bool ComposeFixedFrame(uintptr_t renderer, void *destination, int32_t destination_pitch);
+bool ComposeFixedFrame(uintptr_t renderer, uintptr_t scene, void *destination, int32_t destination_pitch);
 
 #endif

@@ -86,11 +86,10 @@ typedef struct PatchSite {
 } PatchSite;
 
 typedef struct PatchGroup {
+    int option;
     const PatchSite *sites;
     size_t count;
 } PatchGroup;
-
-static DWORD g_runtime_start_result;
 
 static const uint8_t kNoCdDriveExpected[] = {0x83, 0xF8, 0x05, 0x75};
 static const uint8_t kNoCdDriveReplacement[] = {0x83, 0xF8, 0x02, 0x7C};
@@ -125,73 +124,59 @@ static const PatchSite kMaxGrowthSites[] = {
     {(uint32_t)MAX_GROWTH_3_ADDRESS, kMaxGrowth3Expected, kMaxGrowth3Replacement, PATCH_LENGTH(kMaxGrowth3Expected)},
 };
 
-static const PatchGroup kNoCdGroup = {kNoCdSites, _countof(kNoCdSites)};
-static const PatchGroup kAnywhereSaveGroup = {kAnywhereSaveSites, _countof(kAnywhereSaveSites)};
-static const PatchGroup kMaxGrowthGroup = {kMaxGrowthSites, _countof(kMaxGrowthSites)};
-static const PatchGroup kMaxLootGroup = {kMaxLootSites, _countof(kMaxLootSites)};
+static const PatchGroup kPatchGroups[] = {
+    {ID_NO_CD, kNoCdSites, _countof(kNoCdSites)},
+    {ID_ANYWHERE_SAVE, kAnywhereSaveSites, _countof(kAnywhereSaveSites)},
+    {ID_MAX_GROWTH, kMaxGrowthSites, _countof(kMaxGrowthSites)},
+    {ID_MAX_LOOT, kMaxLootSites, _countof(kMaxLootSites)},
+};
 
-static bool ReadProcessExact(HANDLE process, uint32_t address, void *buffer, uint32_t length) {
-    SIZE_T read = 0;
-    return ReadProcessMemory(process, (LPCVOID)(uintptr_t)address, buffer, (SIZE_T)length, &read) &&
-           read == (SIZE_T)length;
-}
+static bool WriteProtected(HANDLE process, const PatchSite *site) {
+    void *address = (void *)(uintptr_t)site->address;
+    DWORD old_protection, ignored;
+    if (!VirtualProtectEx(process, address, site->length, PAGE_EXECUTE_READWRITE, &old_protection))
+        return false;
 
-static bool WriteProtected(HANDLE process, uint32_t address, const void *data, uint32_t length) {
-    DWORD old_protection = 0;
-    if (!VirtualProtectEx(process,
-                          (LPVOID)(uintptr_t)address,
-                          (SIZE_T)length,
-                          PAGE_EXECUTE_READWRITE,
-                          &old_protection)) {
+    SIZE_T written;
+    BOOL ok = WriteProcessMemory(process, address, site->replacement, site->length, &written);
+    DWORD error = ok ? ERROR_PARTIAL_COPY : GetLastError();
+    BOOL restored = VirtualProtectEx(process, address, site->length, old_protection, &ignored);
+    if (!ok || written != site->length) {
+        SetLastError(error ? error : ERROR_WRITE_FAULT);
         return false;
     }
-
-    SIZE_T written = 0;
-    bool written_ok = WriteProcessMemory(process,
-                                         (LPVOID)(uintptr_t)address,
-                                         data,
-                                         (SIZE_T)length,
-                                         &written) &&
-                      written == (SIZE_T)length;
-    DWORD write_error = written_ok ? ERROR_SUCCESS : GetLastError();
-    DWORD ignored = 0;
-    bool restored = VirtualProtectEx(process,
-                                     (LPVOID)(uintptr_t)address,
-                                     (SIZE_T)length,
-                                     old_protection,
-                                     &ignored) != FALSE;
-    if (written_ok) {
-        FlushInstructionCache(process, (LPCVOID)(uintptr_t)address, (SIZE_T)length);
-    } else if (write_error != ERROR_SUCCESS) {
-        SetLastError(write_error);
-    }
-    return written_ok && restored;
+    return restored && FlushInstructionCache(process, address, site->length);
 }
 
+typedef enum { PATCH_OK, PATCH_SKIPPED, PATCH_FAILED } PatchResult;
 
-static bool ApplyPatchGroup(HANDLE process, const PatchGroup *group) {
-    uint8_t current[16];
-
-    for (size_t index = 0; index < group->count; ++index) {
-        const PatchSite *site = &group->sites[index];
-        if (site->length > (uint32_t)sizeof(current) ||
-            !ReadProcessExact(process, site->address, current, site->length) ||
-            memcmp(current, site->expected, site->length) != 0) {
-            SetLastError(ERROR_REVISION_MISMATCH);
-            return false;
+static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group) {
+    /* Older offline patchers may already have applied the entire group.
+       Leave mixed or unknown versions untouched, but never ignore an I/O error. */
+    bool original = true, patched = true;
+    for (size_t i = 0; i < group->count; ++i) {
+        const PatchSite *site = &group->sites[i];
+        uint8_t current[16];
+        SIZE_T read;
+        if (site->length > sizeof(current)) {
+            SetLastError(ERROR_INVALID_DATA);
+            return PATCH_FAILED;
         }
-    }
-
-    for (size_t index = 0; index < group->count; ++index) {
-        const PatchSite *site = &group->sites[index];
-        if (!WriteProtected(process, site->address, site->replacement, site->length)) {
-            return false;
+        if (!ReadProcessMemory(process, (const void *)(uintptr_t)site->address, current, site->length, &read))
+            return PATCH_FAILED;
+        if (read != site->length) {
+            SetLastError(ERROR_PARTIAL_COPY);
+            return PATCH_FAILED;
         }
+        original = original && memcmp(current, site->expected, site->length) == 0;
+        patched = patched && memcmp(current, site->replacement, site->length) == 0;
+        if (!original && !patched) return PATCH_SKIPPED;
     }
-
-    return true;
+    if (patched) return PATCH_OK;
+    for (size_t i = 0; i < group->count; ++i)
+        if (!WriteProtected(process, &group->sites[i])) return PATCH_FAILED;
+    return PATCH_OK;
 }
-
 
 /* Keep these offsets in sync with the STUB_* constants in
    runtime_loader_stub.inc; the stub reads its strings from this layout. */
@@ -203,8 +188,7 @@ enum {
     RUNTIME_STUB_DATA_SIZE = 0x300,
 };
 
-static bool InjectRuntimeDll(HANDLE process) {
-    g_runtime_start_result = 0;
+static bool InjectRuntimeDll(HANDLE process, DWORD *start_result) {
     wchar_t dll_path[MAX_PATH];
     if (!LauncherFilePath(L"CastleRuntime.dll", dll_path, _countof(dll_path))) {
         SetLastError(ERROR_BAD_PATHNAME);
@@ -301,28 +285,12 @@ static bool InjectRuntimeDll(HANDLE process) {
         SetLastError(exit_error != ERROR_SUCCESS ? exit_error : ERROR_GEN_FAILURE);
         return false;
     }
-    g_runtime_start_result = exit_code;
+    *start_result = exit_code;
     if (exit_code != 1) {
         SetLastError(ERROR_DLL_INIT_FAILED);
         return false;
     }
     return true;
-}
-
-static void ApplySelectedPatches(HANDLE process) {
-    static const struct {
-        int option;
-        const PatchGroup *group;
-    } groups[] = {
-        {ID_NO_CD, &kNoCdGroup}, {ID_ANYWHERE_SAVE, &kAnywhereSaveGroup},
-        {ID_MAX_GROWTH, &kMaxGrowthGroup}, {ID_MAX_LOOT, &kMaxLootGroup},
-    };
-    for (size_t index = 0; index < _countof(groups); ++index) {
-        /* These patches are intentionally best-effort.  A disk image may
-           already contain one of them from an earlier offline patcher; the
-           runtime process can still start with the remaining selections. */
-        if (settings[groups[index].option].value) (void)ApplyPatchGroup(process, groups[index].group);
-    }
 }
 
 static bool NeedsRuntime(void) {
@@ -343,46 +311,51 @@ static void Launch(HWND owner, const wchar_t *path) {
         return;
     }
 
-    ApplySelectedPatches(process_info.hProcess);
-
-    if (NeedsRuntime() && !InjectRuntimeDll(process_info.hProcess)) {
-        DWORD error = GetLastError();
-        TerminateProcess(process_info.hProcess, 1);
-        CloseHandle(process_info.hThread);
-        CloseHandle(process_info.hProcess);
-        SetLastError(error);
-        wchar_t action[128];
-        _snwprintf_s(action,
-                     _countof(action),
-                     _TRUNCATE,
-                     L"注入目标进程运行时模块（运行时状态 %lu）",
-                     (unsigned long)g_runtime_start_result);
-        LauncherShowError(owner, action);
-        return;
+    wchar_t action[128], skipped[128] = L"", status[192];
+    DWORD error, runtime_result = 0;
+    for (size_t i = 0; i < _countof(kPatchGroups); ++i) {
+        const PatchGroup *group = &kPatchGroups[i];
+        const LauncherOption *option = &settings[group->option];
+        if (!option->value) continue;
+        PatchResult result = ApplyPatchGroup(process_info.hProcess, group);
+        if (result == PATCH_FAILED) {
+            error = GetLastError();
+            swprintf_s(action, _countof(action), L"应用「%ls」补丁", option->label);
+            goto failed;
+        }
+        if (result == PATCH_SKIPPED) {
+            if (*skipped) wcscat_s(skipped, _countof(skipped), L"、");
+            wcscat_s(skipped, _countof(skipped), option->label);
+        }
     }
 
-    /* All one-time writes and the runtime module are now resident in the
-       target process.  After this call the launcher does not monitor, resize,
-       clip, or otherwise communicate with the game. */
+    if (NeedsRuntime() && !InjectRuntimeDll(process_info.hProcess, &runtime_result)) {
+        error = GetLastError();
+        swprintf_s(action, _countof(action), L"加载 CastleRuntime.dll（运行时状态 %lu）", runtime_result);
+        goto failed;
+    }
+
     if (ResumeThread(process_info.hThread) == (DWORD)-1) {
-        DWORD error = GetLastError();
-        TerminateProcess(process_info.hProcess, 1);
-        CloseHandle(process_info.hThread);
-        CloseHandle(process_info.hProcess);
-        SetLastError(error);
-        LauncherShowError(owner, L"恢复游戏进程");
-        return;
+        error = GetLastError();
+        wcscpy_s(action, _countof(action), L"恢复游戏进程");
+        goto failed;
     }
-
-    wchar_t status[160];
-    _snwprintf_s(status,
-                 _countof(status),
-                 _TRUNCATE,
-                 L"已向 PID %lu 写入所选补丁并启动游戏。原始 RPG.exe 未被修改。",
-                 (unsigned long)process_info.dwProcessId);
-    LauncherSetStatus(status);
     CloseHandle(process_info.hThread);
     CloseHandle(process_info.hProcess);
+    if (*skipped)
+        swprintf_s(status, _countof(status), L"游戏已启动。版本不匹配，已跳过「%ls」。", skipped);
+    else
+        swprintf_s(status, _countof(status), L"游戏已启动（PID %lu）。原始 RPG.exe 未被修改。", process_info.dwProcessId);
+    LauncherSetStatus(status);
+    return;
+
+failed:
+    /* Never resume a suspended game after a partial write. */
+    TerminateProcess(process_info.hProcess, 1);
+    CloseHandle(process_info.hThread);
+    CloseHandle(process_info.hProcess);
+    SetLastError(error);
+    LauncherShowError(owner, action);
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, int show) {

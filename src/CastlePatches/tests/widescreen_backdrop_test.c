@@ -74,7 +74,7 @@ static void ResetUi(void) {
 }
 
 static bool Compose(uintptr_t renderer) {
-    return ComposeFixedFrame(renderer, g_back.top, g_back.pitch);
+    return ComposeFixedFrame(renderer, MAP_SCENE, g_back.top, g_back.pitch);
 }
 
 static void CheckFrame(uint16_t left, uint16_t right) {
@@ -190,7 +190,7 @@ static void TestFrozenTransition(uintptr_t renderer) {
             for (size_t y = 0; y < MAP_HEIGHT; ++y) {
                 for (size_t x = 0; x < MAP_PITCH; ++x) g_map[y][x] = SENTINEL;
             }
-            REQUIRE(DrawTransitionBackdrop(renderer, color));
+            REQUIRE(DrawTransitionBackdrop(renderer, MAP_SCENE, color));
             REQUIRE(Compose(renderer));
             for (int y = 0; y < GAME_CLIENT_HEIGHT; ++y) {
                 const uint16_t *row = SurfaceRow(y);
@@ -209,16 +209,20 @@ static void TestFrozenTransition(uintptr_t renderer) {
     /* A renderer/source change, map disposal or explicit load invalidates the snapshot. */
     InvalidateMapBackdrop(MAP_SCENE + 1);
     REQUIRE(HasTransitionBackdrop(renderer, MAP_SCENE));
+    ResetUi();
+    REQUIRE(!DrawTransitionBackdrop(renderer, MAP_SCENE + 1, 0));
+    REQUIRE(ComposeFixedFrame(renderer, MAP_SCENE + 1, g_back.top, g_back.pitch));
+    CheckFrame(0, 0);
     SetPointer(RENDERER_PIXELS_OFFSET, NULL);
     REQUIRE(!HasTransitionBackdrop(renderer, MAP_SCENE));
     SetPointer(RENDERER_PIXELS_OFFSET, g_map);
     InvalidateMapBackdrop(MAP_SCENE);
-    REQUIRE(!DrawTransitionBackdrop(renderer, 0));
+    REQUIRE(!DrawTransitionBackdrop(renderer, MAP_SCENE, 0));
     CaptureMapBackdrop(renderer, MAP_SCENE);
     REQUIRE(HasTransitionBackdrop(renderer, MAP_SCENE));
     ResetMapBackdrop();
     REQUIRE(!HasTransitionBackdrop(renderer, MAP_SCENE));
-    REQUIRE(!DrawTransitionBackdrop(renderer, 0));
+    REQUIRE(!DrawTransitionBackdrop(renderer, MAP_SCENE, 0));
     SetBackdropTransitionColor(0);
 }
 
@@ -251,8 +255,14 @@ int main(void) {
     REQUIRE(Compose(renderer));
     CheckFrame(0x4A49, 0x7BEF);
 
-    /* CPU RGB555 maps still produce RGB565 gray without converting the UI. */
+    /* A restored renderer may reuse the same allocation with a different format. */
     SetField(RENDERER_PIXEL_FORMAT_OFFSET, 15);
+    REQUIRE(!HasTransitionBackdrop(renderer, MAP_SCENE));
+    ResetUi();
+    REQUIRE(Compose(renderer));
+    CheckFrame(0, 0);
+
+    /* CPU RGB555 maps still produce RGB565 gray without converting the UI. */
     SetMap(0x7C00, 0x03E0);
     CaptureMapBackdrop(renderer, MAP_SCENE);
     SetupSurface(true);
@@ -289,16 +299,16 @@ int main(void) {
     CaptureMapBackdrop(renderer, MAP_SCENE + 1u);
     InvalidateMapBackdrop(MAP_SCENE);
     ResetUi();
-    REQUIRE(Compose(renderer));
+    REQUIRE(ComposeFixedFrame(renderer, MAP_SCENE + 1, g_back.top, g_back.pitch));
     CheckFrame(0x2124, 0x4A49);
 
     /* Invalid destination/source bounds return before writing any pixels. */
     SetupSurface(false);
-    REQUIRE(!ComposeFixedFrame(renderer, g_back.top, WIDESCREEN_CLIENT_WIDTH * 2 - 1));
+    REQUIRE(!ComposeFixedFrame(renderer, MAP_SCENE, g_back.top, WIDESCREEN_CLIENT_WIDTH * 2 - 1));
     CheckUnwritten();
-    REQUIRE(!ComposeFixedFrame(renderer, g_back.top, INT32_MIN));
+    REQUIRE(!ComposeFixedFrame(renderer, MAP_SCENE, g_back.top, INT32_MIN));
     CheckUnwritten();
-    REQUIRE(!ComposeFixedFrame(renderer, NULL, g_back.pitch));
+    REQUIRE(!ComposeFixedFrame(renderer, MAP_SCENE, NULL, g_back.pitch));
     SetField(RENDERER_BORDER_Y_OFFSET, MAP_HEIGHT);
     CaptureMapBackdrop(renderer, MAP_SCENE);
     REQUIRE(!Compose(renderer));

@@ -74,8 +74,6 @@ void EncounterRegenerationHook(void);
 void FramePacingTimerSetupHook(void);
 void GameLogicTickHook(void);
 
-static uint32_t GetEncounterRate(void);
-
 static HINSTANCE g_instance;
 static GetCursorPosFn g_original_get_cursor_pos;
 static SetCursorPosFn g_original_set_cursor_pos;
@@ -150,7 +148,6 @@ static bool g_fullscreen_vsync;
 static bool g_gdi_scaling;
 static bool g_shader_enabled;
 static bool g_widescreen;
-static bool g_encounter_map_enabled;
 static bool g_frame_pacing;
 static uint32_t g_game_logic_tick;
 static int64_t g_native_timer_ticks;
@@ -160,8 +157,7 @@ static bool g_logic_updated;
 static LPTOP_LEVEL_EXCEPTION_FILTER g_previous_exception_filter;
 static wchar_t g_original_window_title[256];
 static WNDPROC g_original_window_proc;
-static volatile LONG g_encounter_rate_percent = 100;
-static volatile LONG g_title_restore_due;
+static DWORD g_title_restore_due;
 static volatile LONG g_map_frame;
 static bool g_jiuquan_night;
 static volatile LONG g_map_frame_suppressed;
@@ -814,7 +810,7 @@ static int __cdecl RuntimeMapEffect(void) {
         /* This menu leaves the map in the draw queue. Its transparent center
            must use the same crop that meets the two unshifted side strips. */
         if (*(const uintptr_t *)ORDINARY_MENU_OBJECT_ADDRESS != 0 &&
-            DrawTransitionBackdrop(renderer, color)) return 0;
+            DrawTransitionBackdrop(renderer, scene, color)) return 0;
         if (ApplyMapTransition(renderer, color)) return 0;
     }
     return g_original_map_effect();
@@ -866,7 +862,7 @@ static int __fastcall RuntimeMapSuspend(void *scene, void *unused_edx) {
         CancelFixedTransition(&g_transition);
         SetBackdropTransitionColor(0);
     } else if (g_transition.scene == (uintptr_t)scene && g_transition.phase == CASTLE_TRANSITION_FIXED) {
-        (void)DrawTransitionBackdrop(*(const uintptr_t *)RENDERER_GLOBAL_ADDRESS, 0);
+        (void)DrawTransitionBackdrop(*(const uintptr_t *)RENDERER_GLOBAL_ADDRESS, (uintptr_t)scene, 0);
     } else {
         if (g_transition.phase == CASTLE_TRANSITION_RETURNING) {
             /* Random encounters can suspend a map midway through a menu return. */
@@ -881,9 +877,10 @@ static void __fastcall RuntimeMenuRelease(void *menu, void *unused_edx) {
     (void)unused_edx;
     g_original_menu_release(menu);
     if (g_transition.target == 0x36u) {
-        ReturnFromFixedTransition(&g_transition, *(const uintptr_t *)CURRENT_MAP_SCENE_ADDRESS);
-        if (g_transition.awaiting_map_frame) {
-            (void)DrawTransitionBackdrop(*(const uintptr_t *)RENDERER_GLOBAL_ADDRESS, g_transition.color);
+        uintptr_t scene = *(const uintptr_t *)CURRENT_MAP_SCENE_ADDRESS;
+        ReturnFromFixedTransition(&g_transition, scene);
+        if (g_transition.awaiting_map_frame && g_transition.scene == scene) {
+            (void)DrawTransitionBackdrop(*(const uintptr_t *)RENDERER_GLOBAL_ADDRESS, scene, g_transition.color);
         }
     }
 }
@@ -909,7 +906,7 @@ static void __fastcall RuntimeSystemMenuRelease(void *menu, void *unused_edx) {
         /* Queue resume runs on the next tick. Keep the final gray background
            while the native map is still suspended, then honor its fade-in. */
         g_transition.awaiting_map_frame = true;
-        (void)DrawTransitionBackdrop(renderer, g_transition.color);
+        (void)DrawTransitionBackdrop(renderer, scene, g_transition.color);
     }
 }
 
@@ -971,7 +968,7 @@ static void PrepareWidescreenFrame(void) {
     }
     bool ordinary_menu = *(const uintptr_t *)ORDINARY_MENU_OBJECT_ADDRESS != 0;
     if (!map_frame && g_transition.awaiting_map_frame && g_transition.scene == scene &&
-        DrawTransitionBackdrop(*(const uintptr_t *)RENDERER_GLOBAL_ADDRESS, g_transition.color)) {
+        DrawTransitionBackdrop(*(const uintptr_t *)RENDERER_GLOBAL_ADDRESS, scene, g_transition.color)) {
         /* A menu can die after drawing has been scheduled. Hold its gray map
            through that upload; reverse the fade when a fresh map actually draws. */
         g_frame_layout.ordinary_menu_frame = true;
@@ -1005,7 +1002,7 @@ static uint16_t *__cdecl RuntimeFrameCopy(int32_t source_width, int32_t source_h
         source_height == *(const int32_t *)(renderer + RENDERER_BUFFER_HEIGHT_OFFSET) &&
         source_x == *(const int32_t *)(renderer + RENDERER_BORDER_X_OFFSET) &&
         source_y == *(const int32_t *)(renderer + RENDERER_BORDER_Y_OFFSET) &&
-        ComposeFixedFrame(renderer, destination, pitch)) {
+        ComposeFixedFrame(renderer, *(const uintptr_t *)CURRENT_MAP_SCENE_ADDRESS, destination, pitch)) {
         return destination;
     }
     return g_original_frame_copy(source_width, source_height, source, source_x, source_y,
@@ -1550,33 +1547,15 @@ static bool InstallFullscreenVblankHook(void) {
                            HOOK_ADDRESS(FullscreenVblankHook), &g_original_fullscreen_vblank);
 }
 
-static bool IsEncounterStateInvalid(uint32_t threshold, uint32_t progress);
+/* Map updates and hotkeys run on the game window thread. */
+enum { DEFAULT_ENCOUNTER_INDEX = 3 };
+static const uint32_t kEncounterRates[] = {0, 50, 75, 100, 150, 200, 300};
+static size_t g_encounter_index = DEFAULT_ENCOUNTER_INDEX;
+static bool g_encounter_map_enabled;
+static uint32_t g_threshold_padding, g_progress_remainder;
 
-static uint32_t ScaleEncounterThreshold(uint32_t threshold, uint32_t rate) {
-    if (rate == 0) return 0;
-    uint64_t scaled = ((uint64_t)threshold * 100u + rate - 1u) / rate;
-    if (scaled == 0) scaled = 1;
-    return scaled > UINT32_MAX ? UINT32_MAX : (uint32_t)scaled;
-}
-
-void ApplyEncounterThresholdRate(void) {
-    uint32_t rate = (uint32_t)InterlockedCompareExchange(&g_encounter_rate_percent, 0, 0);
-    volatile uint32_t *threshold = (volatile uint32_t *)ENCOUNTER_THRESHOLD_ADDRESS;
-    volatile uint32_t *progress = (volatile uint32_t *)ENCOUNTER_PROGRESS_ADDRESS;
-    if (!g_encounter_map_enabled) {
-        *threshold = 0;
-        *progress = 0;
-        return;
-    }
-    if (IsEncounterStateInvalid(*threshold, *progress)) {
-        *progress = 0;
-        if (rate == 0) {
-            *threshold = 0;
-            return;
-        }
-        ((EncounterInitFn)ENCOUNTER_INIT_FUNCTION_ADDRESS)(1);
-    }
-    *threshold = ScaleEncounterThreshold(*threshold, rate);
+static uint32_t GetEncounterRate(void) {
+    return kEncounterRates[g_encounter_index];
 }
 
 static bool IsEncounterStateInvalid(uint32_t threshold, uint32_t progress) {
@@ -1585,21 +1564,43 @@ static bool IsEncounterStateInvalid(uint32_t threshold, uint32_t progress) {
     return progress > threshold + 2u;
 }
 
-static void ResetInvalidEncounterState(void) {
+static void RescaleEncounter(uint32_t old_rate) {
+    uint32_t rate = GetEncounterRate();
     volatile uint32_t *threshold = (volatile uint32_t *)ENCOUNTER_THRESHOLD_ADDRESS;
     volatile uint32_t *progress = (volatile uint32_t *)ENCOUNTER_PROGRESS_ADDRESS;
-    uint32_t rate = GetEncounterRate();
-    *progress = 0;
-    if (rate == 0 || !g_encounter_map_enabled) {
-        *threshold = 0;
+    if (!g_encounter_map_enabled || !rate) {
+        *threshold = *progress = 0;
+        g_threshold_padding = g_progress_remainder = 0;
         return;
     }
-    ((EncounterInitFn)ENCOUNTER_INIT_FUNCTION_ADDRESS)(1);
-    ApplyEncounterThresholdRate();
+    if (!old_rate || IsEncounterStateInvalid(*threshold, *progress)) {
+        ((EncounterInitFn)ENCOUNTER_INIT_FUNCTION_ADDRESS)(1);
+        old_rate = 100;
+        *progress = 0;
+        g_threshold_padding = g_progress_remainder = 0;
+    }
+    if (!*threshold || old_rate == rate) return;
+
+    /* Keep the parts lost by rounding up the threshold and rounding down
+       progress. Without them, cycling rates repeatedly delays an encounter. */
+    uint64_t distance = (uint64_t)*threshold * old_rate - g_threshold_padding;
+    uint64_t walked = (uint64_t)*progress * old_rate + g_progress_remainder;
+    uint32_t next = (uint32_t)((distance + rate - 1u) / rate);
+    g_threshold_padding = (uint32_t)(next * (uint64_t)rate - distance);
+    if (walked >= distance) walked = distance - 1u;
+    *threshold = next;
+    *progress = (uint32_t)(walked / rate);
+    g_progress_remainder = (uint32_t)(walked % rate);
+}
+
+void ApplyEncounterThresholdRate(void) {
+    /* The game just rolled a fresh threshold, including its own modifiers. */
+    g_threshold_padding = g_progress_remainder = 0;
+    RescaleEncounter(100);
 }
 
 void ApplyEncounterInitialRate(uint32_t map_record) {
-    g_encounter_map_enabled = *(const uint32_t *)(uintptr_t)(map_record + 0x378u) != 0;
+    g_encounter_map_enabled = *(const uint32_t *)(uintptr_t)(map_record + ENCOUNTER_MAP_ENABLED_OFFSET) != 0;
     ApplyEncounterThresholdRate();
 }
 
@@ -1708,100 +1709,28 @@ static void UpdateCursorLock(HWND window, bool active) {
     if (!GetClipCursor(&current) || !EqualRect(&current, &viewport)) ClipCursor(&viewport);
 }
 
-static const uint32_t kEncounterRates[] = {0, 50, 75, 100, 150, 200, 300};
-
-static size_t FindEncounterRateIndex(uint32_t rate) {
-    for (size_t index = 0; index < _countof(kEncounterRates); ++index) {
-        if (kEncounterRates[index] == rate) return index;
-    }
-    return 3;
-}
-
-static uint32_t GetEncounterRate(void) {
-    uint32_t rate = (uint32_t)InterlockedCompareExchange(&g_encounter_rate_percent, 0, 0);
-    size_t index = FindEncounterRateIndex(rate);
-    if (kEncounterRates[index] != rate) {
-        InterlockedExchange(&g_encounter_rate_percent, 100);
-        return 100;
-    }
-    return rate;
-}
-
-static uint32_t ScaleEncounterStateValue(uint32_t value,
-                                         uint32_t old_rate,
-                                         uint32_t new_rate,
-                                         bool round_up) {
-    uint64_t scaled = (uint64_t)value * old_rate;
-    if (round_up) scaled += new_rate - 1u;
-    scaled /= new_rate;
-    return scaled > UINT32_MAX ? UINT32_MAX : (uint32_t)scaled;
-}
-
 static void ShowEncounterRateFeedback(uint32_t rate) {
-    if (g_display_mode == CASTLE_WINDOWED) {
-        HWND window = ReadRuntimeWindow();
-        wchar_t title[256];
-        _snwprintf_s(title,
-                     _countof(title),
-                     _TRUNCATE,
-                     L"遇敌率：%lu%%",
-                     (unsigned long)rate);
-        if (window != NULL) {
-            SetWindowTextW(window, title);
-            SetTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID, 25, NULL);
-        }
-        DWORD due = GetTickCount() + 1500u;
-        if (due == 0) due = 1;
-        InterlockedExchange(&g_title_restore_due, (LONG)due);
-    } else {
+    if (g_display_mode != CASTLE_WINDOWED) {
         MessageBeep(MB_OK);
-    }
-}
-
-static void SetEncounterRate(uint32_t requested_rate) {
-    uint32_t old_rate = GetEncounterRate();
-    uint32_t rate = kEncounterRates[FindEncounterRateIndex(requested_rate)];
-    volatile uint32_t *threshold = (volatile uint32_t *)ENCOUNTER_THRESHOLD_ADDRESS;
-    volatile uint32_t *progress = (volatile uint32_t *)ENCOUNTER_PROGRESS_ADDRESS;
-
-    if (IsEncounterStateInvalid(*threshold, *progress) ||
-        (old_rate == 0 && *threshold != 0)) {
-        ResetInvalidEncounterState();
-    }
-
-    if (old_rate == rate) {
-        ShowEncounterRateFeedback(rate);
         return;
     }
+    HWND window = ReadRuntimeWindow();
+    if (!window) return;
+    if (!g_title_restore_due)
+        GetWindowTextW(window, g_original_window_title, (int)_countof(g_original_window_title));
+    if (!SetTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID, 1500, NULL)) return;
+    DWORD due = GetTickCount() + 1500u;
+    g_title_restore_due = due ? due : 1;
+    wchar_t title[32];
+    swprintf_s(title, _countof(title), L"遇敌率：%u%%", rate);
+    SetWindowTextW(window, title);
+}
 
-    if (rate == 0) {
-        *threshold = 0;
-        *progress = 0;
-        InterlockedExchange(&g_encounter_rate_percent, 0);
-    } else if (old_rate == 0) {
-        InterlockedExchange(&g_encounter_rate_percent, (LONG)rate);
-        if (g_encounter_map_enabled) {
-            ((EncounterInitFn)ENCOUNTER_INIT_FUNCTION_ADDRESS)(1);
-            ApplyEncounterThresholdRate();
-        } else {
-            *threshold = 0;
-            *progress = 0;
-        }
-    } else {
-        uint32_t old_threshold = *threshold;
-        uint32_t old_progress = *progress;
-        if (old_threshold != 0) {
-            uint32_t new_threshold = ScaleEncounterStateValue(old_threshold, old_rate, rate, true);
-            uint32_t new_progress = ScaleEncounterStateValue(old_progress, old_rate, rate, false);
-            if (new_threshold == 0) new_threshold = 1;
-            if (new_progress >= new_threshold) new_progress = new_threshold - 1;
-            *threshold = new_threshold;
-            *progress = new_progress;
-        }
-        InterlockedExchange(&g_encounter_rate_percent, (LONG)rate);
-    }
-
-    ShowEncounterRateFeedback(rate);
+static void SetEncounterIndex(size_t index) {
+    uint32_t old_rate = GetEncounterRate();
+    g_encounter_index = index;
+    RescaleEncounter(old_rate);
+    ShowEncounterRateFeedback(GetEncounterRate());
 }
 
 static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
@@ -1828,12 +1757,13 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
         }
     }
 
-    if (message == WM_TIMER && w_param == ENCOUNTER_FEEDBACK_TIMER_ID) {
-        LONG due = InterlockedCompareExchange(&g_title_restore_due, 0, 0);
-        if (due != 0 && (LONG)(GetTickCount() - (DWORD)due) >= 0) {
+    if (message == WM_TIMER && w_param == ENCOUNTER_FEEDBACK_TIMER_ID && g_title_restore_due) {
+        /* An earlier WM_TIMER can still be queued after another key press. */
+        LONG remaining = (LONG)(g_title_restore_due - GetTickCount());
+        if (remaining <= 0 || !SetTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID, (UINT)remaining, NULL)) {
             KillTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID);
+            g_title_restore_due = 0;
             SetWindowTextW(window, g_original_window_title);
-            InterlockedCompareExchange(&g_title_restore_due, 0, due);
         }
         return 0;
     }
@@ -1842,20 +1772,11 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
         (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) &&
         (GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
         (l_param & (1u << 30)) == 0) {
-        size_t index = FindEncounterRateIndex(GetEncounterRate());
-        if (w_param == VK_F10) {
-            SetEncounterRate(100);
-            return 0;
-        }
-        if (w_param == VK_F11) {
-            index = index == 0 ? _countof(kEncounterRates) - 1u : index - 1u;
-            SetEncounterRate(kEncounterRates[index]);
-            return 0;
-        }
-        if (w_param == VK_F12) {
-            index = (index + 1u) % _countof(kEncounterRates);
-            SetEncounterRate(kEncounterRates[index]);
-            return 0;
+        const size_t count = _countof(kEncounterRates);
+        switch (w_param) {
+        case VK_F10: SetEncounterIndex(DEFAULT_ENCOUNTER_INDEX); return 0;
+        case VK_F11: SetEncounterIndex((g_encounter_index + count - 1) % count); return 0;
+        case VK_F12: SetEncounterIndex((g_encounter_index + 1) % count); return 0;
         }
     }
 
@@ -1877,7 +1798,10 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
         CastleReleaseScaleBuffer();
         ReleaseWindowedCursor();
         UpdateCursorLock(window, false);
-        KillTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID);
+        if (g_title_restore_due) {
+            KillTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID);
+            g_title_restore_due = 0;
+        }
         WriteRuntimeWindow(NULL);
     }
     if (active_message && !active) UpdateCursorLock(window, false);
@@ -1893,7 +1817,6 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
 static void InstallRuntimeWindowProcedure(void) {
     HWND window = ReadRuntimeWindow();
     if (window == NULL || !IsWindow(window)) return;
-    GetWindowTextW(window, g_original_window_title, (int)_countof(g_original_window_title));
     SetLastError(ERROR_SUCCESS);
     WNDPROC original = (WNDPROC)SetWindowLongPtrW(window,
                                                   GWLP_WNDPROC,

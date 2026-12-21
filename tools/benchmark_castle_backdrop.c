@@ -78,8 +78,8 @@ static void Frame(int mode) {
         CaptureMapBackdrop((uintptr_t)g_renderer, 1);
         int color = g_transition_frame++ % 16;
         if (mode == 4) {
-            if (!DrawTransitionBackdrop((uintptr_t)g_renderer, color) ||
-                !ComposeFixedFrame((uintptr_t)g_renderer, descriptor.lpSurface, descriptor.lPitch)) exit(2);
+            if (!DrawTransitionBackdrop((uintptr_t)g_renderer, 1, color) ||
+                !ComposeFixedFrame((uintptr_t)g_renderer, 1, descriptor.lpSurface, descriptor.lPitch)) exit(2);
         } else {
             if (!ApplyMapTransition((uintptr_t)g_renderer, color)) exit(2);
             for (size_t y = 0; y < 480; ++y) {
@@ -89,7 +89,7 @@ static void Frame(int mode) {
         }
     } else if (mode == 2) {
         SetBackdropTransitionColor(0);
-        if (!ComposeFixedFrame((uintptr_t)g_renderer, descriptor.lpSurface, descriptor.lPitch)) exit(2);
+        if (!ComposeFixedFrame((uintptr_t)g_renderer, 1, descriptor.lpSurface, descriptor.lPitch)) exit(2);
     } else {
         for (size_t y = 0; y < 480; ++y) {
             uint8_t *row = (uint8_t *)descriptor.lpSurface + (ptrdiff_t)y * descriptor.lPitch;
@@ -232,7 +232,7 @@ int main(int argc, char **argv) {
     memcpy(g_map_source, g_source, sizeof(g_source));
     CaptureMapBackdrop((uintptr_t)g_renderer, 1);
     uint16_t *reference = malloc(864 * 480 * sizeof(uint16_t));
-    if (reference == NULL || !ComposeFixedFrame((uintptr_t)g_renderer, reference, 864 * 2)) return 2;
+    if (reference == NULL || !ComposeFixedFrame((uintptr_t)g_renderer, 1, reference, 864 * 2)) return 2;
     for (size_t y = 0; y < 480; ++y) {
         memcpy(g_gray[y], reference + y * 864, SIDE * sizeof(uint16_t));
         memcpy(g_gray[y] + SIDE, reference + y * 864 + 752, SIDE * sizeof(uint16_t));

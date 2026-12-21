@@ -10,6 +10,10 @@ configure_file(CastlePatchesVersion.rc.in CastlePatchesVersion.rc @ONLY)
 set(LOADER_STUB_DIR "${CMAKE_CURRENT_BINARY_DIR}/loader_stub")
 dynasty_add_loader_stub(LOADER_STUB_C LOADER_STUB_H "${LOADER_STUB_DIR}")
 
+set(CASTLE_LAUNCHER_DEFINITIONS
+    "LAUNCHER_VERSION=L\"${PROJECT_VERSION}\"" UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+)
+
 add_executable(CastlePatches WIN32
     main.c
     fix_list.c
@@ -58,26 +62,34 @@ add_custom_command(TARGET CastlePatches POST_BUILD
     VERBATIM
 )
 
+if(BUILD_TESTING)
+    function(castle_add_test target)
+        add_executable(${target} ${ARGN})
+        target_compile_options(${target} PRIVATE /W4 /permissive-)
+        add_test(NAME ${target} COMMAND ${target})
+    endfunction()
+
+    castle_add_test(CastleLauncherTest tests/launcher_test.c "${LOADER_STUB_C}")
+    # The two targets share the generated loader header and source.
+    add_dependencies(CastleLauncherTest CastlePatches)
+    target_include_directories(CastleLauncherTest PRIVATE "${LOADER_STUB_DIR}")
+    target_compile_definitions(CastleLauncherTest PRIVATE ${CASTLE_LAUNCHER_DEFINITIONS})
+endif()
+
 if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     # The game renderer uses 32-bit pointers at fixed field offsets.
-    add_executable(CastleBackdropTest
+    castle_add_test(CastleBackdropTest
         tests/widescreen_backdrop_test.c
         runtime/widescreen_backdrop.c
     )
     target_compile_definitions(CastleBackdropTest PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-    target_compile_options(CastleBackdropTest PRIVATE /W4 /permissive-)
-    add_test(NAME CastleBackdropTest COMMAND CastleBackdropTest)
 
-    add_executable(CastleMapTest tests/widescreen_map_test.c runtime/widescreen_map.c)
-    target_compile_options(CastleMapTest PRIVATE /W4 /permissive-)
-    add_test(NAME CastleMapTest COMMAND CastleMapTest)
+    castle_add_test(CastleMapTest tests/widescreen_map_test.c runtime/widescreen_map.c)
 
-    add_executable(CastleTransitionTest
+    castle_add_test(CastleTransitionTest
         tests/widescreen_transition_test.c
         runtime/widescreen_transition.c
     )
-    target_compile_options(CastleTransitionTest PRIVATE /W4 /permissive-)
-    add_test(NAME CastleTransitionTest COMMAND CastleTransitionTest)
 
     include(Dependencies)
     # Build the same NASM hooks as the DLL, with test entry points for their register inputs.
@@ -89,7 +101,7 @@ if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         DEPENDS tests/runtime_hooks_test.asm runtime/runtime_hooks.asm runtime/runtime_hook_addresses.inc
         VERBATIM
     )
-    add_executable(CastleRuntimeTransitionTest
+    castle_add_test(CastleRuntimeTransitionTest
         tests/runtime_transition_test.c
         "${CMAKE_CURRENT_BINARY_DIR}/runtime_hooks_test.obj"
         runtime/display_mode.c
@@ -104,18 +116,10 @@ if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     target_compile_definitions(CastleRuntimeTransitionTest PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     )
-    target_compile_options(CastleRuntimeTransitionTest PRIVATE /W4 /permissive-)
     target_link_libraries(CastleRuntimeTransitionTest PRIVATE dbghelp minhook opengl32 shlwapi)
-    add_test(NAME CastleRuntimeTransitionTest COMMAND CastleRuntimeTransitionTest)
 endif()
 
-target_compile_definitions(CastlePatches PRIVATE
-    "LAUNCHER_VERSION=L\"${PROJECT_VERSION}\""
-    UNICODE
-    _UNICODE
-    WIN32_LEAN_AND_MEAN
-    NOMINMAX
-)
+target_compile_definitions(CastlePatches PRIVATE ${CASTLE_LAUNCHER_DEFINITIONS})
 target_include_directories(CastlePatches PRIVATE "${LOADER_STUB_DIR}")
 target_compile_options(CastlePatches PRIVATE /W4 /permissive-)
 # The explicit RC manifest contains the Common Controls v6 dependency.
