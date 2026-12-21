@@ -1,2 +1,5 @@
 #include <windows.h>
+#include "../launcher/launcher_resources.h"
+
+IDI_LAUNCHER ICON "SwordmanPatches.ico"
 1 RT_MANIFEST "SwordmanPatches.manifest"

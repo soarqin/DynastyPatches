@@ -1,0 +1,6 @@
+#ifndef LAUNCHER_RESOURCES_H
+#define LAUNCHER_RESOURCES_H
+
+#define IDI_LAUNCHER 100
+
+#endif

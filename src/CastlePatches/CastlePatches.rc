@@ -1,6 +1,8 @@
 #include <windows.h>
+#include "../launcher/launcher_resources.h"
 #include "fix_list.h"
 
+IDI_LAUNCHER ICON "CastlePatches.ico"
 1 RT_MANIFEST "CastlePatches.manifest"
 
 #pragma code_page(65001)

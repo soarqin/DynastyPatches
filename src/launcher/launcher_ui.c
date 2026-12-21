@@ -1,4 +1,5 @@
 #include "launcher_ui.h"
+#include "launcher_resources.h"
 #include "../ini_path.h"
 
 #include <commctrl.h>
@@ -602,10 +603,20 @@ static bool HandleKey(const MSG *msg) {
     return true;
 }
 
+static void SetWindowIcons(HWND window) {
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    LPCWSTR name = MAKEINTRESOURCEW(IDI_LAUNCHER);
+    HICON small = LoadImageW(instance, name, IMAGE_ICON, Px(16), Px(16), LR_SHARED);
+    HICON large = LoadImageW(instance, name, IMAGE_ICON, Px(32), Px(32), LR_SHARED);
+    SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)small);
+    SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)large);
+}
+
 static LRESULT CALLBACK WindowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE:
         ui.window = window;
+        SetWindowIcons(window);
         if (!CreateControls()) return -1;
         SetFonts();
         RefreshOptions();
@@ -622,6 +633,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) 
     }
     case WM_DPICHANGED: {
         ui.dpi = HIWORD(wp);
+        SetWindowIcons(window);
         FreeFonts();
         SetFonts();
         const RECT *r = (const RECT *)lp;
