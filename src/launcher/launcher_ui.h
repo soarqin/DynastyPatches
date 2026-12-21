@@ -30,6 +30,8 @@ typedef struct LauncherOption {
     bool shader_picker;
     bool runtime_ini; /* The runtime reads this option from disk at startup. */
     uint32_t disabled_value; /* Value of depends_on that disables this option. */
+    const wchar_t *details_label;
+    void (*show_details)(HWND owner); /* Optional button beside a checkbox. */
 } LauncherOption;
 
 static inline bool LauncherOptionEnabled(const LauncherOption *option) {

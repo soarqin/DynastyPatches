@@ -12,6 +12,7 @@ enum {
 };
 enum { START, SAVE, RESET, EXIT_APP, ACTION_COUNT };
 enum { MARGIN = 20, NAV_WIDTH = 150, DIVIDER_X = 185, CONTENT_X = 202, ROW_TOP = 125 };
+enum { DETAILS_WIDTH = 104, SWITCH_WIDTH = 96 };
 static const wchar_t *const actions[] = {L"启动游戏", L"仅保存", L"恢复默认", L"退出"};
 
 static const COLORREF canvas = RGB(24, 31, 37), panel = RGB(35, 44, 51),
@@ -231,6 +232,11 @@ static bool CreateControls(void) {
     for (int i = 0; i < ui.spec->option_count; ++i) {
         const LauncherOption *option = &ui.spec->options[i];
         DWORD type = option->range || option->shader_picker ? BS_PUSHBUTTON : BS_AUTOCHECKBOX;
+        if (option->show_details) {
+            /* Keep the details button above the full-width checkbox in the sibling Z order. */
+            if (!Add(MORE + i, L"BUTTON", option->details_label, BS_PUSHBUTTON | WS_TABSTOP)) return false;
+            type |= WS_CLIPSIBLINGS;
+        }
         if (!Add(ROW + i, L"BUTTON", option->label, type | WS_TABSTOP)) return false;
         if (option->shader_picker) {
             if (!Add(MORE + i, L"BUTTON", L"清除着色器", BS_PUSHBUTTON | WS_TABSTOP)) return false;
@@ -303,7 +309,9 @@ static void Layout(void) {
         int end = right - (option->range ? 72 : option->shader_picker ? 64 : 0);
         if (visible) {
             Place(ROW + i, CONTENT_X, y, end - CONTENT_X, row_step - 4);
-            if (option->shader_picker) {
+            if (option->show_details) {
+                Place(MORE + i, right - SWITCH_WIDTH - DETAILS_WIDTH, y, DETAILS_WIDTH, row_step - 4);
+            } else if (option->shader_picker) {
                 Place(MORE + i, end + 1, y, 63, row_step - 4);
             } else if (option->range) {
                 Place(LESS + i, end + 1, y, 35, row_step - 4);
@@ -313,7 +321,7 @@ static void Layout(void) {
         }
         ShowWindow(Child(ROW + i), visible ? SW_SHOWNA : SW_HIDE);
         if (option->range) ShowWindow(Child(LESS + i), visible ? SW_SHOWNA : SW_HIDE);
-        if (option->range || option->shader_picker) {
+        if (option->range || option->shader_picker || option->show_details) {
             ShowWindow(Child(MORE + i), visible ? SW_SHOWNA : SW_HIDE);
         }
     }
@@ -372,8 +380,15 @@ static void DrawButton(const NMCUSTOMDRAW *draw) {
     if (id >= ACTION) {
         Text(dc, label, fg, DT_LEFT, actions[id - ACTION]);
     } else if (id >= LESS) {
-        const wchar_t *text = id < MORE ? L"−" :
-            ui.spec->options[id - MORE].shader_picker ? L"清除" : L"+";
+        const wchar_t *text = L"−";
+        if (id >= MORE) {
+            const LauncherOption *option = &ui.spec->options[id - MORE];
+            text = option->show_details ? option->details_label : option->shader_picker ? L"清除" : L"+";
+            if (option->show_details) {
+                Fill(dc, (RECT){0, 0, Px(1), box.bottom}, canvas);
+                Fill(dc, (RECT){box.right - Px(1), 0, box.right, box.bottom}, canvas);
+            }
+        }
         Text(dc, box, enabled ? gold : disabled, DT_CENTER, text);
     } else if (id >= ROW) {
         const LauncherOption *option = &ui.spec->options[id - ROW];
@@ -398,7 +413,7 @@ static void DrawButton(const NMCUSTOMDRAW *draw) {
         if (option->shader_picker && size.cx > (value.right - value.left) / 2)
             size.cx = (value.right - value.left) / 2;
         value.left = value.right - size.cx;
-        label.right = value.left - Px(8);
+        label.right = option->show_details ? box.right - Px(SWITCH_WIDTH + DETAILS_WIDTH + 8) : value.left - Px(8);
         Text(dc, value, !enabled ? disabled : option->value && !option->range ? mint : muted, DT_RIGHT, text);
         Text(dc, label, focus ? gold : fg, DT_LEFT, option->label);
     } else {
@@ -431,6 +446,10 @@ static void ButtonClicked(int id) {
                (id >= MORE && id < MORE + ui.spec->option_count)) {
         int index = id >= MORE ? id - MORE : id - LESS;
         LauncherOption *option = &ui.spec->options[index];
+        if (option->show_details) {
+            option->show_details(ui.window);
+            return;
+        }
         SetFocus(Child(ROW + index));
         if (option->shader_picker) SetShader(L"");
         else StepValue(index, id >= MORE ? 1 : -1);

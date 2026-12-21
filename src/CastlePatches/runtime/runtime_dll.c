@@ -1876,6 +1876,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     g_frame_pacing = LoadIniBool(ini, L"Patches", L"FramePacing60", true);
     if (MH_Initialize() != MH_OK) return 243;
     if (LoadIniBool(ini, L"Patches", L"OriginalFixes", false) && !InstallOriginalFixes()) return 248;
+    if (LoadIniBool(ini, L"Patches", L"BattleSpeedFix", false) && !InstallBattleSpeedFix()) return 249;
     if (!InstallShutdownHook()) return 247;
     if (g_frame_pacing && !InstallFramePacingHooks()) return 246;
     DWORD settlement_result = InstallSettlementHooks();

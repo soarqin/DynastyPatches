@@ -198,6 +198,17 @@ static int __fastcall ClearBattleStatus(void *object) {
     return original_clear_status(object);
 }
 
+bool InstallBattleSpeedFix(void) {
+    static const uint8_t init_call[] = {0xE8, 0xC3, 0x0A, 0xFE, 0xFF};
+    static const uint8_t clear[] = {0x57, 0x8D, 0xB9, 0x34, 0x0A, 0, 0};
+    if (memcmp((void *)BATTLE_PARTY_INIT_CALL_ADDRESS, init_call, sizeof(init_call))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    return InstallGameHook(BATTLE_CLEAR_STATUS_ADDRESS, clear, sizeof(clear),
+                           (LPVOID)(uintptr_t)ClearBattleStatus, (LPVOID *)&original_clear_status);
+}
+
 static uint8_t __fastcall ReadBattleCommand(void *menu, void *edx, int32_t *command) {
     uint8_t ready = original_read_command(menu, edx, command);
     if (!ready || command[0] != 7) return ready;
@@ -256,14 +267,12 @@ bool InstallOriginalFixes(void) {
     static const uint8_t exit_action[] = {0xC6, 0x44, 0x24, 0x17, 1};
     static const uint8_t close[] = {0x88, 0x9E, 0x79, 0x05, 0, 0};
     static const uint8_t confirm_call[] = {0xE8, 0xC9, 0x3B, 0x01, 0, 0x83, 0xF8, 1};
-    static const uint8_t init_call[] = {0xE8, 0xC3, 0x0A, 0xFE, 0xFF};
     static const uint8_t recover[] = {0x8A, 0x44, 0x24, 0x13, 0x5F, 0x3A, 0xC3, 0x5D, 0x74, 0x4B};
     static const uint8_t confirm[] = {0x8B, 0x81, 0xB0, 0x05, 0, 0};
     static const uint8_t spell[] = {0x83, 0xEC, 0x5C, 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x68};
     static const uint8_t status[] = {0x83, 0xEC, 0x1C, 0x53, 0x55, 0x56, 0x57};
     static const uint8_t tick[] = {0x56, 0x8B, 0xF1, 0x8B, 0x86, 0xC0, 0x05, 0, 0};
     static const uint8_t records[] = {0x8B, 0x34, 0x85, 0x04, 0xFD, 0x89, 0};
-    static const uint8_t clear[] = {0x57, 0x8D, 0xB9, 0x34, 0x0A, 0, 0};
     static const uint8_t actor_tick[] = {0x56, 0x8B, 0xF1, 0x57, 0x6A, 0x09, 0x8B, 0x86, 0xA4, 0x0B, 0, 0};
     static const uint8_t refresh[] = {0xA0, 0xFC, 0xFD, 0x89, 0, 0x83, 0xEC, 0x18, 0x84, 0xC0};
     static const uint8_t action_check[] = {0x83, 0xEC, 0x08, 0x53, 0x55, 0x57, 0x8B, 0xF9};
@@ -289,7 +298,6 @@ bool InstallOriginalFixes(void) {
         memcmp((void *)SHOP_CONFIRM_CALL_ADDRESS, confirm_call, sizeof(confirm_call)) ||
         memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
         memcmp((void *)BATTLE_EFFECT_REFRESH_ADDRESS, refresh, sizeof(refresh)) ||
-        memcmp((void *)BATTLE_PARTY_INIT_CALL_ADDRESS, init_call, sizeof(init_call)) ||
         memcmp((void *)BATTLE_COLLECT_TARGETS_ADDRESS, collect, sizeof(collect)) ||
         memcmp((void *)(SPEAR_RESULT_ADDRESS - sizeof(spear_flag)), spear_flag, sizeof(spear_flag))) {
         SetLastError(ERROR_REVISION_MISMATCH);
@@ -313,7 +321,6 @@ bool InstallOriginalFixes(void) {
         FIX_HOOK(BATTLE_STATUS_FUNCTION_ADDRESS, status, DrawBattleStatus, original_status),
         FIX_HOOK(BATTLE_STATUS_TICK_ADDRESS, tick, TickBattleStatus, original_status_tick),
         FIX_HOOK(BATTLE_ACTOR_TICK_ADDRESS, actor_tick, TickBattleActor, original_actor_tick),
-        FIX_HOOK(BATTLE_CLEAR_STATUS_ADDRESS, clear, ClearBattleStatus, original_clear_status),
         FIX_HOOK(BATTLE_ACTION_CHECK_ADDRESS, action_check, CheckBattleAction, original_action_check),
         FIX_HOOK(BATTLE_ITEM_RESULT_ADDRESS, item_result, BattleItemResultHook, g_original_item_result),
         FIX_HOOK(BATTLE_COMMAND_READ_ADDRESS, read_command, ReadBattleCommand, original_read_command),

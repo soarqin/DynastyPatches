@@ -12,6 +12,7 @@ dynasty_add_loader_stub(LOADER_STUB_C LOADER_STUB_H "${LOADER_STUB_DIR}")
 
 add_executable(CastlePatches WIN32
     main.c
+    fix_list.c
     ../launcher/launcher_ui.c
     ../display/shader_config.c
     CastlePatches.rc

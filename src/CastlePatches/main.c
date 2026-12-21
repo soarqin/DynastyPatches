@@ -1,5 +1,6 @@
 #include <windows.h>
 #include "../launcher/launcher_ui.h"
+#include "fix_list.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -22,7 +23,7 @@
 
 enum { BASIC, RULES, DISPLAY };
 enum {
-    ID_NO_CD, ID_MINGYU_FIX, ID_RESISTANCE_FIX, ID_ORIGINAL_FIXES, ID_ANYWHERE_SAVE,
+    ID_NO_CD, ID_ANYWHERE_SAVE, ID_ORIGINAL_FIXES, ID_BATTLE_SPEED_FIX,
     ID_MAX_GROWTH, ID_MAX_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE,
     ID_DISPLAY_MODE, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN, ID_SHADER
 };
@@ -48,10 +49,10 @@ static const LauncherRange multiplier_range = {1, 10, NULL};
 
 static LauncherOption settings[] = {
     [ID_NO_CD] = {BASIC, L"免 CD", L"Patches", L"NoCd", 1},
-    [ID_MINGYU_FIX] = {BASIC, L"修复「冥狱杀阵」可被习得", L"Patches", L"MingyuFix", 1},
-    [ID_RESISTANCE_FIX] = {BASIC, L"修复菜单后的抗性显示与实际值不一致", L"Patches", L"ResistanceFix", 1},
-    [ID_ORIGINAL_FIXES] = {BASIC, L"修复原版游戏 Bug", L"Patches", L"OriginalFixes", .runtime_ini = true},
     [ID_ANYWHERE_SAVE] = {BASIC, L"随时存档", L"Patches", L"AnywhereSave", 1},
+    [ID_ORIGINAL_FIXES] = {BASIC, L"修复原版游戏 Bug", L"Patches", L"OriginalFixes", .runtime_ini = true,
+                           .details_label = L"修复清单", .show_details = ShowFixList},
+    [ID_BATTLE_SPEED_FIX] = {BASIC, L"战斗行动速度按当前迅捷计算（降低难度）", L"Patches", L"BattleSpeedFix", .runtime_ini = true},
     [ID_MAX_GROWTH] = {RULES, L"最大成长", L"Patches", L"MaxGrowth"},
     [ID_MAX_LOOT] = {RULES, L"最大掉宝", L"Patches", L"MaxLoot"},
     [ID_EXP_MULTIPLIER] = {RULES, L"经验倍率", L"Patches", L"ExperienceMultiplier", 1, &multiplier_range, .runtime_ini = true},
@@ -153,7 +154,7 @@ static const PatchSite kMaxGrowthSites[] = {
 };
 
 static const PatchGroup kNoCdGroup = {L"免 CD", kNoCdSites, _countof(kNoCdSites)};
-static const PatchGroup kMingyuGroup = {L"修复冥狱杀阵", kMingyuSites, _countof(kMingyuSites)};
+static const PatchGroup kMingyuGroup = {L"修复冥杀狱阵", kMingyuSites, _countof(kMingyuSites)};
 static const PatchGroup kResistanceGroup = {L"修复抗性", kResistanceSites, _countof(kResistanceSites)};
 static const PatchGroup kAnywhereSaveGroup = {L"随时存档", kAnywhereSaveSites, _countof(kAnywhereSaveSites)};
 static const PatchGroup kMaxGrowthGroup = {L"最大成长", kMaxGrowthSites, _countof(kMaxGrowthSites)};
@@ -354,16 +355,19 @@ static bool InjectRuntimeDll(HANDLE process) {
 }
 
 static void ApplySelectedPatches(HANDLE process) {
-    static const PatchGroup *const groups[] = {
-        [ID_NO_CD] = &kNoCdGroup, [ID_MINGYU_FIX] = &kMingyuGroup,
-        [ID_RESISTANCE_FIX] = &kResistanceGroup, [ID_ANYWHERE_SAVE] = &kAnywhereSaveGroup,
-        [ID_MAX_GROWTH] = &kMaxGrowthGroup, [ID_MAX_LOOT] = &kMaxLootGroup,
+    static const struct {
+        int option;
+        const PatchGroup *group;
+    } groups[] = {
+        {ID_NO_CD, &kNoCdGroup}, {ID_ANYWHERE_SAVE, &kAnywhereSaveGroup},
+        {ID_ORIGINAL_FIXES, &kMingyuGroup}, {ID_ORIGINAL_FIXES, &kResistanceGroup},
+        {ID_MAX_GROWTH, &kMaxGrowthGroup}, {ID_MAX_LOOT, &kMaxLootGroup},
     };
     for (size_t index = 0; index < _countof(groups); ++index) {
         /* These patches are intentionally best-effort.  A disk image may
            already contain one of them from an earlier offline patcher; the
            runtime process can still start with the remaining selections. */
-        if (groups[index] && settings[index].value) (void)ApplyPatchGroup(process, groups[index]);
+        if (settings[groups[index].option].value) (void)ApplyPatchGroup(process, groups[index].group);
     }
 }
 

@@ -1,3 +1,16 @@
 #include <windows.h>
+#include "fix_list.h"
 
 1 RT_MANIFEST "CastlePatches.manifest"
+
+#pragma code_page(65001)
+IDD_FIX_LIST DIALOGEX 0, 0, 336, 210
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "原版游戏 Bug 修复清单"
+FONT 11, "Microsoft YaHei UI"
+BEGIN
+    CONTROL "", IDC_FIX_ITEMS, "LISTBOX", WS_TABSTOP | WS_VSCROLL | LBS_NOINTEGRALHEIGHT |
+        LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOSEL, 9, 5, 318, 176
+    LTEXT "共 13 项修复。按当前迅捷计算行动速度需单独开启。", IDC_FIX_NOTE, 12, 189, 249, 14, SS_CENTERIMAGE
+    DEFPUSHBUTTON "关闭", IDOK, 270, 187, 57, 17
+END
