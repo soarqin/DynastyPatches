@@ -382,22 +382,7 @@ static bool NeedsRuntime(void) {
     return *ini && GetPrivateProfileIntW(L"Display", L"FullscreenVSync", 0, ini) != 0;
 }
 
-static void Launch(HWND owner) {
-    static const wchar_t *const candidates[] = {
-        L".\\RPG.exe",
-        L".\\exe\\RPG.exe",
-        L".\\Castle\\exe\\RPG.exe",
-    };
-    wchar_t path[MAX_PATH];
-    if (!LauncherSelectGamePath(owner, candidates, _countof(candidates),
-                                L"RPG.exe\0RPG.exe\0Executable files\0*.exe\0\0",
-                                path, _countof(path))) {
-        LauncherSetStatus(L"未选择 RPG.exe。");
-        return;
-    }
-
-    if (!LauncherSaveForLaunch()) return;
-
+static void Launch(HWND owner, const wchar_t *path) {
     PROCESS_INFORMATION process_info;
     if (!LauncherCreateSuspendedProcess(path, &process_info)) {
         LauncherShowError(owner, L"创建已挂起的游戏进程");
@@ -449,10 +434,13 @@ static void Launch(HWND owner) {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, int show) {
     (void)previous;
     (void)command_line;
+    static const wchar_t *const candidates[] = {
+        L".\\RPG.exe", L".\\exe\\RPG.exe", L".\\Castle\\exe\\RPG.exe", NULL,
+    };
     static const LauncherSpec launcher = {
         L"CastlePatchesWindow", L"《天地劫序传 幽城幻剑录》补丁工具", L"幽城幻剑录",
         L"CastlePatches  /  v" LAUNCHER_VERSION, pages, _countof(pages), settings, _countof(settings),
-        L"CastlePatches.ini", Launch,
+        L"CastlePatches.ini", candidates, L"RPG.exe\0RPG.exe\0可执行文件\0*.exe\0\0", Launch,
     };
     return LauncherRun(instance, show, &launcher);
 }

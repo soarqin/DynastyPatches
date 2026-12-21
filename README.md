@@ -59,13 +59,17 @@ SwordmanPatches 的版本由 `cmake/SwordmanPatchesVersion.cmake` 管理，变�
 
 两个启动器都可在左侧切换设置分类。「仅保存」将各页选项写入启动器同目录的 INI 文件。「恢复默认」会重置各页选项，点击「仅保存」或「启动游戏」后才写入文件。
 
+窗口底部的「游戏路径」显示将要启动的程序。路径过长时，将鼠标悬停在这一行即可查看完整路径。点击「选择游戏」或「重新选择」可更换程序。选定后立即保存到启动器 INI 文件的 `[Game]` 节，取消选择或恢复默认都不会改动路径。
+
+启动器优先使用已保存的有效路径，其次自动查找游戏程序。两者都不可用时，点击「启动游戏」会打开文件选择窗口。
+
 在「画面设置」的「GLSL 着色器」中选择一个 `.glsl` 文件。Castle 的三种显示模式共用同一着色器，均支持宽屏地图。Swordman 在游戏自身的窗口模式下可使用着色器，适用于固定大小和可调整大小的窗口。点击「清除」可恢复原有缩放。更改在下次启动游戏时生效。
 
 着色器采用 [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) 兼容格式，文件需包含由 `VERTEX` 和 `FRAGMENT` 区分的两段代码。使用 FSR 或 xBRZ 等双通道着色器时，保留同目录下的配套 `.glsl.pass1` 文件，在启动器中选择主 `.glsl` 文件。文件名以 `bilinear.glsl` 结尾时使用双线性纹理过滤。
 
 着色器读取缩放前的游戏画面，按实际显示区域的尺寸输出。Castle 全屏时，画面外的黑边不参与着色。Swordman 的 Bink 影片沿用原有绘制路径。驱动或着色器加载失败时，游戏继续使用原有缩放，错误记录在启动器同目录的 `CastlePatches.shader.log` 或 `SwordmanPatches.shader.log`。
 
-将 `CastlePatches.exe` 与 `CastleRuntime.dll` 放在同一目录，启动后选择需要的补丁并点击启动按钮。程序会优先查找当前目录下的 `RPG.exe`、`exe/RPG.exe` 和 `Castle/exe/RPG.exe`；均未找到时提供文件选择。
+将 `CastlePatches.exe` 与 `CastleRuntime.dll` 放在同一目录，启动后选择需要的补丁并点击启动按钮。自动查找时，程序依次检查当前目录下的 `RPG.exe`、`exe/RPG.exe` 和 `Castle/exe/RPG.exe`。
 
 Castle 的「基础补丁」依次列出「免 CD」「随时存档」「修复原版游戏 Bug」和战斗行动速度选项。点击「修复清单」可查看 13 项修复，按 Esc 或点击「关闭」返回。查看清单不会更改开关。
 

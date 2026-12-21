@@ -1,5 +1,5 @@
 #include "launcher_ui.h"
-#include "../display/shader_config.h"
+#include "../ini_path.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -7,12 +7,13 @@
 #include <wchar.h>
 
 enum {
-    TITLE = 10, GAME, VERSION, PAGE_TITLE, HINT, STATUS, KEYS,
+    TITLE = 10, GAME, VERSION, PAGE_TITLE, HINT, STATUS, KEYS, SELECT_GAME,
     NAV = 100, ROW = 200, LESS = 300, MORE = 400, ACTION = 500
 };
 enum { START, SAVE, RESET, EXIT_APP, ACTION_COUNT };
 enum { MARGIN = 20, NAV_WIDTH = 150, DIVIDER_X = 185, CONTENT_X = 202, ROW_TOP = 125 };
 enum { DETAILS_WIDTH = 104, SWITCH_WIDTH = 96 };
+enum { KEYS_MIN_HEIGHT = 528, FOOTER_HEIGHT = 137, COMPACT_FOOTER_HEIGHT = 103 };
 static const wchar_t *const actions[] = {L"启动游戏", L"仅保存", L"恢复默认", L"退出"};
 
 static const COLORREF canvas = RGB(24, 31, 37), panel = RGB(35, 44, 51),
@@ -22,8 +23,9 @@ static const COLORREF canvas = RGB(24, 31, 37), panel = RGB(35, 44, 51),
 
 static struct {
     const LauncherSpec *spec;
-    HWND window;
+    HWND window, path_tip;
     wchar_t ini[MAX_PATH];
+    wchar_t game_path[MAX_PATH];
     wchar_t shader_path[MAX_PATH];
     int page, dpi;
     HFONT body, small, heading, title;
@@ -75,7 +77,7 @@ static bool SaveOptions(void) {
         bool saved = false;
         if (ui.ini[0]) {
             if (option->shader_picker) {
-                saved = WriteShaderPath(ui.ini, ui.shader_path);
+                saved = WriteEncodedIniPath(ui.ini, L"Display", L"Shader", ui.shader_path);
             } else {
                 wchar_t number[16];
                 swprintf_s(number, ARRAYSIZE(number), L"%u", IniValue(option->range, option->value));
@@ -95,7 +97,7 @@ const wchar_t *LauncherConfigPath(void) {
     return ui.ini;
 }
 
-bool LauncherSaveForLaunch(void) {
+static bool SaveForLaunch(void) {
     if (SaveOptions()) return true;
 
     /* A read-only directory is fine if the DLL will see the selected values. */
@@ -104,8 +106,91 @@ bool LauncherSaveForLaunch(void) {
         if (option->runtime_ini && LauncherOptionEnabled(option) && option->value != SavedValue(option)) return false;
     }
     wchar_t saved_shader[MAX_PATH];
-    ReadShaderPath(ui.ini, saved_shader);
+    ReadIniPath(ui.ini, L"Display", L"Shader", saved_shader);
     return wcscmp(ui.shader_path, saved_shader) == 0;
+}
+
+static bool ResolveGamePath(const wchar_t *name, wchar_t path[MAX_PATH]) {
+    DWORD length = GetFullPathNameW(name, MAX_PATH, path, NULL);
+    return length > 0 && length < MAX_PATH && LauncherFileExists(path);
+}
+
+static void FindGamePath(void) {
+    wchar_t saved[MAX_PATH];
+    if (ReadIniPath(ui.ini, L"Game", L"Path", saved) && ResolveGamePath(saved, ui.game_path)) return;
+    for (const wchar_t *const *name = ui.spec->game_candidates; *name; ++name)
+        if (ResolveGamePath(*name, ui.game_path)) return;
+    ui.game_path[0] = L'\0';
+}
+
+static const wchar_t *GamePathAction(void) {
+    return *ui.game_path ? L"重新选择…" : L"选择游戏…";
+}
+
+static void UpdateGamePathLabel(void) {
+    wchar_t label[MAX_PATH + 32];
+    swprintf_s(label, ARRAYSIZE(label), L"游戏路径　%ls　%ls",
+               *ui.game_path ? ui.game_path : L"未选择", GamePathAction());
+    SetWindowTextW(Child(SELECT_GAME), label);
+    InvalidateRect(Child(SELECT_GAME), NULL, FALSE);
+
+    /* The full path remains available when DT_PATH_ELLIPSIS shortens the row. */
+    if (!ui.path_tip) return;
+    TOOLINFOW tool = {sizeof(tool)};
+    tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    tool.hwnd = ui.window;
+    tool.uId = (UINT_PTR)Child(SELECT_GAME);
+    tool.lpszText = ui.game_path;
+    UINT message = SendMessageW(ui.path_tip, TTM_GETTOOLCOUNT, 0, 0) ? TTM_UPDATETIPTEXTW : TTM_ADDTOOLW;
+    SendMessageW(ui.path_tip, message, 0, (LPARAM)&tool);
+}
+
+static bool SaveGamePath(const wchar_t *path) {
+    if (!*ui.ini) return false;
+    /* Keep ordinary [Game] Path values readable by earlier launchers. */
+    BOOL lossy = FALSE;
+    if (GetACP() == CP_UTF8 ||
+        (WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, path, -1, NULL, 0, NULL, &lossy) && !lossy))
+        return WritePrivateProfileStringW(L"Game", L"Path", path, ui.ini) != FALSE;
+    return WriteEncodedIniPath(ui.ini, L"Game", L"Path", path);
+}
+
+static bool ChooseGamePath(void) {
+    /* The file picker may change its buffer even on cancellation. */
+    wchar_t selected[MAX_PATH] = L"";
+    if (LauncherFileExists(ui.game_path)) wcscpy_s(selected, ARRAYSIZE(selected), ui.game_path);
+    OPENFILENAMEW dialog = {sizeof(dialog)};
+    dialog.hwndOwner = ui.window;
+    dialog.lpstrTitle = L"选择游戏启动程序";
+    dialog.lpstrFilter = ui.spec->game_filter;
+    dialog.lpstrFile = selected;
+    dialog.nMaxFile = ARRAYSIZE(selected);
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&dialog)) {
+        if (CommDlgExtendedError()) LauncherSetStatus(L"无法打开游戏文件选择窗口。");
+        return false;
+    }
+    wchar_t path[MAX_PATH];
+    if (!ResolveGamePath(selected, path)) {
+        LauncherSetStatus(L"找不到所选游戏程序，请重新选择。");
+        return false;
+    }
+    wcscpy_s(ui.game_path, ARRAYSIZE(ui.game_path), path);
+    UpdateGamePathLabel();
+    if (SaveGamePath(path))
+        LauncherSetStatus(L"游戏路径已保存。");
+    else
+        LauncherSetStatus(L"无法保存游戏路径，本次仍可使用所选程序。");
+    return true;
+}
+
+static void LaunchGame(void) {
+    if (!LauncherFileExists(ui.game_path)) {
+        FindGamePath();
+        UpdateGamePathLabel();
+        if (!*ui.game_path && !ChooseGamePath()) return;
+    }
+    if (SaveForLaunch()) ui.spec->launch(ui.window, ui.game_path);
 }
 
 enum { VALUE_CAPACITY = 32 };
@@ -248,6 +333,11 @@ static bool CreateControls(void) {
             if (!Add(MORE + i, L"BUTTON", name, BS_PUSHBUTTON)) return false;
         }
     }
+    if (!Add(SELECT_GAME, L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP)) return false;
+    ui.path_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+                                  WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                  0, 0, 0, 0, ui.window, NULL, GetModuleHandleW(NULL), NULL);
+    UpdateGamePathLabel();
     for (int i = 0; i < ACTION_COUNT; ++i)
         if (!Add(ACTION + i, L"BUTTON", actions[i], BS_PUSHBUTTON | WS_TABSTOP)) return false;
     return true;
@@ -290,7 +380,8 @@ static void Layout(void) {
     GetClientRect(ui.window, &client);
     int width = MulDiv(client.right, 96, ui.dpi);
     int height = MulDiv(client.bottom, 96, ui.dpi);
-    int right = width - MARGIN, footer = height - 91;
+    bool show_keys = height >= KEYS_MIN_HEIGHT;
+    int right = width - MARGIN, footer = height - (show_keys ? FOOTER_HEIGHT : COMPACT_FOOTER_HEIGHT);
     int rows = 0;
     for (int i = 0; i < ui.spec->option_count; ++i)
         if (ui.spec->options[i].page == ui.page) ++rows;
@@ -327,12 +418,15 @@ static void Layout(void) {
     }
     Place(HINT, CONTENT_X + 4, y + 7, right - CONTENT_X - 4, 37);
     Place(STATUS, CONTENT_X + 4, footer - 37, right - CONTENT_X - 4, 36);
-    Place(KEYS, MARGIN + 2, footer + 3, right - MARGIN - 2, 30);
+    Place(SELECT_GAME, MARGIN, footer + 9, right - MARGIN, 36);
+    if (ui.path_tip) SendMessageW(ui.path_tip, TTM_SETMAXTIPWIDTH, 0, Px(right - MARGIN));
+    Place(KEYS, MARGIN + 2, footer + 48, right - MARGIN - 2, 30);
+    ShowWindow(Child(KEYS), show_keys ? SW_SHOWNA : SW_HIDE);
     for (int i = 0; i < ACTION_COUNT; ++i) {
         int span = right - MARGIN + 8;
         int x = MARGIN + i * span / ACTION_COUNT;
         int end = MARGIN + (i + 1) * span / ACTION_COUNT - 8;
-        Place(ACTION + i, x, footer + 40, end - x, 36);
+        Place(ACTION + i, x, height - 51, end - x, 36);
     }
     InvalidateRect(ui.window, NULL, FALSE);
 }
@@ -366,7 +460,7 @@ static void DrawButton(const NMCUSTOMDRAW *draw) {
     bool enabled = IsWindowEnabled(button) != FALSE;
     bool active_page = id == NAV + ui.page;
     COLORREF bg = panel, fg = ink;
-    if (id < ROW) { bg = canvas; fg = muted; }
+    if (id >= NAV && id < ROW) { bg = canvas; fg = muted; }
     if (active_page || (enabled && (hot || focus))) { bg = highlight; fg = ink; }
     if (id == ACTION + START) { bg = mint; fg = canvas; }
     if (!enabled) fg = disabled;
@@ -377,7 +471,18 @@ static void DrawButton(const NMCUSTOMDRAW *draw) {
     RECT label = box;
     label.left += Px(14);
     label.right -= Px(12);
-    if (id >= ACTION) {
+    if (id == SELECT_GAME) {
+        RECT action = {box.right - Px(110), 0, box.right, box.bottom};
+        Text(dc, action, gold, DT_CENTER, GamePathAction());
+        Fill(dc, (RECT){action.left, 0, action.left + Px(1), box.bottom}, canvas);
+        label.right = action.left - Px(12);
+        Text(dc, label, muted, DT_LEFT, L"游戏路径");
+        label.left += Px(82);
+        SelectObject(dc, ui.small);
+        SetTextColor(dc, *ui.game_path ? ink : muted);
+        DrawTextW(dc, *ui.game_path ? ui.game_path : L"未选择游戏程序", -1, &label,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS | DT_NOPREFIX);
+    } else if (id >= ACTION) {
         Text(dc, label, fg, DT_LEFT, actions[id - ACTION]);
     } else if (id >= LESS) {
         const wchar_t *text = L"−";
@@ -429,9 +534,11 @@ static void DrawButton(const NMCUSTOMDRAW *draw) {
 }
 
 static void ButtonClicked(int id) {
-    if (id >= ACTION && id < ACTION + ACTION_COUNT) {
+    if (id == SELECT_GAME) {
+        ChooseGamePath();
+    } else if (id >= ACTION && id < ACTION + ACTION_COUNT) {
         switch (id - ACTION) {
-        case START: ui.spec->launch(ui.window); break;
+        case START: LaunchGame(); break;
         case SAVE: SaveOptions(); break;
         case RESET:
             for (int i = 0; i < ui.spec->option_count; ++i)
@@ -487,7 +594,7 @@ static bool HandleKey(const MSG *msg) {
         }
     } else if (id >= ACTION && (key == VK_LEFT || key == VK_RIGHT)) {
         SetFocus(Child(ACTION + (id - ACTION + ACTION_COUNT + step) % ACTION_COUNT));
-    } else if (key == VK_RETURN && id >= NAV) {
+    } else if (key == VK_RETURN && (id >= NAV || id == SELECT_GAME)) {
         if (!(msg->lParam & (1L << 30))) SendMessageW(msg->hwnd, BM_CLICK, 0, 0);
     } else if (key == VK_ESCAPE) {
         DestroyWindow(ui.window);
@@ -531,7 +638,8 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) 
         RECT r;
         GetClientRect(window, &r);
         Fill(dc, r, canvas);
-        int foot = r.bottom - Px(91);
+        int height = MulDiv(r.bottom, 96, ui.dpi);
+        int foot = Px(height - (height >= KEYS_MIN_HEIGHT ? FOOTER_HEIGHT : COMPACT_FOOTER_HEIGHT));
         Fill(dc, (RECT){Px(MARGIN), Px(70), r.right - Px(MARGIN), Px(70) + 1}, rule);
         Fill(dc, (RECT){Px(MARGIN), foot, r.right - Px(MARGIN), foot + 1}, rule);
         Fill(dc, (RECT){Px(DIVIDER_X), Px(88), Px(DIVIDER_X) + 1, foot - Px(5)}, panel);
@@ -552,6 +660,8 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) 
     }
     case WM_NOTIFY: {
         const NMCUSTOMDRAW *draw = (const NMCUSTOMDRAW *)lp;
+        /* The tooltip also sends NM_CUSTOMDRAW, without a launcher button ID. */
+        if (draw->hdr.hwndFrom == ui.path_tip) break;
         if (draw->hdr.code == NM_CUSTOMDRAW && draw->dwDrawStage == CDDS_PREPAINT) {
             DrawButton(draw);
             return CDRF_SKIPDEFAULT;
@@ -580,34 +690,6 @@ bool LauncherFilePath(const wchar_t *name, wchar_t *path, size_t capacity) {
     if (slash == NULL) return false;
     slash[1] = L'\0';
     return wcscat_s(path, capacity, name) == 0;
-}
-
-bool LauncherSelectGamePath(HWND owner, const wchar_t *const *candidates, size_t candidate_count,
-                            const wchar_t *filter, wchar_t *path, size_t capacity) {
-    if (ui.ini[0]) {
-        DWORD length = GetPrivateProfileStringW(L"Game", L"Path", L"", path, (DWORD)capacity, ui.ini);
-        if (length > 0 && length < capacity - 1 && LauncherFileExists(path)) return true;
-    }
-    for (size_t i = 0; i < candidate_count; ++i) {
-        DWORD length = GetFullPathNameW(candidates[i], (DWORD)capacity, path, NULL);
-        if (length > 0 && length < capacity && LauncherFileExists(path)) return true;
-    }
-
-    path[0] = L'\0';
-    OPENFILENAMEW dialog = {sizeof(dialog)};
-    dialog.hwndOwner = owner;
-    dialog.lpstrFilter = filter;
-    dialog.lpstrFile = path;
-    dialog.nMaxFile = (DWORD)capacity;
-    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&dialog)) return false;
-
-    wchar_t full_path[MAX_PATH];
-    DWORD length = GetFullPathNameW(path, ARRAYSIZE(full_path), full_path, NULL);
-    if (length == 0 || length >= ARRAYSIZE(full_path) || !LauncherFileExists(full_path) ||
-        wcsncpy_s(path, capacity, full_path, _TRUNCATE) != 0) return false;
-    if (ui.ini[0]) WritePrivateProfileStringW(L"Game", L"Path", path, ui.ini);
-    return true;
 }
 
 bool LauncherCreateSuspendedProcess(const wchar_t *path, PROCESS_INFORMATION *info) {
@@ -643,7 +725,8 @@ int LauncherRun(HINSTANCE instance, int show, const LauncherSpec *spec) {
     ui.spec = spec;
     if (!spec->config_name || !LauncherFilePath(spec->config_name, ui.ini, ARRAYSIZE(ui.ini)))
         ui.ini[0] = L'\0';
-    ReadShaderPath(ui.ini, ui.shader_path);
+    FindGamePath();
+    ReadIniPath(ui.ini, L"Display", L"Shader", ui.shader_path);
     LoadOptions();
     INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_STANDARD_CLASSES};
     if (!InitCommonControlsEx(&controls)) return 1;
@@ -658,7 +741,7 @@ int LauncherRun(HINSTANCE instance, int show, const LauncherSpec *spec) {
     ui.dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
     if (dc) ReleaseDC(NULL, dc);
     if (ui.dpi <= 0) ui.dpi = 96;
-    RECT work, rect = {0, 0, Px(800), Px(540)};
+    RECT work, rect = {0, 0, Px(800), Px(586)};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     AdjustWindowRectEx(&rect, style, FALSE, 0);

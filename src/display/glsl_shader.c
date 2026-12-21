@@ -1,5 +1,5 @@
 #include "glsl_shader.h"
-#include "shader_config.h"
+#include "../ini_path.h"
 
 #include <GL/gl.h>
 #include <ctype.h>
@@ -140,7 +140,7 @@ bool ShaderLoadConfig(HINSTANCE instance, const wchar_t *ini_name) {
     if (!length || length >= ARRAYSIZE(ini)) return false;
     wchar_t *name = wcsrchr(ini, L'\\');
     if (!name || wcscpy_s(name + 1, ARRAYSIZE(ini) - (size_t)(name + 1 - ini), ini_name) != 0 ||
-        !ReadShaderPath(ini, g_path)) return false;
+        !ReadIniPath(ini, L"Display", L"Shader", g_path)) return false;
 
     wchar_t *extension = wcsrchr(name + 1, L'.');
     if (extension) {

@@ -26,7 +26,7 @@ add_library(SwordmanRuntime SHARED
     display.c
     display_hooks.asm
     ../../display/glsl_shader.c
-    ../../display/shader_config.c
+    ../../ini_path.c
     SwordmanRuntime.def
     "${CMAKE_CURRENT_BINARY_DIR}/SwordmanRuntimeVersion.rc"
 )

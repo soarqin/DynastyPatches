@@ -14,7 +14,7 @@ add_executable(CastlePatches WIN32
     main.c
     fix_list.c
     ../launcher/launcher_ui.c
-    ../display/shader_config.c
+    ../ini_path.c
     CastlePatches.rc
     "${CMAKE_CURRENT_BINARY_DIR}/CastlePatchesVersion.rc"
     "${LOADER_STUB_C}"
@@ -37,8 +37,8 @@ dynasty_add_x86_runtime(CastleRuntime CastleRuntime.dll runtime_x86 RUNTIME_X86_
     ../display/frame_columns.h
     ../display/glsl_shader.c
     ../display/glsl_shader.h
-    ../display/shader_config.c
-    ../display/shader_config.h
+    ../ini_path.c
+    ../ini_path.h
     castle_addresses.h
     window_scale.h
     runtime/runtime_hooks.asm
@@ -96,7 +96,7 @@ if(BUILD_TESTING AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         runtime/widescreen_transition.c
         runtime/widescreen_backdrop.c
         ../display/glsl_shader.c
-        ../display/shader_config.c
+        ../ini_path.c
     )
     target_compile_definitions(CastleRuntimeTransitionTest PRIVATE
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX

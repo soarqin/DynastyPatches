@@ -27,8 +27,8 @@ dynasty_add_x86_runtime(SwordmanRuntime SwordmanRuntime.dll swordman_runtime_x86
     ../display/frame_columns.h
     ../display/glsl_shader.c
     ../display/glsl_shader.h
-    ../display/shader_config.c
-    ../display/shader_config.h
+    ../ini_path.c
+    ../ini_path.h
     runtime/SwordmanRuntime.def
     runtime/CMakeLists.txt
     SwordmanPatchesVersion.rc.in
@@ -66,7 +66,7 @@ endif()
 add_executable(SwordmanPatches WIN32
     main.c
     ../launcher/launcher_ui.c
-    ../display/shader_config.c
+    ../ini_path.c
     file_identity.c
     SwordmanPatches.rc
     "${CMAKE_CURRENT_BINARY_DIR}/SwordmanPatchesVersion.rc"

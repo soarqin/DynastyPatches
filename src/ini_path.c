@@ -1,13 +1,12 @@
-#include "shader_config.h"
+#include "ini_path.h"
 
 #include <shlwapi.h>
 #include <wchar.h>
 
-static const wchar_t section[] = L"Display", key[] = L"Shader";
 static const wchar_t prefix[] = L"utf8:";
 enum { PREFIX_LENGTH = ARRAYSIZE(prefix) - 1, ENCODED_CAPACITY = PREFIX_LENGTH + 9 * MAX_PATH };
 
-bool ReadShaderPath(const wchar_t *ini, wchar_t path[MAX_PATH]) {
+bool ReadIniPath(const wchar_t *ini, const wchar_t *section, const wchar_t *key, wchar_t path[MAX_PATH]) {
     wchar_t value[ENCODED_CAPACITY];
     path[0] = L'\0';
     if (!ini || !*ini) return false;
@@ -26,7 +25,7 @@ bool ReadShaderPath(const wchar_t *ini, wchar_t path[MAX_PATH]) {
     return *path != L'\0';
 }
 
-bool WriteShaderPath(const wchar_t *ini, const wchar_t *path) {
+bool WriteEncodedIniPath(const wchar_t *ini, const wchar_t *section, const wchar_t *key, const wchar_t *path) {
     if (!ini || !*ini) return false;
     if (!*path) return WritePrivateProfileStringW(section, key, NULL, ini) != FALSE;
 

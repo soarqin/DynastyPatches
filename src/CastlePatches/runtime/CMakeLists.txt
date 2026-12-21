@@ -26,7 +26,7 @@ add_library(CastleRuntime SHARED
     widescreen_map.c
     widescreen_transition.c
     ../../display/glsl_shader.c
-    ../../display/shader_config.c
+    ../../ini_path.c
     runtime_hooks.asm
     CastleRuntime.def
     "${CMAKE_CURRENT_BINARY_DIR}/CastleRuntimeVersion.rc"

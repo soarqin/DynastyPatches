@@ -234,23 +234,8 @@ static SwordmanOptions ReadOptions(void) {
     return options;
 }
 
-static void Launch(HWND owner) {
-    static const wchar_t *const candidates[] = {
-        L".\\Sm_win2.exe",
-        L".\\exe\\Sm_win2.exe",
-        L".\\Swordman\\Sm_win2.exe",
-        L".\\exe\\Swordman\\Sm_win2.exe",
-    };
-    wchar_t path[MAX_PATH];
-    if (!LauncherSelectGamePath(owner, candidates, _countof(candidates),
-                                L"Sm_win2.exe\0Sm_win2.exe\0可执行文件\0*.exe\0\0",
-                                path, _countof(path))) {
-        LauncherSetStatus(L"未选择 Sm_win2.exe。");
-        return;
-    }
-
+static void Launch(HWND owner, const wchar_t *path) {
     SwordmanOptions options = ReadOptions();
-    if (!LauncherSaveForLaunch()) return;
     if (!SwordmanHashFile(path, kSwordmanImageHash)) {
         SetLastError(ERROR_REVISION_MISMATCH);
         LauncherShowError(owner, L"校验 Sm_win2.exe");
@@ -293,10 +278,14 @@ static void Launch(HWND owner) {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, int show) {
     (void)previous;
     (void)command_line;
+    static const wchar_t *const candidates[] = {
+        L".\\Sm_win2.exe", L".\\exe\\Sm_win2.exe", L".\\Swordman\\Sm_win2.exe",
+        L".\\exe\\Swordman\\Sm_win2.exe", NULL,
+    };
     static const LauncherSpec launcher = {
         L"SwordmanPatchesWindow", L"《天地劫：神魔至尊传》补丁工具", L"神魔至尊传",
         L"SwordmanPatches  /  v" LAUNCHER_VERSION, pages, _countof(pages), settings, _countof(settings),
-        L"SwordmanPatches.ini", Launch,
+        L"SwordmanPatches.ini", candidates, L"Sm_win2.exe\0Sm_win2.exe\0可执行文件\0*.exe\0\0", Launch,
     };
     return LauncherRun(instance, show, &launcher);
 }
