@@ -8,6 +8,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "runtime_loader_stub_blob.h"
+#include "castle_version.h"
 #include "patch_sites.h"
 #include "window_scale.h"
 
@@ -18,12 +19,13 @@
 enum { BASIC, RULES, DISPLAY };
 enum {
     ID_NO_CD, ID_ANYWHERE_SAVE, ID_ORIGINAL_FIXES, ID_BATTLE_SPEED_FIX,
+    ID_SUMMON_PROFICIENCY, ID_SUMMON_HEAL,
     ID_MAX_GROWTH, ID_MAX_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE,
     ID_DISPLAY_MODE, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN, ID_SHADER
 };
 
 static const LauncherPage pages[] = {
-    {L"基础补丁", L"启动时按当前选项应用或还原补丁，只影响本次游戏。"},
+    {L"基础补丁", L"补丁只影响本次游戏。「300 块」MOD 自带的修复始终保留。"},
     {L"成长与遇敌", L"动态遇敌率热键：Ctrl+F10 恢复 100%，Ctrl+F11 降低，Ctrl+F12 提高。"},
     {L"画面设置", L"窗口化全屏使用屏幕分辨率，画面等比居中，空白处补黑边。"},
 };
@@ -44,10 +46,12 @@ static const LauncherRange multiplier_range = {1, 10, NULL};
 static LauncherOption settings[] = {
     [ID_NO_CD] = {BASIC, L"免 CD", L"Patches", L"NoCd", 1},
     [ID_ANYWHERE_SAVE] = {BASIC, L"随时存档", L"Patches", L"AnywhereSave", 1},
-    [ID_ORIGINAL_FIXES] = {BASIC, L"修复原版游戏 Bug", L"Patches", L"OriginalFixes", .runtime_ini = true,
+    [ID_ORIGINAL_FIXES] = {BASIC, L"修复原版游戏 Bug", L"Patches", L"OriginalFixes", 1, .runtime_ini = true,
                            .details_label = L"修复清单", .show_details = ShowFixList},
     [ID_BATTLE_SPEED_FIX] = {BASIC, L"战斗行动速度按当前迅捷计算（降低难度）", L"Patches", L"BattleSpeedFix", .runtime_ini = true},
-    [ID_MAX_GROWTH] = {RULES, L"最大成长", L"Patches", L"MaxGrowth"},
+    [ID_SUMMON_PROFICIENCY] = {BASIC, L"施放召唤术时即增加熟练度（降低难度）", L"Patches", L"SummonProficiency", .runtime_ini = true},
+    [ID_SUMMON_HEAL] = {BASIC, L"天护灵烨无视鬼唳天幕和逆阙（降低难度）", L"Patches", L"SummonHeal", .runtime_ini = true},
+    [ID_MAX_GROWTH] = {RULES, L"最大成长", L"Patches", L"MaxGrowth", .runtime_ini = true},
     [ID_MAX_LOOT] = {RULES, L"最大掉宝", L"Patches", L"MaxLoot"},
     [ID_EXP_MULTIPLIER] = {RULES, L"经验倍率", L"Patches", L"ExperienceMultiplier", 1, &multiplier_range, .runtime_ini = true},
     [ID_MONEY_MULTIPLIER] = {RULES, L"金钱倍率", L"Patches", L"MoneyMultiplier", 1, &multiplier_range, .runtime_ini = true},
@@ -119,6 +123,24 @@ static const PatchGroup kPatchGroups[] = {
     {ID_MAX_LOOT, kMaxLootSites, _countof(kMaxLootSites)},
 };
 
+/* The mod allows saving on zero, but reserves negative values for unsafe maps.
+   Change only the boundary test, never replace the mod's whole predicate. */
+static const uint8_t kModSaveRestricted[] = {
+    0x8B, 0x80, 0x80, 3, 0, 0, 0x85, 0xC0, 0xB8, 0, 0, 0, 0, 0x7E, 1, 0x40, 0xC3,
+};
+static const uint8_t kModSaveAnywhere[] = {
+    0x8B, 0x80, 0x80, 3, 0, 0, 0x85, 0xC0, 0xB8, 0, 0, 0, 0, 0x7C, 1, 0x40, 0xC3,
+};
+static const PatchSite kModSaveSites[] = {
+    PATCH_SITE(ANYWHERE_SAVE_ADDRESS, kModSaveRestricted, kModSaveAnywhere),
+};
+static const PatchGroup kModPatchGroups[] = {
+    /* The mod already skips the directory check but still requires a CD drive. */
+    {ID_NO_CD, kNoCdSites, 1},
+    {ID_ANYWHERE_SAVE, kModSaveSites, _countof(kModSaveSites)},
+    {ID_MAX_LOOT, kMaxLootSites, _countof(kMaxLootSites)},
+};
+
 static bool WriteProtected(HANDLE process, const PatchSite *site, const uint8_t *bytes) {
     void *address = (void *)(uintptr_t)site->address;
     DWORD old_protection, ignored;
@@ -143,18 +165,13 @@ static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group, bool
     bool original = true, patched = true;
     for (size_t i = 0; i < group->count; ++i) {
         const PatchSite *site = &group->sites[i];
-        uint8_t current[16];
-        SIZE_T read;
+        uint8_t current[32];
         if (site->length > sizeof(current)) {
             SetLastError(ERROR_INVALID_DATA);
             return PATCH_FAILED;
         }
-        if (!ReadProcessMemory(process, (const void *)(uintptr_t)site->address, current, site->length, &read))
+        if (!ReadCastleBytes(process, site->address, current, site->length))
             return PATCH_FAILED;
-        if (read != site->length) {
-            SetLastError(ERROR_PARTIAL_COPY);
-            return PATCH_FAILED;
-        }
         original = original && memcmp(current, site->expected, site->length) == 0;
         patched = patched && site->accept_patched && memcmp(current, site->replacement, site->length) == 0;
         if (!original && !patched) return PATCH_SKIPPED;
@@ -282,10 +299,15 @@ static bool InjectRuntimeDll(HANDLE process, DWORD *start_result) {
     return true;
 }
 
-static bool NeedsRuntime(void) {
+static bool NeedsRuntime(bool mod300) {
     for (size_t i = 0; i < _countof(settings); ++i) {
+        if (!mod300 && i == ID_MAX_GROWTH) continue;
+        if (mod300 && (i == ID_BATTLE_SPEED_FIX || i == ID_SUMMON_PROFICIENCY || i == ID_SUMMON_HEAL))
+            continue;
         const LauncherOption *option = &settings[i];
-        if ((option->runtime_ini || option->shader_picker) && option->value != option->default_value &&
+        /* A checked option needs the runtime even when it is on by default. */
+        uint32_t inactive = option->range ? option->default_value : 0;
+        if ((option->runtime_ini || option->shader_picker) && option->value != inactive &&
             LauncherOptionEnabled(option)) return true;
     }
     /* FullscreenVSync is an INI-only setting and can be the only active patch. */
@@ -302,8 +324,17 @@ static void Launch(HWND owner, const wchar_t *path) {
 
     wchar_t action[128], skipped[128] = L"", status[192];
     DWORD error, runtime_result = 0;
-    for (size_t i = 0; i < _countof(kPatchGroups); ++i) {
-        const PatchGroup *group = &kPatchGroups[i];
+    CastleVersion version;
+    if (!DetectCastleVersion(process_info.hProcess, &version)) {
+        error = GetLastError();
+        wcscpy_s(action, _countof(action), L"识别游戏版本");
+        goto failed;
+    }
+    bool mod300 = version != CASTLE_STANDARD;
+    const PatchGroup *groups = mod300 ? kModPatchGroups : kPatchGroups;
+    size_t count = mod300 ? _countof(kModPatchGroups) : _countof(kPatchGroups);
+    for (size_t i = 0; i < count; ++i) {
+        const PatchGroup *group = &groups[i];
         const LauncherOption *option = &settings[group->option];
         /* When enabled, CastleRuntime validates and installs all original fixes together. */
         bool enabled = option->value != 0;
@@ -320,7 +351,7 @@ static void Launch(HWND owner, const wchar_t *path) {
         }
     }
 
-    if (NeedsRuntime() && !InjectRuntimeDll(process_info.hProcess, &runtime_result)) {
+    if (NeedsRuntime(mod300) && !InjectRuntimeDll(process_info.hProcess, &runtime_result)) {
         error = GetLastError();
         swprintf_s(action, _countof(action), L"加载 CastleRuntime.dll（运行时状态 %lu）", runtime_result);
         goto failed;
@@ -335,6 +366,9 @@ static void Launch(HWND owner, const wchar_t *path) {
     CloseHandle(process_info.hProcess);
     if (*skipped)
         swprintf_s(status, _countof(status), L"游戏已启动。版本不匹配，已跳过「%ls」。", skipped);
+    else if (mod300)
+        swprintf_s(status, _countof(status), L"已启动「300 块」MOD（%ls），保留 MOD 自带的修复。",
+                   version == CASTLE_300 ? L"普通版" : L"高难度版");
     else
         swprintf_s(status, _countof(status), L"游戏已启动（PID %lu）。原始 RPG.exe 未被修改。", process_info.dwProcessId);
     LauncherSetStatus(status);
@@ -353,12 +387,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     (void)previous;
     (void)command_line;
     static const wchar_t *const candidates[] = {
-        L".\\RPG.exe", L".\\exe\\RPG.exe", L".\\Castle\\exe\\RPG.exe", NULL,
+        L".\\RPG.exe", L".\\RPG2.exe", L".\\exe\\RPG.exe", L".\\exe\\RPG2.exe", L".\\Castle\\exe\\RPG.exe", NULL,
     };
     static const LauncherSpec launcher = {
         L"CastlePatchesWindow", L"《天地劫序传 幽城幻剑录》补丁工具", L"幽城幻剑录",
         L"CastlePatches  /  v" LAUNCHER_VERSION, pages, _countof(pages), settings, _countof(settings),
-        L"CastlePatches.ini", candidates, L"RPG.exe\0RPG.exe\0可执行文件\0*.exe\0\0", Launch,
+        L"CastlePatches.ini", candidates, L"幽城幻剑录\0RPG.exe;RPG2.exe\0可执行文件\0*.exe\0\0", Launch,
     };
     return LauncherRun(instance, show, &launcher);
 }

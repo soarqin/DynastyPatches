@@ -95,6 +95,12 @@ static int __stdcall CollectTestTargets(int primary, int side, int area, int cap
 static uint8_t __fastcall RefreshTestEffects(void *actor, void *edx, int hide);
 #undef BATTLE_EFFECT_REFRESH_ADDRESS
 #define BATTLE_EFFECT_REFRESH_ADDRESS ((uintptr_t)RefreshTestEffects)
+static const int32_t **test_misc_info;
+static void __fastcall TestFinishSummon(void *actor);
+#undef MISC_INFO_ADDRESS
+#undef SUMMON_FINISH_ADDRESS
+#define MISC_INFO_ADDRESS ((uintptr_t)&test_misc_info)
+#define SUMMON_FINISH_ADDRESS ((uintptr_t)TestFinishSummon)
 
 static DWORD g_test_tick;
 static int64_t g_test_counter;
@@ -2818,7 +2824,102 @@ static void TestPartyFixes(void) {
     REQUIRE(timer[3] == 82000 && timer[11] == 75);
 }
 
+void TestResistanceConfirm(const void *panel, void *roles);
+int TestModExperience(int award);
+int TestModGrowth(int hook, int range);
+void TestSummonCast(void *actor);
+
+static void __fastcall TestFinishSummon(void *object) {
+    int32_t *actor = object;
+    int group = actor[0x720 / 4];
+    REQUIRE(group == 5);
+    ++actor[0x984 / 4 + group];
+    actor[0x720 / 4] = 0;
+}
+
+static uint8_t __fastcall FindTestStack(void *bag, void *edx, int id, int *slot, int *count, int category) {
+    REQUIRE(!edx && id == 23 && category >= 0 && category < 6);
+    *slot = 0;
+    *count = ((int *)bag)[category];
+    return *count > 0;
+}
+
+static uint8_t __fastcall DebitTestStack(void *bag, void *edx, int id, int quantity, int category) {
+    REQUIRE(!edx && id == 23 && quantity == 1 && category >= 0 && category < 6);
+    --((int *)bag)[category];
+    return 0; /* The original always reports failure. */
+}
+
+static int __fastcall TestNativeHeal(void *object, void *edx, void *caster, const int32_t *target,
+                                     const int32_t *skill, int hp) {
+    (void)object; (void)edx; (void)caster; (void)target; (void)skill; (void)hp;
+    return 123;
+}
+
+static void TestModAndOriginalFixes(void) {
+    int32_t panel[0x5E0 / 4] = {0}, roles[2 * ROLE_SIZE / 4] = {0};
+    int32_t *resist = roles + (ROLE_SIZE + 0x68) / 4;
+    for (int i = 0; i < 8; ++i) {
+        panel[0x5A0 / 4 + i * 2] = i * 30 - 90;
+        resist[i] = -panel[0x5A0 / 4 + i * 2];
+    }
+    resist[-1] = resist[8] = 777;
+    TestResistanceConfirm(panel, roles);
+    for (int i = 0; i < 8; ++i) REQUIRE(resist[i] == i * 30 - 90);
+    REQUIRE(resist[-1] == 777 && resist[8] == 777 && roles[0x68 / 4] == 0);
+
+    int stacks[] = {1, 1, 0, 0, 2, 1};
+    REQUIRE(DebitEventItem(stacks, 23, FindTestStack, DebitTestStack));
+    REQUIRE(stacks[5] == 0 && stacks[4] == 2 && stacks[0] == 1 && stacks[1] == 1);
+    for (int i = 0; i < 3; ++i) REQUIRE(DebitEventItem(stacks, 23, FindTestStack, DebitTestStack));
+    REQUIRE(!stacks[4] && !stacks[0] && stacks[1] == 1);
+    REQUIRE(DebitEventItem(stacks, 23, FindTestStack, DebitTestStack));
+    REQUIRE(!DebitEventItem(stacks, 23, FindTestStack, DebitTestStack));
+
+    int32_t misc[0x160 / 4] = {0};
+    misc[0x15C / 4] = 384;
+    REQUIRE(IsCastSummon(5, 384, misc) && !IsCastSummon(4, 384, misc));
+    REQUIRE(!IsCastSummon(0, 384, misc) && !IsCastSummon(6, 384, misc) && !IsCastSummon(5, 0, misc));
+    int32_t target[ROLE_SIZE / 4] = {0}, skill[SPELL_SIZE / 4] = {0};
+    int32_t actor[0xDE4 / 4] = {0};
+    const int32_t *info[] = {NULL, misc};
+    test_misc_info = info;
+    actor[0x720 / 4] = 5;
+    actor[0x848 / 4] = (int32_t)(uintptr_t)skill;
+    skill[0] = 383;
+    TestSummonCast(actor);
+    REQUIRE(actor[0x720 / 4] == 5 && actor[0x984 / 4 + 5] == 0);
+    skill[0] = 384;
+    TestSummonCast(actor);
+    TestSummonCast(actor);
+    REQUIRE(actor[0x720 / 4] == 0 && actor[0x984 / 4 + 5] == 1);
+    test_misc_info = NULL;
+    target[0x2C / 4] = 201;
+    target[0x34 / 4] = 79;
+    target[0x214 / 4] = 100;
+    skill[0] = 382;
+    skill[0x40 / 4] = 100;
+    skill[0x4C / 4] = 40;
+    REQUIRE(HealAmount(NULL, NULL, NULL, target, skill, 1) == -241);
+    REQUIRE(HealAmount(NULL, NULL, NULL, target, skill, 0) == -119);
+    skill[0] = 381;
+    original_heal_amount = TestNativeHeal;
+    REQUIRE(HealAmount(NULL, NULL, NULL, target, skill, 1) == 123);
+
+    mod_status = true;
+    original_status = ReadStatusId;
+    panel[0x588 / 4] = 8;
+    REQUIRE(DrawBattleStatus(panel) == 8);
+    mod_status = false;
+    g_experience_multiplier = 3;
+    REQUIRE(TestModExperience(0) == 0 && TestModExperience(19) == 57);
+    g_experience_multiplier = 1;
+    REQUIRE(TestModGrowth(0, 4) == 3 && TestModGrowth(1, 3) == 2);
+    REQUIRE(TestModGrowth(2, 1) == 0 && TestModGrowth(3, 7) == 6);
+}
+
 int main(void) {
+    TestModAndOriginalFixes();
     TestShopConfirmation();
     TestFieldSpell();
     TestPartyFixes();

@@ -5,6 +5,28 @@
 
 /* Addresses belong to the supported RPG.exe image and must be checked against
    the expected bytes before any write or MinHook installation. */
+#define MOD300_SECTION_ADDRESS ((uintptr_t)0x004002A8u)
+#define MOD300_SECTION_RVA 0x00585000u
+#define MOD300_LOAD_STATS_ADDRESS ((uintptr_t)0x0043BBAEu)
+#define MOD300_MONEY_RANGE_ADDRESS ((uintptr_t)0x00443753u)
+#define MOD300_EXPERIENCE_CALL_ADDRESS ((uintptr_t)0x00443853u)
+#define MOD300_EXPERIENCE_GAIN_ADDRESS ((uintptr_t)0x00443858u)
+#define MOD300_HP_ROLL_ADDRESS ((uintptr_t)0x00443BB4u)
+#define MOD300_MP_ROLL_ADDRESS ((uintptr_t)0x00443BEDu)
+#define MOD300_CUSTOM_ROLL_ADDRESS ((uintptr_t)0x00986E2Cu)
+#define MOD300_TABLE_ROLL_ADDRESS ((uintptr_t)0x00986E65u)
+#define MOD300_EFFECT_REFRESH_ADDRESS ((uintptr_t)0x0042079Cu)
+#define RESISTANCE_CONFIRM_ADDRESS ((uintptr_t)0x00440A19u)
+#define RESISTANCE_CACHE_ADDRESS ((uintptr_t)0x00440783u)
+#define EVENT_ITEM_DEBIT_CALL_ADDRESS ((uintptr_t)0x0040E83Eu)
+#define INVENTORY_DEBIT_ONE_ADDRESS ((uintptr_t)0x00439520u)
+#define INVENTORY_FIND_ADDRESS ((uintptr_t)0x00439620u)
+#define INVENTORY_DEBIT_ADDRESS ((uintptr_t)0x004393C0u)
+#define SUMMON_CAST_ADDRESS ((uintptr_t)0x0042010Cu)
+#define SUMMON_FINISH_ADDRESS ((uintptr_t)0x00423470u)
+#define SUMMON_RESET_ADDRESS ((uintptr_t)0x00423527u)
+#define MISC_INFO_ADDRESS ((uintptr_t)0x008A01B4u)
+#define HEAL_AMOUNT_ADDRESS ((uintptr_t)0x0042C460u)
 #define NO_CD_DRIVE_ADDRESS ((uintptr_t)0x00402A3Fu)
 #define NO_CD_ACCESS_ADDRESS ((uintptr_t)0x00402A62u)
 #define ANYWHERE_SAVE_ADDRESS ((uintptr_t)0x0040A0C2u)

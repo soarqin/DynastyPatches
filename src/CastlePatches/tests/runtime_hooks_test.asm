@@ -3,6 +3,50 @@
 section .text
 global _TestSpellRoll
 global _TestDamageText
+global _TestResistanceConfirm
+global _TestModExperience
+global _TestModGrowth
+global _TestSummonCast
+
+_TestSummonCast:
+    push esi
+    mov esi, [esp+8]
+    mov dword [_g_original_summon_cast], .resume
+    jmp _SummonCastHook
+.resume:
+    pop esi
+    ret
+
+_TestResistanceConfirm:
+    push esi
+    push edi
+    mov esi, [esp+12]
+    mov edi, [esp+16]
+    mov ecx, 350h
+    mov dword [_g_original_resistance_confirm], .resume
+    jmp _ResistanceConfirmHook
+.resume:
+    pop edi
+    pop esi
+    ret
+
+_TestModExperience:
+    mov eax, [esp+4]
+    mov dword [_g_original_mod_experience], .resume
+    jmp _ModExperienceGainHook
+.resume:
+    ret
+
+_TestModGrowth:
+    mov eax, [esp+4]
+    mov ecx, [esp+8]
+    mov dword [_g_original_mod_growth+eax*4], .resume
+    jmp [.entry+eax*4]
+.resume:
+    mov eax, edx
+    ret
+.entry:
+    dd _ModGrowthHpHook, _ModGrowthMpHook, _ModGrowthCustomHook, _ModGrowthTableHook
 
 _TestSpellRoll:
     push esi

@@ -6,6 +6,7 @@
 #include <MinHook.h>
 
 #include "../castle_addresses.h"
+#include "../castle_version.h"
 #include "../window_scale.h"
 #include "../../display/glsl_shader.h"
 #include "display_mode.h"
@@ -69,6 +70,13 @@ void BinkPresentCallHook(void);
 void FullscreenVblankHook(void);
 void ShutdownScenePopHook(void);
 void ExperienceGainHook(void);
+void ModExperienceGainHook(void);
+void ModGrowthHpHook(void);
+void ModGrowthMpHook(void);
+void ModGrowthCustomHook(void);
+void ModGrowthTableHook(void);
+void *g_original_mod_experience;
+void *g_original_mod_growth[4];
 void ExperienceDisplayHook(void);
 void MoneyGainHook(void);
 void MoneyDisplayHook(void);
@@ -1953,22 +1961,53 @@ static DWORD InstallEncounterHooks(void) {
     return 1;
 }
 
-static DWORD InstallSettlementHooks(void) {
+static bool InstallModGrowth(void) {
+    /* Each verified sequence starts with rand() and ends at the consumer
+       of its remainder. Preserve the RNG call, divisor and all mod formulas. */
+    static const uint8_t hp[] = {0xE8, 0xAC, 0xD9, 0, 0, 0x99, 0xB9, 4, 0, 0, 0, 0xF7, 0xF9};
+    static const uint8_t mp[] = {0xE8, 0x73, 0xD9, 0, 0, 0x99, 0xB9, 3, 0, 0, 0, 0x90, 0x90, 0xF7, 0xF9};
+    static const uint8_t custom[] = {0xE8, 0x34, 0xA7, 0xAC, 0xFF, 0x99, 0xF7, 0xF9};
+    static const uint8_t table[] = {0xE8, 0xFB, 0xA6, 0xAC, 0xFF, 0x99, 0xF7, 0xF9};
+    static const uint8_t hp_result[] = {0x8B, 0x4E, 0x40, 0x8B, 0xDA};
+    static const uint8_t mp_result[] = {0x8B, 0x4E, 0x44, 0xB8, 0x89, 0x88, 0x88, 0x88};
+    static const uint8_t custom_result[] = {0x33, 0xC0, 0x66, 0x8B, 3, 3, 0xC2};
+    static const uint8_t table_result[] = {3, 0xDA, 0x8B, 0xC3, 0x5E, 0x5B, 0xC2, 0x0C, 0};
+    const CastleHook hooks[] = {
+        CASTLE_HOOK(MOD300_HP_ROLL_ADDRESS + sizeof(hp), hp_result, ModGrowthHpHook, &g_original_mod_growth[0]),
+        CASTLE_HOOK(MOD300_MP_ROLL_ADDRESS + sizeof(mp), mp_result, ModGrowthMpHook, &g_original_mod_growth[1]),
+        CASTLE_HOOK(MOD300_CUSTOM_ROLL_ADDRESS + sizeof(custom), custom_result, ModGrowthCustomHook, &g_original_mod_growth[2]),
+        CASTLE_HOOK(MOD300_TABLE_ROLL_ADDRESS + sizeof(table), table_result, ModGrowthTableHook, &g_original_mod_growth[3]),
+    };
+    if (memcmp((void *)MOD300_HP_ROLL_ADDRESS, hp, sizeof(hp)) ||
+        memcmp((void *)MOD300_MP_ROLL_ADDRESS, mp, sizeof(mp)) ||
+        memcmp((void *)MOD300_CUSTOM_ROLL_ADDRESS, custom, sizeof(custom)) ||
+        memcmp((void *)MOD300_TABLE_ROLL_ADDRESS, table, sizeof(table)) ||
+        !ValidateGameHooks(hooks, _countof(hooks))) return false;
+    return InstallGameHooks(hooks, _countof(hooks));
+}
+
+static DWORD InstallSettlementHooks(bool mod300) {
     static const uint8_t experience_gain_expected[] = {0x03, 0xC3, 0x89, 0x47, 0x24};
+    static const uint8_t mod_limit[] = {0xE8, 0x27, 0x19, 0x54, 0};
+    static const uint8_t mod_gain[] = {0x01, 0x47, 0x24, 0x8B, 0x15, 0xB4, 1, 0x8A, 0};
     static const uint8_t experience_display_expected[] = {0x8B, 0x0D, 0xB0, 0xB2, 0x46, 0x00, 0x53};
     static const uint8_t money_gain_expected[] = {0x8B, 0x91, 0xD8, 0x5D, 0x00, 0x00, 0x03, 0xD0};
     static const uint8_t money_display_expected[] = {0x8B, 0x08, 0x8B, 0x50, 0x08, 0x51, 0x55, 0x52, 0x8D, 0x84, 0x24, 0xB4, 0x00, 0x00, 0x00};
 
+    const CastleHook experience[] = {
+        CASTLE_HOOK(EXPERIENCE_GAIN_HOOK_ADDRESS, experience_gain_expected, ExperienceGainHook, NULL),
+        CASTLE_HOOK(MOD300_EXPERIENCE_GAIN_ADDRESS, mod_gain, ModExperienceGainHook, &g_original_mod_experience),
+    };
+    const CastleHook *gain = &experience[mod300 ? 1 : 0];
     if (g_experience_multiplier != 1 &&
-        (memcmp((const void *)EXPERIENCE_GAIN_HOOK_ADDRESS, experience_gain_expected, sizeof(experience_gain_expected)) != 0 ||
+        ((mod300 && memcmp((void *)MOD300_EXPERIENCE_CALL_ADDRESS, mod_limit, sizeof(mod_limit))) ||
+         !ValidateGameHooks(gain, 1) ||
          memcmp((const void *)EXPERIENCE_DISPLAY_HOOK_ADDRESS, experience_display_expected, sizeof(experience_display_expected)) != 0)) return 211;
     if (g_money_multiplier != 1 &&
         (memcmp((const void *)MONEY_GAIN_HOOK_ADDRESS, money_gain_expected, sizeof(money_gain_expected)) != 0 ||
          memcmp((const void *)MONEY_DISPLAY_HOOK_ADDRESS, money_display_expected, sizeof(money_display_expected)) != 0)) return 221;
 
-    if (g_experience_multiplier != 1 &&
-        !InstallGameHook(EXPERIENCE_GAIN_HOOK_ADDRESS, experience_gain_expected,
-                         sizeof(experience_gain_expected), HOOK_ADDRESS(ExperienceGainHook), NULL)) return 212;
+    if (g_experience_multiplier != 1 && !InstallGameHooks(gain, 1)) return 212;
     if (g_experience_multiplier != 1 &&
         !InstallGameHook(EXPERIENCE_DISPLAY_HOOK_ADDRESS, experience_display_expected,
                          sizeof(experience_display_expected), HOOK_ADDRESS(ExperienceDisplayHook), NULL)) return 213;
@@ -2136,6 +2175,9 @@ static void InstallRuntimeWindowProcedure(void) {
 }
 
 __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
+    CastleVersion version;
+    if (!DetectCastleVersion(GetCurrentProcess(), &version)) return 250;
+    bool mod300 = version != CASTLE_STANDARD;
     wchar_t ini[MAX_PATH] = L"";
     if (!GetConfigPath(ini, _countof(ini))) ini[0] = L'\0';
     UINT mode = *ini ? GetPrivateProfileIntW(L"Display", L"Windowed", CASTLE_FULLSCREEN, ini) : CASTLE_FULLSCREEN;
@@ -2157,11 +2199,17 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     g_dynamic_encounter_rate = LoadIniBool(ini, L"Patches", L"DynamicEncounterRate", false);
     g_frame_pacing = LoadIniBool(ini, L"Patches", L"FramePacing60", true);
     if (MH_Initialize() != MH_OK) return 243;
-    if (LoadIniBool(ini, L"Patches", L"OriginalFixes", false) && !InstallOriginalFixes()) return 248;
-    if (LoadIniBool(ini, L"Patches", L"BattleSpeedFix", false) && !InstallBattleSpeedFix()) return 249;
+    if (LoadIniBool(ini, L"Patches", L"OriginalFixes", true) && !InstallOriginalFixes(mod300)) return 248;
+    if (mod300) {
+        if (LoadIniBool(ini, L"Patches", L"MaxGrowth", false) && !InstallModGrowth()) return 251;
+    } else {
+        if (LoadIniBool(ini, L"Patches", L"BattleSpeedFix", false) && !InstallBattleSpeedFix()) return 249;
+        if (LoadIniBool(ini, L"Patches", L"SummonProficiency", false) && !InstallSummonProficiency()) return 252;
+        if (LoadIniBool(ini, L"Patches", L"SummonHeal", false) && !InstallSummonHeal()) return 253;
+    }
     if (!InstallShutdownHook()) return 247;
     if (g_frame_pacing && !InstallFramePacingHooks()) return 246;
-    DWORD settlement_result = InstallSettlementHooks();
+    DWORD settlement_result = InstallSettlementHooks(mod300);
     if (settlement_result != 1) return settlement_result;
     if (g_dynamic_encounter_rate) {
         DWORD encounter_result = InstallEncounterHooks();

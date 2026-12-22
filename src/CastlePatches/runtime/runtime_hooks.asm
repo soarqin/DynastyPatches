@@ -39,6 +39,11 @@ extern _g_original_item_result
 extern _g_original_item_search
 extern _g_original_spell_roll
 extern _g_original_damage_text
+extern _g_original_mod_experience
+extern _g_original_mod_growth
+extern _g_original_resistance_confirm
+extern _g_original_summon_cast
+extern _FinishCastSummon
 
 global _SurfaceFormatHook
 global _RendererWidthHook
@@ -71,6 +76,53 @@ global _BattleSpellRollHook
 global _BattleDamageTextHook
 
 section .text
+
+; The mod returns an individual award in EAX, including zero for capped roles.
+global _ModExperienceGainHook
+_ModExperienceGainHook:
+    imul eax, [_g_experience_multiplier]
+    jmp [_g_original_mod_experience]
+
+; After IDIV, ECX is the mod's range and EDX is the roll.
+%macro mod_growth 2
+global %1
+%1:
+    lea edx, [ecx-1]
+    jmp [_g_original_mod_growth + 4 * %2]
+%endmacro
+mod_growth _ModGrowthHpHook, 0
+mod_growth _ModGrowthMpHook, 1
+mod_growth _ModGrowthCustomHook, 2
+mod_growth _ModGrowthTableHook, 3
+
+global _ResistanceConfirmHook
+_ResistanceConfirmHook:
+    ; EDI + ECX is the role just written. The confirmation cache contains
+    ; signed values, unlike the preview controls used to draw the deltas.
+    pushad
+    lea edi, [edi+ecx+68h]
+    lea esi, [esi+5A0h]
+    mov ecx, 8
+.copy:
+    mov eax, [esi]
+    mov [edi], eax
+    add esi, 8
+    add edi, 4
+    dec ecx
+    jnz .copy
+    popad
+    jmp [_g_original_resistance_confirm]
+
+global _SummonCastHook
+_SummonCastHook:
+    pushfd
+    pushad
+    push esi
+    call _FinishCastSummon
+    add esp, 4
+    popad
+    popfd
+    jmp [_g_original_summon_cast]
 
 _BattleItemResultHook:
     ; The menu moved the selected stack to the front. Its former slot now

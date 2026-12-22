@@ -42,6 +42,8 @@ enum {
     FIVE_IN_ONE = THREE_IN_ONE | GROWTH | (1u << ID_MAX_LOOT),
 };
 static unsigned reads[_countof(settings)], writes[_countof(settings)];
+static CastleVersion version;
+static bool mismatched_rules;
 
 bool LauncherCreateSuspendedProcess(const wchar_t *path, PROCESS_INFORMATION *info) {
     (void)path;
@@ -52,6 +54,10 @@ bool LauncherCreateSuspendedProcess(const wchar_t *path, PROCESS_INFORMATION *in
 void LauncherShowError(HWND owner, const wchar_t *action) {
     (void)owner;
     game.error = GetLastError();
+    if (mismatched_rules) {
+        CHECK(wcsstr(action, L"识别游戏版本"));
+        return;
+    }
     CHECK(wcsstr(action, game.scenario == MISSING_DLL ? L"CastleRuntime.dll" : settings[ID_MAX_GROWTH].label));
     if (game.scenario != MISSING_DLL)
         CHECK(wcsstr(action, settings[ID_MAX_GROWTH].value ? L"应用" : L"还原"));
@@ -75,8 +81,10 @@ int LauncherRun(HINSTANCE instance, int show, const LauncherSpec *spec) {
 }
 
 static const PatchGroup *FindGroup(LPCVOID address, SIZE_T size, const unsigned *index) {
-    for (size_t i = 0; i < _countof(kPatchGroups); ++i) {
-        const PatchGroup *group = &kPatchGroups[i];
+    const PatchGroup *groups = version ? kModPatchGroups : kPatchGroups;
+    size_t count = version ? _countof(kModPatchGroups) : _countof(kPatchGroups);
+    for (size_t i = 0; i < count; ++i) {
+        const PatchGroup *group = &groups[i];
         unsigned next = index[group->option];
         if (next >= group->count || group->sites[next].address != (uintptr_t)address) continue;
         CHECK(group->sites[next].length == size);
@@ -87,6 +95,31 @@ static const PatchGroup *FindGroup(LPCVOID address, SIZE_T size, const unsigned 
 
 static BOOL ReadSite(HANDLE process, LPCVOID address, LPVOID data, SIZE_T size, SIZE_T *read) {
     (void)process;
+    *read = size;
+    if ((uintptr_t)address == MOD300_SECTION_ADDRESS) {
+        IMAGE_SECTION_HEADER section = {0};
+        CHECK(size == sizeof(section));
+        if (version) {
+            memcpy(section.Name, "$300", 4);
+            section.Misc.VirtualSize = section.SizeOfRawData = 0x31000;
+            section.VirtualAddress = 0x585000;
+            section.PointerToRawData = 0x71000;
+            section.Characteristics = 0xE0000020;
+        }
+        memcpy(data, &section, size);
+        return TRUE;
+    }
+    if ((uintptr_t)address == MOD300_LOAD_STATS_ADDRESS) {
+        CHECK(size == 5 && version);
+        memcpy(data, version == CASTLE_300 ? "\xE8\xA7\xC1\x54\0" : "\x90\x90\x90\x90\x90", size);
+        return TRUE;
+    }
+    if ((uintptr_t)address == MOD300_MONEY_RANGE_ADDRESS) {
+        CHECK(size == 6 && version);
+        bool regular = (version == CASTLE_300) != mismatched_rules;
+        memcpy(data, regular ? "\x8B\x8E\xA9\xE3\0\0" : "\xE8\x82\x46\x54\0\x90", size);
+        return TRUE;
+    }
     const PatchGroup *group = FindGroup(address, size, reads);
     int option = group->option;
     unsigned index = reads[option]++;
@@ -154,7 +187,7 @@ static void CheckLaunch(unsigned installed, enum Scenario scenario, DWORD error,
 static void CheckGrowth(bool enabled) {
     unsigned installed = enabled ? 0 : GROWTH;
     settings[ID_MAX_GROWTH].value = enabled;
-    CHECK(!NeedsRuntime());
+    CHECK(!NeedsRuntime(false));
     CheckLaunch(installed, NORMAL, 0, 3);
     CheckLaunch(installed ^ GROWTH, NORMAL, 0, 0);
     CheckLaunch(installed, MIXED, 0, 0);
@@ -169,7 +202,17 @@ static void CheckGrowth(bool enabled) {
 
 int main(void) {
     for (size_t i = 0; i < _countof(settings); ++i) settings[i].value = settings[i].default_value;
-    /* Defaults keep No CD, enable saving and undo both offline bug fixes. */
+    /* Fresh installs and Reset must load the runtime without any balance opt-ins. */
+    CHECK(settings[ID_ORIGINAL_FIXES].value == 1);
+    CHECK(!settings[ID_BATTLE_SPEED_FIX].value && !settings[ID_SUMMON_PROFICIENCY].value &&
+          !settings[ID_SUMMON_HEAL].value);
+    CHECK(NeedsRuntime(false) && NeedsRuntime(true));
+    CheckLaunch(0, MISSING_DLL, ERROR_FILE_NOT_FOUND, 3);
+    CheckLaunch(TWO_IN_ONE, MISSING_DLL, ERROR_FILE_NOT_FOUND, 1);
+    CHECK(!reads[ID_ORIGINAL_FIXES]);
+    /* An explicit opt-out still restores both offline fixes on the classic builds. */
+    settings[ID_ORIGINAL_FIXES].value = 0;
+    CHECK(!NeedsRuntime(false) && !NeedsRuntime(true));
     CheckLaunch(0, NORMAL, 0, 3);
     CheckLaunch(TWO_IN_ONE, NORMAL, 0, 8);
     CheckLaunch(THREE_IN_ONE, NORMAL, 0, 7);
@@ -190,5 +233,26 @@ int main(void) {
     settings[ID_ORIGINAL_FIXES].value = 0;
     settings[ID_DISPLAY_MODE].value = CASTLE_WINDOWED;
     CheckLaunch(TWO_IN_ONE, MISSING_DLL, ERROR_FILE_NOT_FOUND, 9);
+    settings[ID_DISPLAY_MODE].value = CASTLE_FULLSCREEN;
+    const unsigned mod = (1u << ID_ANYWHERE_SAVE) | (1u << ID_ORIGINAL_FIXES);
+    for (version = CASTLE_300; version <= CASTLE_300_2; ++version) {
+        CheckLaunch(mod, NORMAL, 0, 1);
+        CHECK(!reads[ID_ORIGINAL_FIXES] && !reads[ID_MAX_GROWTH] && writes[ID_ANYWHERE_SAVE] == 1);
+        CHECK(wcsstr(game.status, version == CASTLE_300 ? L"普通版" : L"高难度版"));
+        settings[ID_BATTLE_SPEED_FIX].value = settings[ID_SUMMON_PROFICIENCY].value = settings[ID_SUMMON_HEAL].value = 1;
+        settings[ID_NO_CD].value = settings[ID_ANYWHERE_SAVE].value = 1;
+        CheckLaunch(mod, NORMAL, 0, 1);
+        CHECK(writes[ID_NO_CD] == 1 && !writes[ID_ANYWHERE_SAVE]);
+        settings[ID_MAX_GROWTH].value = 1;
+        CheckLaunch(mod, MISSING_DLL, ERROR_FILE_NOT_FOUND, 1);
+        settings[ID_MAX_GROWTH].value = 0;
+        settings[ID_ORIGINAL_FIXES].value = 1;
+        CheckLaunch(mod, MISSING_DLL, ERROR_FILE_NOT_FOUND, 1);
+        CHECK(!reads[ID_ORIGINAL_FIXES]);
+        settings[ID_ORIGINAL_FIXES].value = settings[ID_NO_CD].value = settings[ID_ANYWHERE_SAVE].value = 0;
+        mismatched_rules = true;
+        CheckLaunch(mod, NORMAL, ERROR_REVISION_MISMATCH, 0);
+        mismatched_rules = false;
+    }
     return 0;
 }

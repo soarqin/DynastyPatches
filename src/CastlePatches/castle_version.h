@@ -1,0 +1,48 @@
+#ifndef CASTLE_VERSION_H
+#define CASTLE_VERSION_H
+
+#include <windows.h>
+#include <stdbool.h>
+#include <string.h>
+#include "castle_addresses.h"
+
+typedef enum { CASTLE_STANDARD, CASTLE_300, CASTLE_300_2 } CastleVersion;
+
+static inline bool ReadCastleBytes(HANDLE process, uintptr_t address, void *bytes, SIZE_T length) {
+    SIZE_T read;
+    if (!ReadProcessMemory(process, (const void *)address, bytes, length, &read)) return false;
+    if (read == length) return true;
+    SetLastError(ERROR_PARTIAL_COPY);
+    return false;
+}
+
+/* Check the mapped image, independent of the name chosen for the game.
+   A different $300 build must never fall through to restoring vanilla bytes. */
+static inline bool DetectCastleVersion(HANDLE process, CastleVersion *version) {
+    static const IMAGE_SECTION_HEADER section = {
+        .Name = "$300", .Misc = {.VirtualSize = 0x31000}, .VirtualAddress = MOD300_SECTION_RVA,
+        .SizeOfRawData = 0x31000, .PointerToRawData = 0x71000, .Characteristics = 0xE0000020,
+    };
+    struct Rules { uint8_t load_stats[5], money_range[6]; };
+    static const struct Rules regular = {{0xE8, 0xA7, 0xC1, 0x54, 0}, {0x8B, 0x8E, 0xA9, 0xE3, 0, 0}};
+    static const struct Rules harder = {{0x90, 0x90, 0x90, 0x90, 0x90}, {0xE8, 0x82, 0x46, 0x54, 0, 0x90}};
+    IMAGE_SECTION_HEADER header;
+    struct Rules rules;
+    if (!ReadCastleBytes(process, MOD300_SECTION_ADDRESS, &header, sizeof(header))) return false;
+    if (memcmp(header.Name, section.Name, 4) != 0 && header.VirtualAddress != section.VirtualAddress) {
+        *version = CASTLE_STANDARD;
+        return true;
+    }
+    if (!ReadCastleBytes(process, MOD300_LOAD_STATS_ADDRESS, rules.load_stats, sizeof(rules.load_stats)) ||
+        !ReadCastleBytes(process, MOD300_MONEY_RANGE_ADDRESS, rules.money_range, sizeof(rules.money_range))) return false;
+    bool is_regular = memcmp(&rules, &regular, sizeof(rules)) == 0;
+    if (memcmp(&header, &section, sizeof(section)) ||
+        (!is_regular && memcmp(&rules, &harder, sizeof(rules)))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    *version = is_regular ? CASTLE_300 : CASTLE_300_2;
+    return true;
+}
+
+#endif

@@ -7,6 +7,13 @@
 _Static_assert(sizeof(uintptr_t) == 4, "Castle game objects require x86");
 
 typedef int (__fastcall *ObjectFn)(void *object);
+typedef uint8_t (__fastcall *RemoveItemFn)(void *, void *, int);
+typedef uint8_t (__fastcall *FindStackFn)(void *, void *, int, int *, int *, int);
+typedef uint8_t (__fastcall *DebitStackFn)(void *, void *, int, int, int);
+typedef int (__fastcall *HealAmountFn)(void *, void *, void *, const int32_t *, const int32_t *, int);
+static RemoveItemFn original_remove_item;
+static HealAmountFn original_heal_amount;
+static bool mod_status;
 typedef int (__stdcall *CollectTargetsFn)(int primary, int side, int area, int capacity, int32_t *targets);
 static uint8_t (__fastcall *original_action_check)(void *actor);
 static uint8_t (__fastcall *original_read_command)(void *menu, void *edx, int32_t *command);
@@ -26,6 +33,10 @@ void *g_original_item_result;
 void *g_original_item_search;
 void *g_original_spell_roll;
 void *g_original_damage_text;
+void *g_original_resistance_confirm;
+void *g_original_summon_cast;
+void ResistanceConfirmHook(void);
+void SummonCastHook(void);
 void BattleSpellRollHook(void);
 void BattleDamageTextHook(void);
 void BattleItemResultHook(void);
@@ -165,8 +176,10 @@ static int __fastcall TickBattleActor(void *object) {
     uint32_t before = RoleEffects(role);
     int result = original_actor_tick(object);
     /* Poison can kill the actor and clear every effect inside the tick. */
-    if (before && role[12] > 0 && !actor[0x70F] && before != RoleEffects(role))
-        ((RefreshEffectsFn)BATTLE_EFFECT_REFRESH_ADDRESS)(object, NULL, 0);
+    if (before && role[12] > 0 && !actor[0x70F] && before != RoleEffects(role)) {
+        uintptr_t refresh = mod_status ? MOD300_EFFECT_REFRESH_ADDRESS : BATTLE_EFFECT_REFRESH_ADDRESS;
+        ((RefreshEffectsFn)refresh)(object, NULL, 0);
+    }
     return result;
 }
 
@@ -175,7 +188,7 @@ static int __fastcall DrawBattleStatus(void *object) {
     /* Both sprites use ID - 1. Only the two frame lookups need the modern ID.
        Stats come from the independent party index at +0x5B8. */
     int32_t *id = (int32_t *)((uint8_t *)object + 0x588);
-    if (*id != 8) return original_status(object);
+    if (mod_status || *id != 8) return original_status(object);
     *id = 2;
     int result = original_status(object);
     *id = 8;
@@ -212,6 +225,71 @@ bool InstallBattleSpeedFix(void) {
     }
     return InstallGameHook(BATTLE_CLEAR_STATUS_ADDRESS, clear, sizeof(clear),
                            (LPVOID)(uintptr_t)ClearBattleStatus, (LPVOID *)&original_clear_status);
+}
+
+/* Original 0x4393C0 clears AL even after removing an item. The event already
+   loops over the requested count, so stop at the first nonempty stack. */
+static uint8_t DebitEventItem(void *bag, int id, FindStackFn find, DebitStackFn debit) {
+    static const int categories[] = {5, 4, 3, 2, 0, 1};
+    for (size_t i = 0; i < ARRAYSIZE(categories); ++i) {
+        int slot, count;
+        if (find(bag, NULL, id, &slot, &count, categories[i]) && count > 0) {
+            debit(bag, NULL, id, 1, categories[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static uint8_t __fastcall RemoveItem(void *bag, void *edx, int id) {
+    if ((uintptr_t)_ReturnAddress() != EVENT_ITEM_DEBIT_CALL_ADDRESS + 5)
+        return original_remove_item(bag, edx, id);
+    return DebitEventItem(bag, id, (FindStackFn)INVENTORY_FIND_ADDRESS, (DebitStackFn)INVENTORY_DEBIT_ADDRESS);
+}
+
+/* Only settle the equipped stone's own spell. The native routine increments
+   proficiency (capped at 100), removes the temporary skills and clears +720,
+   so the later recovery/death path cannot credit it twice. */
+static bool IsCastSummon(int group, int spell, const int32_t *misc) {
+    if (!misc || group < 1 || group > 5 || spell <= 0) return false;
+    const int32_t *pair = misc + 0x130 / 4 + 2 * group;
+    return spell == pair[0] || spell == pair[1];
+}
+
+void __cdecl FinishCastSummon(uint8_t *actor) {
+    int group = *(int32_t *)(actor + 0x720);
+    const int32_t *spell = *(const int32_t **)(actor + 0x848);
+    const int32_t **info = *(const int32_t ***)MISC_INFO_ADDRESS;
+    if (spell && info && IsCastSummon(group, spell[0], info[1]))
+        ((void (__fastcall *)(void *))SUMMON_FINISH_ADDRESS)(actor);
+}
+
+bool InstallSummonProficiency(void) {
+    static const uint8_t cast[] = {0xC6, 5, 0xDC, 0x96, 0x46, 0, 1, 0x6A, 0, 0x6A, 0};
+    static const uint8_t finish[] = {0x51, 0x56, 0x8B, 0xF1, 0x33, 0xC0, 0x8B, 0x8E, 0x20, 7, 0, 0,
+                                     0x88, 0x44, 0x24, 7, 0x3B, 0xC8, 0x0F, 0x84, 0xC4, 0, 0, 0};
+    static const uint8_t reset[] = {0xC7, 0x86, 0x20, 7, 0, 0, 0, 0, 0, 0};
+    if (memcmp((void *)SUMMON_FINISH_ADDRESS, finish, sizeof(finish)) ||
+        memcmp((void *)SUMMON_RESET_ADDRESS, reset, sizeof(reset))) return false;
+    return InstallGameHook(SUMMON_CAST_ADDRESS, cast, sizeof(cast),
+                           (LPVOID)(uintptr_t)SummonCastHook, &g_original_summon_cast);
+}
+
+static int __fastcall HealAmount(void *object, void *edx, void *caster, const int32_t *target,
+                                 const int32_t *skill, int hp) {
+    if (skill[0] != 382) return original_heal_amount(object, edx, caster, target, skill, hp);
+    /* Use the installed skill table. Only bypass healing suppression and
+       reversal, retaining the original game's percentage and flat bonus. */
+    int maximum = target[(hp ? 0x2C : 0x34) / 4];
+    int64_t amount = (int64_t)maximum * skill[0x40 / 4] / 100 + skill[0x4C / 4];
+    if (amount <= 0) return 0;
+    return amount > INT32_MAX ? -INT32_MAX : -(int)amount;
+}
+
+bool InstallSummonHeal(void) {
+    static const uint8_t heal[] = {0x8A, 0x44, 0x24, 0x10, 0x53, 0x56, 0x57, 0x84, 0xC0, 0x74, 0x11};
+    return InstallGameHook(HEAL_AMOUNT_ADDRESS, heal, sizeof(heal),
+                           (LPVOID)(uintptr_t)HealAmount, (LPVOID *)&original_heal_amount);
 }
 
 static uint8_t __fastcall ReadBattleCommand(void *menu, void *edx, int32_t *command) {
@@ -278,7 +356,7 @@ static bool ApplyBytePatches(const PatchSite *patches, size_t count) {
     return true;
 }
 
-bool InstallOriginalFixes(void) {
+bool InstallOriginalFixes(bool mod300) {
     static const uint8_t load_expected[] = {0x3D, 0x80, 0x1A, 0x00, 0x00};
     static const uint8_t load_replacement[] = {0x3D, 0xD0, 0x1D, 0x00, 0x00};
     static const uint8_t exit_action_expected[] = {0xC6, 0x44, 0x24, 0x17, 1};
@@ -313,43 +391,69 @@ bool InstallOriginalFixes(void) {
     static const uint8_t damage_text[] = {0x8B, 0x0D, 0x14, 0x24, 0x8E, 0, 0xE8, 0xE3, 0x57, 2, 0};
     static const uint8_t spear[] = {0x8B, 0x8F, 0xE8, 0x01, 0, 0, 0x5F, 0x89, 0x4E, 0x44};
     static const uint8_t spear_flag[] = {0xC6, 0x46, 0x48, 0x01};
+    static const uint8_t cache[] = {0x8D, 0x86, 0xA0, 5, 0, 0, 0x2B, 0xD6, 0xC7, 0x44, 0x24, 0x10, 8, 0, 0, 0};
+    static const uint8_t commit[] = {0x8B, 0xCE, 0xE8, 0xD0, 0, 0, 0};
+    static const uint8_t role_write[] = {0x89, 0x94, 0x39, 0x88, 0, 0, 0};
+    static const uint8_t event_debit[] = {0xE8, 0xDD, 0xAC, 2, 0, 0x8B, 0x4E, 8};
+    static const uint8_t remove_item[] = {0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x6A, 5, 0x6A, 1, 0x8B, 0xF1, 0x57};
+    static const uint8_t find_stack[] = {0x8B, 0x44, 0x24, 0x10, 0x53, 0x56, 0x8B, 0xF1, 0x50, 0x32, 0xDB};
+    static const uint8_t debit_stack[] = {0x51, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x18, 0x8B, 0xF1, 0x57};
 
     static const PatchSite byte_patches[] = {
         PATCH_SITE(SAVE_ROLE_LIMIT_ADDRESS, load_expected, load_replacement),
         {INN_EXIT_ACTION_ADDRESS, exit_action_expected, exit_action_replacement, sizeof(exit_action_expected), false},
     };
-    const CastleHook hooks[] = {
+    const CastleHook shared[] = {
         CASTLE_HOOK(MAP_SET_NAME_ADDRESS, set_name, SetMapName, &original_set_name),
         CASTLE_HOOK(MAP_SAVE_FILE_ADDRESS, save_file, SaveMapLayer, &original_save_file),
         CASTLE_HOOK(MAP_RESTORE_ADDRESS, restore_map, RestoreMapLayer, &original_restore_map),
-        CASTLE_HOOK(INN_RECOVERY_ADDRESS, recover, InnRecoveryHook, &g_original_inn_recovery),
-        CASTLE_HOOK(SHOP_CONFIRM_FUNCTION_ADDRESS, confirm, ConfirmShopQuantity, &original_confirm),
         CASTLE_HOOK(FIELD_SPELL_FUNCTION_ADDRESS, spell, CastFieldSpell, &original_field_spell),
         CASTLE_HOOK(BATTLE_STATUS_FUNCTION_ADDRESS, status, DrawBattleStatus, &original_status),
         CASTLE_HOOK(BATTLE_STATUS_TICK_ADDRESS, tick, TickBattleStatus, &original_status_tick),
         CASTLE_HOOK(BATTLE_ACTOR_TICK_ADDRESS, actor_tick, TickBattleActor, &original_actor_tick),
-        CASTLE_HOOK(BATTLE_ACTION_CHECK_ADDRESS, action_check, CheckBattleAction, &original_action_check),
         CASTLE_HOOK(BATTLE_ITEM_RESULT_ADDRESS, item_result, BattleItemResultHook, &g_original_item_result),
         CASTLE_HOOK(BATTLE_COMMAND_READ_ADDRESS, read_command, ReadBattleCommand, &original_read_command),
         CASTLE_HOOK(BATTLE_ITEM_SEARCH_CALL_ADDRESS, item_search, BattleItemSearchHook, &g_original_item_search),
+    };
+    /* The mod owns its save layout, shop, inn, targeting, damage calculation
+       and the two menu/inventory paths below. Never overlay the vanilla hooks. */
+    const CastleHook vanilla[] = {
+        CASTLE_HOOK(RESISTANCE_CONFIRM_ADDRESS, commit, ResistanceConfirmHook, &g_original_resistance_confirm),
+        CASTLE_HOOK(INVENTORY_DEBIT_ONE_ADDRESS, remove_item, RemoveItem, &original_remove_item),
+        CASTLE_HOOK(INN_RECOVERY_ADDRESS, recover, InnRecoveryHook, &g_original_inn_recovery),
+        CASTLE_HOOK(SHOP_CONFIRM_FUNCTION_ADDRESS, confirm, ConfirmShopQuantity, &original_confirm),
+        CASTLE_HOOK(BATTLE_ACTION_CHECK_ADDRESS, action_check, CheckBattleAction, &original_action_check),
         CASTLE_HOOK(BATTLE_SPELL_ROLL_ADDRESS, spell_roll, BattleSpellRollHook, &g_original_spell_roll),
         CASTLE_HOOK(BATTLE_DAMAGE_TEXT_ADDRESS, damage_text, BattleDamageTextHook, &g_original_damage_text),
         CASTLE_HOOK(SPEAR_RESULT_ADDRESS, spear, SpearResultHook, &g_original_spear_result),
     };
 
     /* Check the full group before writing any byte or installing any hook. */
-    if (!ValidateBytePatches(kOfflineFixSites, ARRAYSIZE(kOfflineFixSites)) ||
-        !ValidateBytePatches(byte_patches, ARRAYSIZE(byte_patches)) ||
-        !ValidateGameHooks(hooks, sizeof(hooks) / sizeof(hooks[0])) ||
+    uintptr_t refresh_address = mod300 ? MOD300_EFFECT_REFRESH_ADDRESS : BATTLE_EFFECT_REFRESH_ADDRESS;
+    if (!ValidateGameHooks(shared, ARRAYSIZE(shared)) ||
         memcmp((void *)BATTLE_ITEM_SELECTION_ADDRESS, selection, sizeof(selection)) ||
         memcmp((void *)BATTLE_ITEM_LOOKUP_ADDRESS, lookup, sizeof(lookup)) ||
         memcmp((void *)BATTLE_COMMAND_COPY_ADDRESS, copy_command, sizeof(copy_command)) ||
         memcmp((void *)BATTLE_ITEM_DEBIT_ADDRESS, item_debit, sizeof(item_debit)) ||
         memcmp((void *)MAP_LAYER_NAME_CALL_ADDRESS, layer_name, sizeof(layer_name)) ||
+        memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
+        memcmp((void *)refresh_address, refresh, sizeof(refresh))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    mod_status = mod300;
+    if (mod300) return InstallGameHooks(shared, ARRAYSIZE(shared));
+
+    if (!ValidateBytePatches(kOfflineFixSites, ARRAYSIZE(kOfflineFixSites)) ||
+        !ValidateBytePatches(byte_patches, ARRAYSIZE(byte_patches)) ||
+        !ValidateGameHooks(vanilla, ARRAYSIZE(vanilla)) ||
+        memcmp((void *)RESISTANCE_CACHE_ADDRESS, cache, sizeof(cache)) ||
+        memcmp((void *)(RESISTANCE_CONFIRM_ADDRESS - sizeof(role_write)), role_write, sizeof(role_write)) ||
+        memcmp((void *)EVENT_ITEM_DEBIT_CALL_ADDRESS, event_debit, sizeof(event_debit)) ||
+        memcmp((void *)INVENTORY_FIND_ADDRESS, find_stack, sizeof(find_stack)) ||
+        memcmp((void *)INVENTORY_DEBIT_ADDRESS, debit_stack, sizeof(debit_stack)) ||
         memcmp((void *)INN_CLOSE_ADDRESS, close, sizeof(close)) ||
         memcmp((void *)SHOP_CONFIRM_CALL_ADDRESS, confirm_call, sizeof(confirm_call)) ||
-        memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
-        memcmp((void *)BATTLE_EFFECT_REFRESH_ADDRESS, refresh, sizeof(refresh)) ||
         memcmp((void *)BATTLE_COLLECT_TARGETS_ADDRESS, collect, sizeof(collect)) ||
         memcmp((void *)(SPEAR_RESULT_ADDRESS - sizeof(spear_flag)), spear_flag, sizeof(spear_flag))) {
         SetLastError(ERROR_REVISION_MISMATCH);
@@ -357,5 +461,6 @@ bool InstallOriginalFixes(void) {
     }
     return ApplyBytePatches(kOfflineFixSites, ARRAYSIZE(kOfflineFixSites)) &&
            ApplyBytePatches(byte_patches, ARRAYSIZE(byte_patches)) &&
-           InstallGameHooks(hooks, sizeof(hooks) / sizeof(hooks[0]));
+           InstallGameHooks(shared, ARRAYSIZE(shared)) &&
+           InstallGameHooks(vanilla, ARRAYSIZE(vanilla));
 }

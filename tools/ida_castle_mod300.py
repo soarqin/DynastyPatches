@@ -1,0 +1,103 @@
+"""用 IDA Pro 9.5 对照 300 块 MOD。用法：python tools/ida_castle_mod300.py [游戏目录]"""
+
+from collections import Counter
+from hashlib import sha256
+import os
+from pathlib import Path
+import struct
+import sys
+from tempfile import TemporaryDirectory
+
+from audit_castle_battle_backgrounds import records
+from ida_castle_widescreen_backdrop import find_ida
+
+
+def compare(before, after):
+    """只对齐两个文件共有的区间。新增的节单独计数。"""
+    import ida_loader
+    import idc
+
+    differences = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
+    counts = Counter()
+    for offset in differences:
+        ea = ida_loader.get_fileregion_ea(offset)
+        counts[idc.get_segm_name(ea) or "PE"] += 1
+    print(f"共有区间差异 {len(differences)} 字节，文件长度变化 {len(after) - len(before):+} 字节", dict(counts))
+    if len(differences) <= 32:
+        for i in differences:
+            print(f"  {ida_loader.get_fileregion_ea(i):08X}  {before[i]:02X} -> {after[i]:02X}")
+
+
+def inspect(directory):
+    import ida_auto
+    import ida_bytes
+    import ida_kernwin
+    import ida_loader
+    import idautils
+    import idc
+
+    ida_auto.auto_wait()
+    if not ida_kernwin.get_kernel_version().startswith("9.5"):
+        raise RuntimeError("需要 IDA Pro 9.5")
+    names = ("RPG_old.exe", "RPG.exe", "RPG2.exe")
+    images = [(directory / "exe" / name).read_bytes() for name in names]
+    for name, image in zip(names, images):
+        print(name, len(image), sha256(image).hexdigest())
+    old, regular, hard = images
+    compare(old, regular)
+    compare(regular, hard)
+
+    # 原版和 MOD 共有的文件区间不包括 $300。始终用 IDA 的节映射读取。
+    for start, end in (
+        (0x44802D, 0x44804D), (0x40EE95, 0x40EEAF), (0x43BBA6, 0x43BBB5), (0x987D5A, 0x987DD5),
+        (0x443753, 0x443771), (0x987DDA, 0x987DE3),
+        (0x40A0C0, 0x40A0D3), (0x4408BA, 0x4409F0),
+        (0x423590, 0x42359F), (0x440E90, 0x440F5B),
+        (0x413A56, 0x413AA3), (0x43AB5D, 0x43AB62), (0x986CF0, 0x986D06),
+        (0x439428, 0x439430), (0x42010C, 0x420113),
+        (0x42C48F, 0x42C4BF), (0x41F3E2, 0x41F404),
+        (0x443853, 0x44385B), (0x986E02, 0x986E76),
+    ):
+        for ea in idautils.Heads(start, end):
+            if idc.print_insn_mnem(ea) == "nop":
+                continue
+            offset = ida_loader.get_fileregion_offset(ea)
+            size = ida_bytes.get_item_size(ea)
+            if regular[offset:offset + size] != ida_bytes.get_bytes(ea, size):
+                raise ValueError(f"IDA 数据库与 RPG.exe 不符 {ea:08X}")
+            original = old[offset:offset + size]
+            note = f"  原版同位置 {original.hex(' ')}" if original and original != regular[offset:offset + size] else ""
+            print(f"{ea:08X} {idc.generate_disasm_line(ea, 0)}{note}")
+
+    roles = list(records(directory / "multimedia/public/Api.enc", "<848s"))
+    print("角色记录数", len(roles), "类型", Counter(struct.unpack_from("<i", r, 4)[0] for r, in roles))
+    affected = 0
+    for r, in roles:
+        fields = struct.unpack_from("<i36xii8x5i", r, 4)
+        if fields[0] <= 0 and any(v != v >> 1 for v in fields[1:]):
+            affected += 1
+    print("新开局减半后数值发生变化的记录数", affected)
+    for index in (1, 200):
+        r, = roles[index]
+        print(index, r[12:32].split(b"\0")[0].decode("big5", "replace"),
+              "类型、气血上限、当前气血、五项属性", struct.unpack_from("<i36xii8x5i", r, 4))
+
+
+def main():
+    directory = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(r"E:\Games\Dynasty\300")
+    os.environ["IDADIR"] = find_ida("9.5")
+    import idapro
+
+    with TemporaryDirectory(prefix="castle300-") as scratch:
+        image = Path(scratch) / "RPG.exe"
+        image.write_bytes((directory / "exe" / image.name).read_bytes())
+        if idapro.open_database(str(image), True) != 0:
+            raise RuntimeError(f"无法分析 {image}")
+        try:
+            inspect(directory)
+        finally:
+            idapro.close_database(False)
+
+
+if __name__ == "__main__":
+    main()
