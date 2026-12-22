@@ -2485,6 +2485,48 @@ static void TestWindowClassAtom(void) {
     REQUIRE(UnregisterClassA(klass.lpszClassName, instance));
 }
 
+static LRESULT CALLBACK TestGameWindowProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    return DefWindowProcA(window, message, wp, lp);
+}
+
+static void TestGameWindowTitle(void) {
+    WNDCLASSA klass = {
+        .lpfnWndProc = TestGameWindowProc, .hInstance = GetModuleHandleW(NULL),
+        .lpszClassName = "MainWnd",
+    };
+    REQUIRE(RegisterClassA(&klass));
+    g_original_create_window_ex_a = CreateWindowExA;
+    g_display_mode = CASTLE_WINDOWED;
+    static const char big5[] = " \xAB\xD5  \xAB\xB0  \xA4\xDB  \xBC\x43   \xBF\xFD ";
+    static const wchar_t expected[] = L" 幽  城  幻  劍   錄 ";
+    HWND window = RuntimeCreateWindowExA(0, klass.lpszClassName, big5, WS_POPUP,
+                                         0, 0, 640, 480, NULL, NULL, klass.hInstance, NULL);
+    REQUIRE(window && ReadRuntimeWindow() == window);
+    wchar_t title[64];
+    REQUIRE(GetWindowTextW(window, title, _countof(title)) && wcscmp(title, expected) == 0);
+    ShowEncounterRateFeedback(75);
+    REQUIRE(GetWindowTextW(window, title, _countof(title)) && wcscmp(title, L"遇敌率：75%") == 0);
+    g_test_tick += 1500;
+    SendMessageW(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0);
+    REQUIRE(GetWindowTextW(window, title, _countof(title)) && wcscmp(title, expected) == 0);
+
+    /* A custom Unicode caption must survive the ANSI window procedure.
+       The simplified GBK title is also a valid but unrelated Big5 string. */
+    static const wchar_t custom[] = L"Castle \U0001F3EF";
+    REQUIRE(SetWindowTextW(window, custom));
+    FixGameWindowTitle(window, "\xD3\xC4\xB3\xC7\xBB\xC3\xBD\xA3\xC2\xBC");
+    REQUIRE(GetWindowTextLengthW(window) == _countof(custom) - 1);
+    REQUIRE(GetWindowTextW(window, title, _countof(title)) && wcscmp(title, custom) == 0);
+
+    /* WM_DESTROY would call the game's video shutdown code. */
+    REQUIRE(SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)g_original_window_proc));
+    g_original_window_proc = NULL;
+    WriteRuntimeWindow(NULL);
+    REQUIRE(DestroyWindow(window));
+    REQUIRE(UnregisterClassA(klass.lpszClassName, klass.hInstance));
+    g_display_mode = CASTLE_FULLSCREEN;
+}
+
 static int __fastcall TakeConfirmation(void *dialog) {
     int32_t *answer = (int32_t *)((uint8_t *)dialog + 0x5B0);
     int result = *answer;
@@ -3122,6 +3164,7 @@ int main(void) {
     TestWindowedPresentation();
     TestBorderless();
     TestWindowClassAtom();
+    TestGameWindowTitle();
     TestMapMovement();
     TestEncounterRates();
     TestWindowHotkeys();

@@ -606,6 +606,21 @@ static uint8_t __fastcall RuntimeUiReadEvent(void *input, void *edx, int32_t *ev
     return result && AllowUiEvent((uintptr_t)_ReturnAddress(), event);
 }
 
+static void FixGameWindowTitle(HWND window, LPCSTR title) {
+    wchar_t decoded[_countof(g_original_window_title)];
+    if (!title || !MultiByteToWideChar(950, MB_ERR_INVALID_CHARS, title, -1,
+                                       decoded, (int)_countof(decoded))) return;
+
+    /* GBK titles can also be valid Big5. Match the game name, keeping the
+       original spacing and any version suffix in the displayed title. */
+    const wchar_t *p = decoded;
+    for (const wchar_t *name = L"幽城幻劍錄"; *name; ++name) {
+        while (*p == L' ') ++p;
+        if (*p++ != *name) return;
+    }
+    SetWindowTextW(window, decoded);
+}
+
 static HWND WINAPI RuntimeCreateWindowExA(DWORD ex_style, LPCSTR class_name, LPCSTR title,
                                           DWORD style, int x, int y, int width, int height,
                                           HWND parent, HMENU menu, HINSTANCE instance,
@@ -617,6 +632,7 @@ static HWND WINAPI RuntimeCreateWindowExA(DWORD ex_style, LPCSTR class_name, LPC
         InterlockedExchange(&g_runtime_shutting_down, 0);
         WriteRuntimeWindow(window);
         InstallRuntimeWindowProcedure();
+        FixGameWindowTitle(window, title);
         if (g_display_mode != CASTLE_FULLSCREEN) ResizeGameWindow(window);
         UpdateCursorLock(window, true);
     }
@@ -2174,6 +2190,11 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
                                                UINT message,
                                                WPARAM w_param,
                                                LPARAM l_param) {
+    /* Forwarding these to the game's ANSI procedure would round-trip the
+       caption and encounter feedback through the system code page. */
+    if (message == WM_SETTEXT || message == WM_GETTEXT || message == WM_GETTEXTLENGTH)
+        return DefWindowProcW(window, message, w_param, l_param);
+
     /* MainWnd's COLOR_WINDOW brush would overwrite the last frame between
        presents. Both fullscreen paths already paint the entire client,
        including the bars. Leave WM_PAINT to the game for validation. */
@@ -2316,9 +2337,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
         if (!InstallDisplayHooks()) return 244;
     }
     if (g_fullscreen_vsync && !InstallFullscreenVblankHook()) return 245;
-    if (UsesDisplayHooks() || g_dynamic_encounter_rate || g_frame_pacing) {
-        if (!InstallCreateWindowHook()) return 242;
-    }
+    if (!InstallCreateWindowHook()) return 242;
     return 1;
 }
 
