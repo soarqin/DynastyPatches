@@ -28,7 +28,7 @@
 #define _countof(a) (sizeof(a) / sizeof((a)[0]))
 #endif
 
-#define ENCOUNTER_FEEDBACK_TIMER_ID 0x3A1u
+#define HOTKEY_FEEDBACK_TIMER_ID 0x3A1u
 #define SHUTDOWN_WATCHDOG_TIMEOUT_MS 10000u
 #define HOOK_ADDRESS(function) ((LPVOID)(uintptr_t)(function))
 
@@ -177,10 +177,15 @@ static bool g_gdi_scaling;
 static bool g_shader_enabled;
 static bool g_widescreen;
 static bool g_frame_pacing;
-static uint32_t g_game_logic_tick;
+static bool g_dynamic_game_speed;
+static const uint32_t kGameSpeedsX2[] = {1, 2, 3, 4, 6};
+enum { DEFAULT_GAME_SPEED_INDEX = 1 };
+static size_t g_game_speed_index = DEFAULT_GAME_SPEED_INDEX;
+static bool g_has_frame_clock;
 static int64_t g_native_timer_ticks;
 static int64_t g_render_timer_ticks;
-static int64_t g_next_logic_tick;
+static int64_t g_last_frame_tick;
+static int64_t g_logic_progress;
 static bool g_logic_updated;
 static LPTOP_LEVEL_EXCEPTION_FILTER g_previous_exception_filter;
 static wchar_t g_original_window_title[256];
@@ -821,38 +826,50 @@ void PrepareFrameTimer(const uint32_t *timer) {
 
     uint32_t *interval = (uint32_t *)TIMER_INTERVAL_ADDRESS;
     uint32_t native_ms = *interval;
-    uint32_t render_ms = native_ms > 3u ? (native_ms + 2u) / 3u : 1u;
+    /* At 3x we need at least 60 opportunities/sec. With five callbacks per
+       frame, rounding 10/3 up to 4 ms would cap the game at 50 updates/sec. */
+    uint32_t render_ms = g_dynamic_game_speed ? native_ms / 3u : (native_ms + 2u) / 3u;
+    if (!render_ms) render_ms = 1;
     *interval = render_ms;
 
     LARGE_INTEGER frequency, now;
-    g_game_logic_tick = 0;
+    g_logic_progress = 0;
     g_logic_updated = false;
-    g_native_timer_ticks = 0;
     if (QueryPerformanceFrequency(&frequency) && QueryPerformanceCounter(&now)) {
         /* The game posts one frame per divisor multimedia timer callbacks. */
+        g_has_frame_clock = true;
         g_native_timer_ticks = frequency.QuadPart * native_ms / 1000;
         g_render_timer_ticks = frequency.QuadPart * render_ms / 1000;
-        g_next_logic_tick = now.QuadPart +
-            g_native_timer_ticks * *(const uint32_t *)TIMER_PRESENT_DIVISOR_ADDRESS;
+        g_last_frame_tick = now.QuadPart;
+    } else {
+        /* Estimate elapsed time from the timer, keeping the old 1-in-3 fallback. */
+        g_has_frame_clock = false;
+        g_native_timer_ticks = g_dynamic_game_speed ? native_ms : 3;
+        g_render_timer_ticks = g_dynamic_game_speed ? render_ms : 1;
     }
 }
 
 int ShouldRunGameLogic(void) {
     LARGE_INTEGER now;
     uint32_t divisor = *(const uint32_t *)TIMER_PRESENT_DIVISOR_ADDRESS;
-    int64_t period = g_native_timer_ticks * divisor;
-    if (period > 0 && QueryPerformanceCounter(&now)) {
-        /* Allow a little timer jitter without waiting another whole render frame. */
-        int64_t slack = g_render_timer_ticks * divisor / 4;
-        g_logic_updated = now.QuadPart + slack >= g_next_logic_tick;
-        if (g_logic_updated) {
-            g_next_logic_tick += period;
-            /* A stall must not enqueue a burst of object updates on resume. */
-            if (g_next_logic_tick <= now.QuadPart) g_next_logic_tick = now.QuadPart + period;
-        }
+    int64_t elapsed = g_render_timer_ticks * divisor;
+    if (g_has_frame_clock && QueryPerformanceCounter(&now)) {
+        elapsed = now.QuadPart - g_last_frame_tick;
+        g_last_frame_tick = now.QuadPart;
     } else {
-        g_game_logic_tick = (g_game_logic_tick + 1u) % 3u;
-        g_logic_updated = g_game_logic_tick == 0u;
+        g_has_frame_clock = false;
+    }
+    /* Accumulate half-ticks so fractional speeds and mid-frame changes keep
+       their remainder even when a logic period is not an integer tick count. */
+    uint32_t speed = kGameSpeedsX2[g_game_speed_index];
+    int64_t period = g_native_timer_ticks * divisor * 2;
+    int64_t slack = g_render_timer_ticks * divisor / 4;
+    g_logic_progress += elapsed * speed;
+    g_logic_updated = g_logic_progress + slack * speed >= period;
+    if (g_logic_updated) {
+        g_logic_progress -= period;
+        /* A stall must not enqueue a burst of object updates on resume. */
+        if (g_logic_progress >= period) g_logic_progress = 0;
     }
     return g_logic_updated;
 }
@@ -2162,7 +2179,7 @@ static void UpdateCursorLock(HWND window, bool active) {
     if (!GetClipCursor(&current) || !EqualRect(&current, &viewport)) ClipCursor(&viewport);
 }
 
-static void ShowEncounterRateFeedback(uint32_t rate) {
+static void ShowHotkeyFeedback(const wchar_t *title) {
     if (g_display_mode != CASTLE_WINDOWED) {
         MessageBeep(MB_OK);
         return;
@@ -2171,12 +2188,23 @@ static void ShowEncounterRateFeedback(uint32_t rate) {
     if (!window) return;
     if (!g_title_restore_due)
         GetWindowTextW(window, g_original_window_title, (int)_countof(g_original_window_title));
-    if (!SetTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID, 1500, NULL)) return;
+    if (!SetTimer(window, HOTKEY_FEEDBACK_TIMER_ID, 1500, NULL)) return;
     DWORD due = GetTickCount() + 1500u;
     g_title_restore_due = due ? due : 1;
+    SetWindowTextW(window, title);
+}
+
+static void CycleGameSpeed(void) {
+    g_game_speed_index = (g_game_speed_index + 1) % _countof(kGameSpeedsX2);
+    wchar_t title[32];
+    swprintf_s(title, _countof(title), L"游戏速度：%g×", kGameSpeedsX2[g_game_speed_index] / 2.0);
+    ShowHotkeyFeedback(title);
+}
+
+static void ShowEncounterRateFeedback(uint32_t rate) {
     wchar_t title[32];
     swprintf_s(title, _countof(title), L"遇敌率：%u%%", rate);
-    SetWindowTextW(window, title);
+    ShowHotkeyFeedback(title);
 }
 
 static void SetEncounterIndex(size_t index) {
@@ -2191,7 +2219,7 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
                                                WPARAM w_param,
                                                LPARAM l_param) {
     /* Forwarding these to the game's ANSI procedure would round-trip the
-       caption and encounter feedback through the system code page. */
+       caption and hotkey feedback through the system code page. */
     if (message == WM_SETTEXT || message == WM_GETTEXT || message == WM_GETTEXTLENGTH)
         return DefWindowProcW(window, message, w_param, l_param);
 
@@ -2215,26 +2243,30 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
         }
     }
 
-    if (message == WM_TIMER && w_param == ENCOUNTER_FEEDBACK_TIMER_ID && g_title_restore_due) {
+    if (message == WM_TIMER && w_param == HOTKEY_FEEDBACK_TIMER_ID && g_title_restore_due) {
         /* An earlier WM_TIMER can still be queued after another key press. */
         LONG remaining = (LONG)(g_title_restore_due - GetTickCount());
-        if (remaining <= 0 || !SetTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID, (UINT)remaining, NULL)) {
-            KillTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID);
+        if (remaining <= 0 || !SetTimer(window, HOTKEY_FEEDBACK_TIMER_ID, (UINT)remaining, NULL)) {
+            KillTimer(window, HOTKEY_FEEDBACK_TIMER_ID);
             g_title_restore_due = 0;
             SetWindowTextW(window, g_original_window_title);
         }
         return 0;
     }
 
-    if (g_dynamic_encounter_rate &&
-        (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) &&
-        (GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
-        (l_param & (1u << 30)) == 0) {
-        const size_t count = _countof(kEncounterRates);
-        switch (w_param) {
-        case VK_F10: SetEncounterIndex(DEFAULT_ENCOUNTER_INDEX); return 0;
-        case VK_F11: SetEncounterIndex((g_encounter_index + count - 1) % count); return 0;
-        case VK_F12: SetEncounterIndex((g_encounter_index + 1) % count); return 0;
+    if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && GetKeyState(VK_CONTROL) < 0) {
+        bool repeat = (l_param & (1u << 30)) != 0;
+        if (g_dynamic_game_speed && w_param == VK_F9) {
+            if (!repeat) CycleGameSpeed();
+            return 0;
+        }
+        if (g_dynamic_encounter_rate && !repeat) {
+            const size_t count = _countof(kEncounterRates);
+            switch (w_param) {
+            case VK_F10: SetEncounterIndex(DEFAULT_ENCOUNTER_INDEX); return 0;
+            case VK_F11: SetEncounterIndex((g_encounter_index + count - 1) % count); return 0;
+            case VK_F12: SetEncounterIndex((g_encounter_index + 1) % count); return 0;
+            }
         }
     }
 
@@ -2257,7 +2289,7 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
         ReleaseWindowedCursor();
         UpdateCursorLock(window, false);
         if (g_title_restore_due) {
-            KillTimer(window, ENCOUNTER_FEEDBACK_TIMER_ID);
+            KillTimer(window, HOTKEY_FEEDBACK_TIMER_ID);
             g_title_restore_due = 0;
         }
         WriteRuntimeWindow(NULL);
@@ -2307,7 +2339,8 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     g_experience_multiplier = LoadMultiplier(ini, L"ExperienceMultiplier");
     g_money_multiplier = LoadMultiplier(ini, L"MoneyMultiplier");
     g_dynamic_encounter_rate = LoadIniBool(ini, L"Patches", L"DynamicEncounterRate", false);
-    g_frame_pacing = LoadIniBool(ini, L"Patches", L"FramePacing60", true);
+    g_dynamic_game_speed = LoadIniBool(ini, L"Patches", L"DynamicGameSpeed", false);
+    g_frame_pacing = g_dynamic_game_speed || LoadIniBool(ini, L"Patches", L"FramePacing60", true);
     if (MH_Initialize() != MH_OK) return 243;
     if (!InstallMapMoveKeyHook()) return 240;
     if (!InstallShopExitHook()) return 239;

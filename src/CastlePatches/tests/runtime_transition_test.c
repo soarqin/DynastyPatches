@@ -1,6 +1,7 @@
 /* Exercise the actual runtime hooks against synthetic game objects and pixels.
    No original executable, entry point or game function is loaded or called. */
 #include <windows.h>
+#include <stdbool.h>
 #include "../castle_addresses.h"
 
 static struct {
@@ -107,10 +108,12 @@ static int __fastcall TestShopExit(void *shop);
 
 static DWORD g_test_tick;
 static int64_t g_test_counter;
+static bool g_test_counter_unavailable;
 static SHORT g_test_keys[256];
 static DWORD WINAPI TestTickCount(void) { return g_test_tick; }
 static SHORT WINAPI TestKeyState(int key) { return g_test_keys[key]; }
 static BOOL WINAPI TestPerformanceCounter(LARGE_INTEGER *counter) {
+    if (g_test_counter_unavailable) return FALSE;
     counter->QuadPart = g_test_counter;
     return TRUE;
 }
@@ -1326,6 +1329,44 @@ static void TestLogicPacing(void) {
     REQUIRE(!ShouldRunGameLogic());
 }
 
+static int g_test_logic_calls;
+static void __cdecl CountLogicTick(void) { ++g_test_logic_calls; }
+
+static void TestGameSpeed(void) {
+    const uint32_t stopped = 0, running = 1;
+    const int rates[] = {20, 30, 40, 60, 10};
+    g_display_mode = CASTLE_WINDOWED;
+    g_dynamic_game_speed = true;
+    g_test_keys[VK_CONTROL] = INT16_MIN;
+    g_original_game_logic_tick = CountLogicTick;
+    for (int fallback = 0; fallback <= 1; ++fallback) {
+        g_test_counter_unavailable = fallback != 0;
+        g_test_counter = 0;
+        g_test_globals.timer_interval = 10;
+        g_test_globals.timer_divisor = 5;
+        PrepareFrameTimer(&stopped);
+        REQUIRE(g_test_globals.timer_interval == 3);
+        const int step = g_test_globals.timer_interval * g_test_globals.timer_divisor;
+        for (size_t i = 0; i < _countof(rates); ++i) {
+            g_test_logic_calls = 0;
+            /* Three seconds per speed, without restarting the timer on changes. */
+            for (int ms = step; ms <= 3000; ms += step) {
+                g_test_counter += step;
+                PrepareFrameTimer(&running);
+                GameLogicTickHook();
+            }
+            REQUIRE(g_test_logic_calls == 3 * rates[i]);
+            REQUIRE(RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F9, 0) == 0);
+            REQUIRE(RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F9, 1u << 30) == 0);
+        }
+        REQUIRE(g_game_speed_index == DEFAULT_GAME_SPEED_INDEX);
+    }
+    g_original_game_logic_tick = NULL;
+    g_test_counter_unavailable = false;
+    g_dynamic_game_speed = false;
+    g_test_keys[VK_CONTROL] = 0;
+}
+
 static POINT g_test_screen_cursor;
 
 static BOOL WINAPI ReadTestScreenCursor(LPPOINT point) {
@@ -2391,22 +2432,36 @@ static void TestWindowHotkeys(void) {
     wchar_t title[64] = L"";
     REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"遇敌率：75%") == 0);
     g_test_tick = 0;
-    REQUIRE(RuntimeWindowProcedure(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0) == 0);
+    REQUIRE(RuntimeWindowProcedure(window, WM_TIMER, HOTKEY_FEEDBACK_TIMER_ID, 0) == 0);
     REQUIRE(g_title_restore_due == 1);
     g_test_tick = 1;
-    REQUIRE(RuntimeWindowProcedure(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0) == 0);
+    REQUIRE(RuntimeWindowProcedure(window, WM_TIMER, HOTKEY_FEEDBACK_TIMER_ID, 0) == 0);
     REQUIRE(g_title_restore_due == 0);
     REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"Castle") == 0);
-    REQUIRE(RuntimeWindowProcedure(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0) == 42);
+    REQUIRE(RuntimeWindowProcedure(window, WM_TIMER, HOTKEY_FEEDBACK_TIMER_ID, 0) == 42);
+    g_test_keys[VK_CONTROL] = INT16_MIN;
+    REQUIRE(RuntimeWindowProcedure(window, WM_KEYDOWN, VK_F9, 0) == 42);
+    g_test_keys[VK_CONTROL] = 0;
+    g_dynamic_game_speed = true;
+    REQUIRE(RuntimeWindowProcedure(window, WM_KEYDOWN, VK_F9, 0) == 42);
+    REQUIRE(g_game_speed_index == DEFAULT_GAME_SPEED_INDEX && !g_title_restore_due);
     REQUIRE(SetWindowTextW(window, L"Updated"));
     ShowEncounterRateFeedback(150);
     g_test_tick += 1000;
+    g_test_keys[VK_CONTROL] = INT16_MIN;
+    g_dynamic_encounter_rate = true;
+    REQUIRE(RuntimeWindowProcedure(window, WM_SYSKEYDOWN, VK_F9, 0) == 0);
+    REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"游戏速度：1.5×") == 0);
+    REQUIRE(GetEncounterRate() == 100);
+    g_test_keys[VK_CONTROL] = 0;
+    g_dynamic_game_speed = g_dynamic_encounter_rate = false;
+    g_game_speed_index = DEFAULT_GAME_SPEED_INDEX;
     ShowEncounterRateFeedback(200);
     g_test_tick += 500;
-    RuntimeWindowProcedure(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0);
+    RuntimeWindowProcedure(window, WM_TIMER, HOTKEY_FEEDBACK_TIMER_ID, 0);
     REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"遇敌率：200%") == 0);
     g_test_tick += 1000;
-    RuntimeWindowProcedure(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0);
+    RuntimeWindowProcedure(window, WM_TIMER, HOTKEY_FEEDBACK_TIMER_ID, 0);
     REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"Updated") == 0);
     WriteRuntimeWindow(NULL);
     REQUIRE(DestroyWindow(window));
@@ -2507,7 +2562,7 @@ static void TestGameWindowTitle(void) {
     ShowEncounterRateFeedback(75);
     REQUIRE(GetWindowTextW(window, title, _countof(title)) && wcscmp(title, L"遇敌率：75%") == 0);
     g_test_tick += 1500;
-    SendMessageW(window, WM_TIMER, ENCOUNTER_FEEDBACK_TIMER_ID, 0);
+    SendMessageW(window, WM_TIMER, HOTKEY_FEEDBACK_TIMER_ID, 0);
     REQUIRE(GetWindowTextW(window, title, _countof(title)) && wcscmp(title, expected) == 0);
 
     /* A custom Unicode caption must survive the ANSI window procedure.
@@ -3156,6 +3211,7 @@ int main(void) {
     TestCursorOutputSize();
     TestBattleCapture();
     TestLogicPacing();
+    TestGameSpeed();
     TestScaledWindow();
     TestSettlementClicks();
     TestFullscreen();
