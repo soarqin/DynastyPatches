@@ -316,23 +316,6 @@ static bool InjectRuntimeDll(HANDLE process, DWORD *start_result) {
     return true;
 }
 
-static bool NeedsRuntime(bool mod300) {
-    for (size_t i = 0; i < _countof(settings); ++i) {
-        if (!mod300 && i == ID_GROWTH) continue;
-        if (i == ID_LOOT && settings[i].value != CHOICE_LOW) continue;
-        if (mod300 && (i == ID_BATTLE_SPEED_FIX || i == ID_SUMMON_PROFICIENCY || i == ID_SUMMON_HEAL))
-            continue;
-        const LauncherOption *option = &settings[i];
-        /* A checked option needs the runtime even when it is on by default. */
-        uint32_t inactive = option->range ? option->default_value : 0;
-        if ((option->runtime_ini || option->shader_picker) && option->value != inactive &&
-            LauncherOptionEnabled(option)) return true;
-    }
-    /* FullscreenVSync is an INI-only setting and can be the only active patch. */
-    const wchar_t *ini = LauncherConfigPath();
-    return *ini && GetPrivateProfileIntW(L"Display", L"FullscreenVSync", 0, ini) != 0;
-}
-
 static void Launch(HWND owner, const wchar_t *path) {
     PROCESS_INFORMATION process_info;
     if (!LauncherCreateSuspendedProcess(path, &process_info)) {
@@ -370,7 +353,7 @@ static void Launch(HWND owner, const wchar_t *path) {
         }
     }
 
-    if (NeedsRuntime(mod300) && !InjectRuntimeDll(process_info.hProcess, &runtime_result)) {
+    if (!InjectRuntimeDll(process_info.hProcess, &runtime_result)) {
         error = GetLastError();
         swprintf_s(action, _countof(action), L"加载 CastleRuntime.dll（运行时状态 %lu）", runtime_result);
         goto failed;

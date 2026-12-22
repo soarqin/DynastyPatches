@@ -8,7 +8,7 @@
 } } while (0)
 
 enum Scenario { NORMAL, MIXED, UNKNOWN, UNKNOWN_FIX, UNKNOWN_LOOT_COMPARISON, READ_ERROR, SHORT_READ,
-                WRITE_ERROR, SHORT_WRITE, RESTORE_ERROR, FLUSH_ERROR, MISSING_DLL };
+                WRITE_ERROR, SHORT_WRITE, RESTORE_ERROR, FLUSH_ERROR, MISSING_DLL, INIT_ERROR };
 static struct {
     enum Scenario scenario;
     unsigned installed, restores, closes;
@@ -30,6 +30,14 @@ static BOOL FlushSite(void) {
 #define WriteProcessMemory WriteSite
 #define VirtualProtectEx ProtectSite
 #define FlushInstructionCache(...) FlushSite()
+/* Model the loader's two 32-bit allocations and its thread without running the stub. */
+#define TEST_DATA ((LPVOID)(uintptr_t)0x10000)
+#define TEST_CODE ((LPVOID)(uintptr_t)0x20000)
+#define VirtualAllocEx(process, address, size, type, access) ((size) == RUNTIME_STUB_DATA_SIZE ? TEST_DATA : TEST_CODE)
+#define VirtualFreeEx(...) ((void)0)
+#define CreateRemoteThread(...) ((HANDLE)(uintptr_t)1)
+#define WaitForSingleObject(...) WAIT_OBJECT_0
+#define GetExitCodeThread(thread, result) (*(result) = game.scenario == INIT_ERROR ? 240 : 1, TRUE)
 #define ResumeThread(...) ((DWORD)++game.resumes)
 #define TerminateProcess(...) (++game.stops)
 #define CloseHandle(...) (++game.closes)
@@ -59,19 +67,22 @@ void LauncherShowError(HWND owner, const wchar_t *action) {
         CHECK(wcsstr(action, L"识别游戏版本"));
         return;
     }
-    CHECK(wcsstr(action, game.scenario == MISSING_DLL ? L"CastleRuntime.dll" : settings[ID_GROWTH].label));
-    if (game.scenario != MISSING_DLL)
+    if (game.scenario == MISSING_DLL || game.scenario == INIT_ERROR) {
+        CHECK(wcsstr(action, L"CastleRuntime.dll"));
+        if (game.scenario == INIT_ERROR) CHECK(wcsstr(action, L"240"));
+    } else {
+        CHECK(wcsstr(action, settings[ID_GROWTH].label));
         CHECK(wcsstr(action, settings[ID_GROWTH].value != CHOICE_DEFAULT ? L"应用" : L"还原"));
+    }
 }
 
 void LauncherSetStatus(const wchar_t *message) {
     wcscpy_s(game.status, _countof(game.status), message);
 }
 
-const wchar_t *LauncherConfigPath(void) { return L""; }
 bool LauncherFileExists(const wchar_t *path) {
-    CHECK(game.scenario == MISSING_DLL && !wcscmp(path, L"CastleRuntime.dll"));
-    return false;
+    CHECK(!wcscmp(path, L"CastleRuntime.dll"));
+    return game.scenario != MISSING_DLL;
 }
 bool LauncherFilePath(const wchar_t *name, wchar_t *path, size_t capacity) {
     return wcscpy_s(path, capacity, name) == 0;
@@ -148,6 +159,11 @@ static BOOL ReadSite(HANDLE process, LPCVOID address, LPVOID data, SIZE_T size, 
 
 static BOOL WriteSite(HANDLE process, LPVOID address, LPCVOID data, SIZE_T size, SIZE_T *written) {
     (void)process;
+    if (address == TEST_DATA || address == TEST_CODE) {
+        CHECK(size == (address == TEST_DATA ? RUNTIME_STUB_DATA_SIZE : kRuntimeLoaderStubSize));
+        *written = size;
+        return TRUE;
+    }
     const PatchGroup *group = FindGroup(address, size, writes);
     int option = group->option;
     CHECK(reads[option] == group->count);
@@ -170,9 +186,9 @@ static BOOL WriteSite(HANDLE process, LPVOID address, LPCVOID data, SIZE_T size,
 }
 
 static BOOL ProtectSite(HANDLE process, LPVOID address, SIZE_T size, DWORD mode, DWORD *old) {
-    (void)process; (void)address; (void)size;
+    (void)process; (void)size;
     *old = PAGE_EXECUTE_READ;
-    if (mode == PAGE_EXECUTE_READ) {
+    if (mode == PAGE_EXECUTE_READ && address != TEST_CODE) {
         ++game.restores;
         SetLastError(ERROR_ACCESS_DENIED);
         if (game.scenario == RESTORE_ERROR) return FALSE;
@@ -187,7 +203,8 @@ static void CheckLaunch(unsigned installed, enum Scenario scenario, DWORD error,
     game.installed = installed;
     game.scenario = scenario;
     Launch(NULL, L"test");
-    CHECK(game.error == error && game.closes == 2);
+    bool loader_ran = error == 0 || scenario == INIT_ERROR;
+    CHECK(game.error == error && game.closes == (loader_ran ? 3u : 2u));
     unsigned total = 0;
     for (size_t i = 0; i < _countof(writes); ++i) total += writes[i];
     CHECK(total == expected_writes && game.restores == expected_writes);
@@ -201,8 +218,6 @@ static void CheckLaunch(unsigned installed, enum Scenario scenario, DWORD error,
 static void CheckGrowth(unsigned choice) {
     unsigned installed = choice == CHOICE_HIGH ? 0 : GROWTH;
     settings[ID_GROWTH].value = choice;
-    CHECK(!NeedsRuntime(false));
-    CHECK(NeedsRuntime(true) == (choice != CHOICE_DEFAULT));
     CheckLaunch(installed, NORMAL, 0, 3);
     CheckLaunch(installed ^ GROWTH, NORMAL, 0, choice == CHOICE_LOW ? 3 : 0);
     CheckLaunch(installed, MIXED, 0, 0);
@@ -233,18 +248,19 @@ int main(void) {
     CheckRollOptions();
     CHECK(!settings[ID_BATTLE_SPEED_FIX].value && !settings[ID_SUMMON_PROFICIENCY].value &&
           !settings[ID_SUMMON_HEAL].value);
-    CHECK(NeedsRuntime(false) && NeedsRuntime(true));
     CheckLaunch(0, MISSING_DLL, ERROR_FILE_NOT_FOUND, 3);
     CheckLaunch(TWO_IN_ONE, MISSING_DLL, ERROR_FILE_NOT_FOUND, 1);
     CHECK(!reads[ID_ORIGINAL_FIXES]);
     /* An explicit opt-out still restores both offline fixes on the classic builds. */
     settings[ID_ORIGINAL_FIXES].value = 0;
-    CHECK(!NeedsRuntime(false) && !NeedsRuntime(true));
     CheckLaunch(0, NORMAL, 0, 3);
     CheckLaunch(TWO_IN_ONE, NORMAL, 0, 8);
     CheckLaunch(THREE_IN_ONE, NORMAL, 0, 7);
     CheckLaunch(FIVE_IN_ONE, NORMAL, 0, 11);
     settings[ID_NO_CD].value = settings[ID_ANYWHERE_SAVE].value = 0;
+    /* Diagonal movement still requires the DLL with every option off. */
+    CheckLaunch(0, MISSING_DLL, ERROR_FILE_NOT_FOUND, 0);
+    CheckLaunch(0, INIT_ERROR, ERROR_DLL_INIT_FAILED, 0);
     CheckLaunch(0, NORMAL, 0, 0);
     CheckLaunch(TWO_IN_ONE, NORMAL, 0, 9);
     CheckLaunch(THREE_IN_ONE, NORMAL, 0, 10);
@@ -255,13 +271,11 @@ int main(void) {
     CheckGrowth(CHOICE_HIGH);
     CheckGrowth(CHOICE_LOW);
     settings[ID_LOOT].value = CHOICE_LOW;
-    CHECK(NeedsRuntime(false));
     CheckLaunch(0, MISSING_DLL, ERROR_FILE_NOT_FOUND, 3);
     CHECK(writes[ID_LOOT] == 0);
     CheckLaunch(FIVE_IN_ONE, MISSING_DLL, ERROR_FILE_NOT_FOUND, 14);
     CHECK(writes[ID_LOOT] == 1);
     settings[ID_LOOT].value = CHOICE_HIGH;
-    CHECK(!NeedsRuntime(false));
     CheckLaunch(0, UNKNOWN_LOOT_COMPARISON, 0, 3);
     CHECK(writes[ID_LOOT] == 0);
     CheckLaunch(LOOT, NORMAL, 0, 3);

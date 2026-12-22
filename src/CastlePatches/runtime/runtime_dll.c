@@ -93,6 +93,7 @@ static HINSTANCE g_instance;
 static GetCursorPosFn g_original_get_cursor_pos;
 static SetCursorPosFn g_original_set_cursor_pos;
 static CreateWindowExAFn g_original_create_window_ex_a;
+static int (__cdecl *g_original_map_move_key)(int, int, int, int, int *);
 static uint32_t g_scale4 = 4;
 uint32_t g_experience_multiplier = 1;
 uint32_t g_money_multiplier = 1;
@@ -692,6 +693,30 @@ bool InstallGameHooks(const CastleHook *hooks, size_t count) {
                              hooks[i].detour, hooks[i].original)) return false;
     }
     return true;
+}
+
+static int __cdecl RuntimeMapMoveKey(int player_x, int player_y, int mouse_x, int mouse_y,
+                                    int *cursor_direction) {
+    int key = g_original_map_move_key(player_x, player_y, mouse_x, mouse_y, cursor_direction);
+    /* Keep the game's cursor dead zone, explicit diagonals and right-button steering. */
+    if (key < VK_LEFT || key > VK_DOWN || GetKeyState(VK_RBUTTON) < 0) return key;
+
+    bool left = GetKeyState(VK_LEFT) < 0;
+    bool right = GetKeyState(VK_RIGHT) < 0;
+    bool up = GetKeyState(VK_UP) < 0;
+    bool down = GetKeyState(VK_DOWN) < 0;
+    if (left == right || up == down) return key;
+    if (up) return left ? VK_HOME : VK_PRIOR;
+    return left ? VK_END : VK_NEXT;
+}
+
+static bool InstallMapMoveKeyHook(void) {
+    static const uint8_t expected[] = {
+        0x55, 0x56, 0x57, 0x8B, 0x3D, 0xA8, 0x01, 0x46, 0x00,
+        0x33, 0xED, 0xBE, 0x21, 0x00, 0x00, 0x00,
+    };
+    return InstallGameHook(MAP_MOVE_KEY_FUNCTION_ADDRESS, expected, sizeof(expected),
+                           HOOK_ADDRESS(RuntimeMapMoveKey), (LPVOID *)&g_original_map_move_key);
 }
 
 /* The scene destructor can also run with the original 640x480 renderer. */
@@ -2212,6 +2237,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     g_dynamic_encounter_rate = LoadIniBool(ini, L"Patches", L"DynamicEncounterRate", false);
     g_frame_pacing = LoadIniBool(ini, L"Patches", L"FramePacing60", true);
     if (MH_Initialize() != MH_OK) return 243;
+    if (!InstallMapMoveKeyHook()) return 240;
     if (LoadIniBool(ini, L"Patches", L"OriginalFixes", true) && !InstallOriginalFixes(mod300)) return 248;
     if (*ini && GetPrivateProfileIntW(L"Patches", L"MaxLoot", ROLL_DEFAULT, ini) == ROLL_MINIMUM &&
         !InstallLootFilter()) return 254;

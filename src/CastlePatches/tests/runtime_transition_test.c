@@ -104,12 +104,9 @@ static void __fastcall TestFinishSummon(void *actor);
 
 static DWORD g_test_tick;
 static int64_t g_test_counter;
-static SHORT g_test_ctrl_state, g_test_left_state;
+static SHORT g_test_keys[256];
 static DWORD WINAPI TestTickCount(void) { return g_test_tick; }
-static SHORT WINAPI TestKeyState(int key) {
-    if (key == VK_LBUTTON) return g_test_left_state;
-    return key == VK_CONTROL ? g_test_ctrl_state : 0;
-}
+static SHORT WINAPI TestKeyState(int key) { return g_test_keys[key]; }
 static BOOL WINAPI TestPerformanceCounter(LARGE_INTEGER *counter) {
     counter->QuadPart = g_test_counter;
     return TRUE;
@@ -1780,7 +1777,7 @@ static int __fastcall TestUiClick(void *button) {
         *previous = 0;
         return 0;
     }
-    uint32_t keys = g_test_left_state < 0 ? 2u : 0u;
+    uint32_t keys = g_test_keys[VK_LBUTTON] < 0 ? 2u : 0u;
     int released = (int)(*previous & ~keys);
     *previous = keys;
     return released;
@@ -1789,12 +1786,12 @@ static int __fastcall TestUiClick(void *button) {
 static void CheckSettlementClick(uintptr_t caller, POINT down, POINT up, bool accepted) {
     uint32_t button[UI_BUTTON_PREVIOUS_KEYS_OFFSET / sizeof(uint32_t) + 1] = {0};
     g_test_screen_cursor = down;
-    g_test_left_state = -1;
+    g_test_keys[VK_LBUTTON] = -1;
     REQUIRE(PollUiClick(caller, button) == 0);
     REQUIRE(PollUiClick(caller, button) == 0);
     REQUIRE(g_battle_hit_area == BATTLE_CENTER);
     g_test_screen_cursor = up;
-    g_test_left_state = 0;
+    g_test_keys[VK_LBUTTON] = 0;
     REQUIRE(PollUiClick(caller, button) == (accepted ? 2 : 0));
     REQUIRE(PollUiClick(caller, button) == 0);
     REQUIRE(g_battle_hit_area == BATTLE_CENTER);
@@ -2257,12 +2254,65 @@ static LRESULT CALLBACK TestOriginalWindowProc(HWND window, UINT message, WPARAM
     return 42;
 }
 
+static int __cdecl TestOriginalMapMoveKey(int x, int y, int mx, int my, int *cursor_direction) {
+    if (mx == x && my == y - 64) return 0;
+    REQUIRE(x == 100 && y == 200 && mx == 300 && my == 400);
+    *cursor_direction = 2;
+    if (g_test_keys[VK_RBUTTON] < 0) return VK_RIGHT;
+    for (int key = VK_DOWN; key >= VK_PRIOR; --key)
+        if (g_test_keys[key] < 0) return key;
+    return 0;
+}
+
+static void CheckMapMoveKey(int expected) {
+    int direction = -1;
+    REQUIRE(RuntimeMapMoveKey(100, 200, 300, 400, &direction) == expected);
+    REQUIRE(direction == 2);
+}
+
+static void TestMapMovement(void) {
+    static const struct { int vertical, horizontal, diagonal; } pairs[] = {
+        {VK_UP, VK_LEFT, VK_HOME}, {VK_UP, VK_RIGHT, VK_PRIOR},
+        {VK_DOWN, VK_LEFT, VK_END}, {VK_DOWN, VK_RIGHT, VK_NEXT},
+    };
+    g_original_map_move_key = TestOriginalMapMoveKey;
+    for (size_t i = 0; i < _countof(pairs); ++i) {
+        int vertical = pairs[i].vertical, horizontal = pairs[i].horizontal, diagonal = pairs[i].diagonal;
+        g_test_keys[diagonal] = INT16_MIN;
+        CheckMapMoveKey(diagonal);
+        g_test_keys[diagonal] = 0;
+        g_test_keys[vertical] = INT16_MIN;
+        CheckMapMoveKey(vertical);
+        g_test_keys[horizontal] = INT16_MIN;
+        CheckMapMoveKey(diagonal);
+        CheckMapMoveKey(diagonal);  /* Held across consecutive polls. */
+        int direction = -1;
+        REQUIRE(RuntimeMapMoveKey(100, 200, 100, 136, &direction) == 0 && direction == -1);
+        g_test_keys[VK_RBUTTON] = INT16_MIN;
+        CheckMapMoveKey(VK_RIGHT);
+        g_test_keys[VK_RBUTTON] = 0;
+        g_test_keys[vertical] = 0;
+        CheckMapMoveKey(horizontal);
+        g_test_keys[vertical] = INT16_MIN;
+        CheckMapMoveKey(diagonal);
+        g_test_keys[horizontal] = g_test_keys[vertical] = 0;
+        CheckMapMoveKey(0);
+    }
+    g_test_keys[VK_LEFT] = g_test_keys[VK_RIGHT] = INT16_MIN;
+    CheckMapMoveKey(VK_RIGHT);
+    g_test_keys[VK_UP] = INT16_MIN;
+    CheckMapMoveKey(VK_RIGHT);
+    g_test_keys[VK_DOWN] = INT16_MIN;
+    CheckMapMoveKey(VK_DOWN);
+    memset(g_test_keys, 0, sizeof(g_test_keys));
+}
+
 static void TestEncounterRates(void) {
     enum { ENABLED = ENCOUNTER_MAP_ENABLED_OFFSET / sizeof(uint32_t) };
     uint32_t map[ENABLED + 1] = {0};
     g_display_mode = CASTLE_WINDOWED;
     g_dynamic_encounter_rate = true;
-    g_test_ctrl_state = INT16_MIN;
+    g_test_keys[VK_CONTROL] = INT16_MIN;
     map[ENABLED] = 300;
     TestEncounterInit(1);
     ApplyEncounterInitialRate((uintptr_t)map);
@@ -2304,18 +2354,18 @@ static void TestEncounterRates(void) {
     REQUIRE(!g_test_globals.threshold && !g_test_globals.progress);
     RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F10, 0);
     g_dynamic_encounter_rate = false;
-    g_test_ctrl_state = 0;
+    g_test_keys[VK_CONTROL] = 0;
 }
 
 static void TestWindowHotkeys(void) {
-    g_test_ctrl_state = INT16_MIN;
+    g_test_keys[VK_CONTROL] = INT16_MIN;
     g_dynamic_encounter_rate = false;
     g_encounter_index = DEFAULT_ENCOUNTER_INDEX;
     g_original_window_proc = TestOriginalWindowProc;
     g_test_wndproc_calls = 0;
     REQUIRE(RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F11, 0) == 42);
     REQUIRE(g_test_wndproc_calls == 1 && GetEncounterRate() == 100);
-    g_test_ctrl_state = 0;
+    g_test_keys[VK_CONTROL] = 0;
     g_display_mode = CASTLE_FULLSCREEN;
     g_scale4 = 8;
     REQUIRE(RuntimeWindowProcedure(NULL, WM_SYSKEYUP, VK_RETURN, 0) == 0);
@@ -2990,6 +3040,7 @@ int main(void) {
     TestWindowedPresentation();
     TestBorderless();
     TestWindowClassAtom();
+    TestMapMovement();
     TestEncounterRates();
     TestWindowHotkeys();
     TestFullscreenBackgroundErase();
