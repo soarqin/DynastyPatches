@@ -94,6 +94,7 @@ static GetCursorPosFn g_original_get_cursor_pos;
 static SetCursorPosFn g_original_set_cursor_pos;
 static CreateWindowExAFn g_original_create_window_ex_a;
 static int (__cdecl *g_original_map_move_key)(int, int, int, int, int *);
+static void (__fastcall *g_original_shop_update)(void *);
 static uint32_t g_scale4 = 4;
 uint32_t g_experience_multiplier = 1;
 uint32_t g_money_multiplier = 1;
@@ -717,6 +718,56 @@ static bool InstallMapMoveKeyHook(void) {
     };
     return InstallGameHook(MAP_MOVE_KEY_FUNCTION_ADDRESS, expected, sizeof(expected),
                            HOOK_ADDRESS(RuntimeMapMoveKey), (LPVOID *)&g_original_map_move_key);
+}
+
+static bool ShopListActive(const uint8_t *shop) {
+    if (!shop[UI_OBJECT_VISIBLE_OFFSET] || *(const int32_t *)(shop + SHOP_ANIMATION_OFFSET))
+        return false;
+    const uint8_t *quantity = *(const uint8_t *const *)(shop + SHOP_QUANTITY_OFFSET);
+    return !quantity[UI_OBJECT_VISIBLE_OFFSET] &&
+           !*(const int32_t *)(quantity + SHOP_QUANTITY_ANIMATION_OFFSET);
+}
+
+static bool ShopDescriptionHidden(const uint8_t *shop) {
+    const uint8_t *description = *(const uint8_t *const *)(shop + SHOP_DESCRIPTION_OFFSET);
+    return !*(const int32_t *)(description + SHOP_DESCRIPTION_ANIMATION_OFFSET) &&
+           *(const int32_t *)(description + UI_OBJECT_Y_OFFSET) ==
+           *(const int32_t *)(description + SHOP_DESCRIPTION_HIDDEN_Y_OFFSET);
+}
+
+static void __fastcall RuntimeShopUpdate(void *object) {
+    static bool escape_held, right_held;
+    bool escape = GetKeyState(VK_ESCAPE) < 0;
+    bool pressed = escape && !escape_held;
+    escape_held = escape;
+
+    /* Let the shop handle item clicks first. Its final animation frame frees the shop. */
+    g_original_shop_update(object);
+    if (*(void *const *)ORDINARY_MENU_OBJECT_ADDRESS != object || !ShopListActive(object)) {
+        right_held = false;
+        return;
+    }
+
+    bool right = GetKeyState(VK_RBUTTON) < 0;
+    bool clicked = right_held && !right;
+    right_held = right;
+    if (pressed || (clicked && ShopDescriptionHidden(object))) {
+        typedef int (__fastcall *ShopExitFn)(void *);
+        ((ShopExitFn)SHOP_EXIT_FUNCTION_ADDRESS)(object);
+    }
+}
+
+static bool InstallShopExitHook(void) {
+    static const uint8_t update[] = {0x83, 0xEC, 0x1C, 0x53, 0x55, 0x56, 0x8B, 0xF1};
+    static const uint8_t exit_call[] = {0xE8, 0xEC, 0x0F, 0x00, 0x00};
+    static const uint8_t exit_entry[] = {0x8B, 0x81, 0xEC, 0x05, 0x00, 0x00, 0x85, 0xC0, 0x74, 0x05};
+    if (memcmp((const void *)SHOP_EXIT_CALL_ADDRESS, exit_call, sizeof(exit_call)) ||
+        memcmp((const void *)SHOP_EXIT_FUNCTION_ADDRESS, exit_entry, sizeof(exit_entry))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    return InstallGameHook(SHOP_UPDATE_FUNCTION_ADDRESS, update, sizeof(update),
+                           HOOK_ADDRESS(RuntimeShopUpdate), (LPVOID *)&g_original_shop_update);
 }
 
 /* The scene destructor can also run with the original 640x480 renderer. */
@@ -2238,6 +2289,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     g_frame_pacing = LoadIniBool(ini, L"Patches", L"FramePacing60", true);
     if (MH_Initialize() != MH_OK) return 243;
     if (!InstallMapMoveKeyHook()) return 240;
+    if (!InstallShopExitHook()) return 239;
     if (LoadIniBool(ini, L"Patches", L"OriginalFixes", true) && !InstallOriginalFixes(mod300)) return 248;
     if (*ini && GetPrivateProfileIntW(L"Patches", L"MaxLoot", ROLL_DEFAULT, ini) == ROLL_MINIMUM &&
         !InstallLootFilter()) return 254;

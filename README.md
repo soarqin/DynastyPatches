@@ -31,7 +31,7 @@ cmake --build build --config Release
 输出文件位于 `build/bin/Release/`（或对应配置目录）：
 
 - `CastlePatches.exe`：Castle 补丁启动器。
-- `CastleRuntime.dll` 是游戏进程内的 32 位运行时模块。即使关闭所有可选补丁，启动器也会加载它以支持斜向移动。
+- `CastleRuntime.dll` 是游戏进程内的 32 位运行时模块。即使关闭所有可选补丁，启动器也会加载它以支持斜向移动和商铺快捷退出。
 
 - `SwordmanPatches.exe`：Swordman 补丁启动器。
 - `SwordmanRuntime.dll`：目标游戏进程内的 32 位运行时模块。
@@ -72,6 +72,8 @@ SwordmanPatches 的版本由 `cmake/SwordmanPatchesVersion.cmake` 管理，变�
 将 `CastlePatches.exe` 与 `CastleRuntime.dll` 放在同一目录，启动后选择需要的补丁并点击启动按钮。启动器先在当前目录查找 `RPG.exe` 和 `RPG2.exe`，再按相同顺序查找 `exe` 子目录，最后检查 `Castle/exe/RPG.exe`。点击底部游戏路径可以切换版本。
 
 **地图斜向移动**每次启动时自动启用。按住 `↑ + ←`、`↑ + →`、`↓ + ←`、`↓ + →`，分别等同于按住小键盘的 `Home`、`Page Up`、`End`、`Page Down`。松开其中一个键后，角色沿剩下的方向直行。按住鼠标右键时仍按鼠标指向移动。
+
+**商铺快捷退出**每次启动时自动启用。在采买界面按 `Esc` 或右键点击物品以外的区域即可退出。右键点击商品或背包物品仍会显示说明，再点右键可收起说明。买卖数量框打开时，先确认或取消交易，再退出商铺。
 
 支持原版和 `2in1_nocd`、`3in1_nocd`、`5in1_nocd` 三种补丁版。启动时以界面选项为准。关闭「免 CD」「随时存档」或将成长、掉宝设为「默认」后，即使 `RPG.exe` 已内置对应补丁，本次游戏也会恢复原版规则。关闭「修复原版游戏 Bug」会同时撤销内置的战后绝学和菜单抗性修复。磁盘上的 `RPG.exe` 保持不变。
 

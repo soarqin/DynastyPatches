@@ -101,6 +101,9 @@ static void __fastcall TestFinishSummon(void *actor);
 #undef SUMMON_FINISH_ADDRESS
 #define MISC_INFO_ADDRESS ((uintptr_t)&test_misc_info)
 #define SUMMON_FINISH_ADDRESS ((uintptr_t)TestFinishSummon)
+static int __fastcall TestShopExit(void *shop);
+#undef SHOP_EXIT_FUNCTION_ADDRESS
+#define SHOP_EXIT_FUNCTION_ADDRESS ((uintptr_t)TestShopExit)
 
 static DWORD g_test_tick;
 static int64_t g_test_counter;
@@ -2489,6 +2492,84 @@ static int __fastcall TakeConfirmation(void *dialog) {
     return result;
 }
 
+static int shop_exits;
+static bool show_item_description;
+
+static int __fastcall TestShopExit(void *shop) {
+    REQUIRE((uintptr_t)shop == g_test_globals.ordinary_menu);
+    ++shop_exits;
+    *(int32_t *)((uint8_t *)shop + SHOP_ANIMATION_OFFSET) = 2;
+    return 2;
+}
+
+static void __fastcall TestShopUpdate(void *shop) {
+    if (show_item_description) {
+        uint8_t *description = *(uint8_t **)((uint8_t *)shop + SHOP_DESCRIPTION_OFFSET);
+        *(int32_t *)(description + SHOP_DESCRIPTION_ANIMATION_OFFSET) = 1;
+        show_item_description = false;
+    }
+}
+
+static void TestShopShortcuts(void) {
+    uint8_t shop[0x5F0] = {0}, quantity[0x5E0] = {0}, description[0x59C] = {0};
+    int32_t *animation = (int32_t *)(shop + SHOP_ANIMATION_OFFSET);
+    g_original_shop_update = TestShopUpdate;
+    g_test_globals.ordinary_menu = (uintptr_t)shop;
+    shop[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    SetTestPointer(shop, SHOP_QUANTITY_OFFSET, quantity);
+    SetTestPointer(shop, SHOP_DESCRIPTION_OFFSET, description);
+    *(int32_t *)(description + SHOP_DESCRIPTION_HIDDEN_Y_OFFSET) = 620;
+    *(int32_t *)(description + UI_OBJECT_Y_OFFSET) = 620;
+    shop_exits = 0;
+
+    /* The shop opens the description on release, before we decide whether to exit. */
+    g_test_keys[VK_RBUTTON] = INT16_MIN;
+    RuntimeShopUpdate(shop);
+    REQUIRE(!shop_exits);
+    show_item_description = true;
+    g_test_keys[VK_RBUTTON] = 0;
+    RuntimeShopUpdate(shop);
+    REQUIRE(!show_item_description && !shop_exits);
+    *(int32_t *)(description + SHOP_DESCRIPTION_ANIMATION_OFFSET) = 0;
+    *(int32_t *)(description + UI_OBJECT_Y_OFFSET) = 354;
+    g_test_keys[VK_RBUTTON] = INT16_MIN;
+    RuntimeShopUpdate(shop);
+    g_test_keys[VK_RBUTTON] = 0;
+    RuntimeShopUpdate(shop);
+    REQUIRE(!shop_exits);
+
+    *(int32_t *)(description + UI_OBJECT_Y_OFFSET) = 620;
+    g_test_keys[VK_RBUTTON] = INT16_MIN;
+    RuntimeShopUpdate(shop);
+    RuntimeShopUpdate(shop);
+    REQUIRE(!shop_exits);
+    g_test_keys[VK_RBUTTON] = 0;
+    RuntimeShopUpdate(shop);
+    REQUIRE(shop_exits == 1 && *animation == 2);
+    g_test_keys[VK_ESCAPE] = INT16_MIN;
+    RuntimeShopUpdate(shop);
+    g_test_keys[VK_ESCAPE] = 0;
+    RuntimeShopUpdate(shop);
+    REQUIRE(shop_exits == 1);
+
+    *animation = 0;
+    quantity[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    g_test_keys[VK_ESCAPE] = g_test_keys[VK_RBUTTON] = INT16_MIN;
+    RuntimeShopUpdate(shop);
+    quantity[UI_OBJECT_VISIBLE_OFFSET] = 0;
+    g_test_keys[VK_RBUTTON] = 0;
+    RuntimeShopUpdate(shop);
+    REQUIRE(shop_exits == 1);
+    g_test_keys[VK_ESCAPE] = 0;
+    RuntimeShopUpdate(shop);
+    g_test_keys[VK_ESCAPE] = INT16_MIN;
+    RuntimeShopUpdate(shop);
+    REQUIRE(shop_exits == 2 && *animation == 2);
+    g_test_keys[VK_ESCAPE] = 0;
+    g_test_globals.ordinary_menu = 0;
+    RuntimeShopUpdate(shop);
+}
+
 static void TestShopConfirmation(void) {
     int32_t dialog[0x5E0 / 4] = {0}, quantity[0x48 / 4] = {0}, bag[0x5DE8 / 4] = {0};
     uint8_t state[0x180] = {0};
@@ -3006,6 +3087,7 @@ int main(void) {
     TestLootFilter();
     TestModAndOriginalFixes();
     TestShopConfirmation();
+    TestShopShortcuts();
     TestFieldSpell();
     TestPartyFixes();
     TestBattleEffectExpiry();
