@@ -17,6 +17,10 @@ typedef struct {
     void (*format_label)(uint32_t ini_value, wchar_t *text, size_t capacity);
 } LauncherRange;
 
+static inline uint32_t LauncherIniValue(const LauncherRange *range, uint32_t value) {
+    return range && range->ini_values ? range->ini_values[value - range->first] : value;
+}
+
 typedef struct LauncherOption {
     int page;
     const wchar_t *label;

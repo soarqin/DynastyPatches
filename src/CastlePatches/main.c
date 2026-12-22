@@ -10,6 +10,7 @@
 #include "runtime_loader_stub_blob.h"
 #include "castle_version.h"
 #include "patch_sites.h"
+#include "roll_mode.h"
 #include "window_scale.h"
 
 #ifndef _countof
@@ -20,13 +21,13 @@ enum { BASIC, RULES, DISPLAY };
 enum {
     ID_NO_CD, ID_ANYWHERE_SAVE, ID_ORIGINAL_FIXES, ID_BATTLE_SPEED_FIX,
     ID_SUMMON_PROFICIENCY, ID_SUMMON_HEAL,
-    ID_MAX_GROWTH, ID_MAX_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE,
+    ID_GROWTH, ID_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE,
     ID_DISPLAY_MODE, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN, ID_SHADER
 };
 
 static const LauncherPage pages[] = {
     {L"基础补丁", L"补丁只影响本次游戏。「300 块」MOD 自带的修复始终保留。"},
-    {L"成长与遇敌", L"动态遇敌率热键：Ctrl+F10 恢复 100%，Ctrl+F11 降低，Ctrl+F12 提高。"},
+    {L"功能性补丁", L"动态遇敌率热键：Ctrl+F10 恢复 100%，Ctrl+F11 降低，Ctrl+F12 提高。"},
     {L"画面设置", L"窗口化全屏使用屏幕分辨率，画面等比居中，空白处补黑边。"},
 };
 
@@ -42,6 +43,12 @@ static const LauncherRange scale_range = {
     .last = _countof(scale_ini_values) - 1, .ini_values = scale_ini_values, .format_label = FormatScale,
 };
 static const LauncherRange multiplier_range = {1, 10, NULL};
+enum { CHOICE_LOW, CHOICE_DEFAULT, CHOICE_HIGH };
+static const uint32_t roll_ini_values[] = {ROLL_MINIMUM, ROLL_DEFAULT, ROLL_MAXIMUM};
+static const wchar_t *const growth_labels[] = {L"最小成长", L"默认", L"最大成长"};
+static const wchar_t *const loot_labels[] = {L"无掉宝（保留必掉和剧情材料）", L"默认", L"最大掉宝"};
+static const LauncherRange growth_range = {CHOICE_LOW, CHOICE_HIGH, growth_labels, roll_ini_values};
+static const LauncherRange loot_range = {CHOICE_LOW, CHOICE_HIGH, loot_labels, roll_ini_values};
 
 static LauncherOption settings[] = {
     [ID_NO_CD] = {BASIC, L"免 CD", L"Patches", L"NoCd", 1},
@@ -51,8 +58,8 @@ static LauncherOption settings[] = {
     [ID_BATTLE_SPEED_FIX] = {BASIC, L"战斗行动速度按当前迅捷计算（降低难度）", L"Patches", L"BattleSpeedFix", .runtime_ini = true},
     [ID_SUMMON_PROFICIENCY] = {BASIC, L"施放召唤术时即增加熟练度（降低难度）", L"Patches", L"SummonProficiency", .runtime_ini = true},
     [ID_SUMMON_HEAL] = {BASIC, L"天护灵烨无视鬼唳天幕和逆阙（降低难度）", L"Patches", L"SummonHeal", .runtime_ini = true},
-    [ID_MAX_GROWTH] = {RULES, L"最大成长", L"Patches", L"MaxGrowth", .runtime_ini = true},
-    [ID_MAX_LOOT] = {RULES, L"最大掉宝", L"Patches", L"MaxLoot"},
+    [ID_GROWTH] = {RULES, L"角色成长", L"Patches", L"MaxGrowth", CHOICE_DEFAULT, &growth_range, .runtime_ini = true},
+    [ID_LOOT] = {RULES, L"战后掉宝", L"Patches", L"MaxLoot", CHOICE_DEFAULT, &loot_range, .runtime_ini = true},
     [ID_EXP_MULTIPLIER] = {RULES, L"经验倍率", L"Patches", L"ExperienceMultiplier", 1, &multiplier_range, .runtime_ini = true},
     [ID_MONEY_MULTIPLIER] = {RULES, L"金钱倍率", L"Patches", L"MoneyMultiplier", 1, &multiplier_range, .runtime_ini = true},
     [ID_DYNAMIC_ENCOUNTER_RATE] = {RULES, L"动态调整遇敌率", L"Patches", L"DynamicEncounterRate", .runtime_ini = true},
@@ -97,30 +104,28 @@ static const PatchSite kAnywhereSaveSites[] = {
     PATCH_SITE(ANYWHERE_SAVE_ADDRESS, kAnywhereSaveExpected, kAnywhereSaveReplacement),
 };
 
-static const uint8_t kMaxLootExpected[] = {0x99, 0xB9, 0x64, 0x00, 0x00, 0x00, 0xF7, 0xF9};
-static const uint8_t kMaxLootReplacement[] = {0x99, 0xBA, 0x01, 0x00, 0x00, 0x00, 0x90, 0x90};
-static const PatchSite kMaxLootSites[] = {
-    PATCH_SITE(MAX_LOOT_ADDRESS, kMaxLootExpected, kMaxLootReplacement),
+/* Static replacements are assembled in roll_patches.asm. */
+extern const uint8_t MaxLoot[], MaxHpGrowth[], MinHpGrowth[];
+extern const uint8_t MaxMpGrowth[], MinMpGrowth[], MaxStatGrowth[], MinStatGrowth[];
+static const PatchSite kLootSites[] = {
+    PATCH_SITE(LOOT_ROLL_ADDRESS, kLootExpected, MaxLoot),
 };
 
-static const uint8_t kMaxGrowth1Expected[] = {0x99, 0xB9, 0x03, 0x00, 0x00, 0x00, 0xF7, 0xF9};
-static const uint8_t kMaxGrowth1Replacement[] = {0x99, 0xBA, 0x02, 0x00, 0x00, 0x00, 0x90, 0x90};
-static const uint8_t kMaxGrowth2Expected[] = {0x99, 0xB9, 0x03, 0x00, 0x00, 0x00, 0x6A, 0x00, 0xF7, 0xF9};
-static const uint8_t kMaxGrowth2Replacement[] = {0x99, 0xBA, 0x02, 0x00, 0x00, 0x00, 0x6A, 0x00, 0x90, 0x90};
-static const uint8_t kMaxGrowth3Expected[] = {0xF7, 0xFE, 0x8B, 0xC2, 0x03, 0xC7};
-static const uint8_t kMaxGrowth3Replacement[] = {0x8D, 0x44, 0x3E, 0xFF, 0x90, 0x90};
-static const PatchSite kMaxGrowthSites[] = {
-    PATCH_SITE(MAX_GROWTH_1_ADDRESS, kMaxGrowth1Expected, kMaxGrowth1Replacement),
-    PATCH_SITE(MAX_GROWTH_2_ADDRESS, kMaxGrowth2Expected, kMaxGrowth2Replacement),
-    PATCH_SITE(MAX_GROWTH_3_ADDRESS, kMaxGrowth3Expected, kMaxGrowth3Replacement),
+static const uint8_t kHpExpected[] = {0x99, 0xB9, 0x03, 0x00, 0x00, 0x00, 0xF7, 0xF9};
+static const uint8_t kMpExpected[] = {0x99, 0xB9, 0x03, 0x00, 0x00, 0x00, 0x6A, 0x00, 0xF7, 0xF9};
+static const uint8_t kStatExpected[] = {0xF7, 0xFE, 0x8B, 0xC2, 0x03, 0xC7};
+static const PatchSite kGrowthSites[] = {
+    {HP_ROLL_ADDRESS, kHpExpected, MaxHpGrowth, sizeof(kHpExpected), true, MinHpGrowth},
+    {MP_ROLL_ADDRESS, kMpExpected, MaxMpGrowth, sizeof(kMpExpected), true, MinMpGrowth},
+    {STAT_ROLL_ADDRESS, kStatExpected, MaxStatGrowth, sizeof(kStatExpected), true, MinStatGrowth},
 };
 
 static const PatchGroup kPatchGroups[] = {
     {ID_NO_CD, kNoCdSites, _countof(kNoCdSites)},
     {ID_ANYWHERE_SAVE, kAnywhereSaveSites, _countof(kAnywhereSaveSites)},
     {ID_ORIGINAL_FIXES, kOfflineFixSites, _countof(kOfflineFixSites)},
-    {ID_MAX_GROWTH, kMaxGrowthSites, _countof(kMaxGrowthSites)},
-    {ID_MAX_LOOT, kMaxLootSites, _countof(kMaxLootSites)},
+    {ID_GROWTH, kGrowthSites, _countof(kGrowthSites)},
+    {ID_LOOT, kLootSites, _countof(kLootSites)},
 };
 
 /* The mod allows saving on zero, but reserves negative values for unsafe maps.
@@ -138,7 +143,7 @@ static const PatchGroup kModPatchGroups[] = {
     /* The mod already skips the directory check but still requires a CD drive. */
     {ID_NO_CD, kNoCdSites, 1},
     {ID_ANYWHERE_SAVE, kModSaveSites, _countof(kModSaveSites)},
-    {ID_MAX_LOOT, kMaxLootSites, _countof(kMaxLootSites)},
+    {ID_LOOT, kLootSites, _countof(kLootSites)},
 };
 
 static bool WriteProtected(HANDLE process, const PatchSite *site, const uint8_t *bytes) {
@@ -160,13 +165,21 @@ static bool WriteProtected(HANDLE process, const PatchSite *site, const uint8_t 
 
 typedef enum { PATCH_OK, PATCH_SKIPPED, PATCH_FAILED } PatchResult;
 
-static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group, bool enabled) {
-    /* Require a complete original or patched group in either direction. */
-    bool original = true, patched = true;
+static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group, uint32_t value) {
+    if (group->option == ID_LOOT) {
+        uint8_t comparison[sizeof(kLootComparison)];
+        if (!ReadCastleBytes(process, LOOT_ROLL_ADDRESS + sizeof(kLootExpected), comparison, sizeof(comparison)))
+            return PATCH_FAILED;
+        if (memcmp(comparison, kLootComparison, sizeof(comparison))) return PATCH_SKIPPED;
+        /* Undo five-in-one MaxLoot so exempt items still get the original roll. */
+        if (value == ROLL_MINIMUM) value = ROLL_DEFAULT;
+    }
+    /* Require every site in a group to match the same known state. */
+    bool original = true, patched = true, minimum = true;
     for (size_t i = 0; i < group->count; ++i) {
         const PatchSite *site = &group->sites[i];
         uint8_t current[32];
-        if (site->length > sizeof(current)) {
+        if (site->length > sizeof(current) || value > ROLL_MINIMUM || (value == ROLL_MINIMUM && !site->minimum)) {
             SetLastError(ERROR_INVALID_DATA);
             return PATCH_FAILED;
         }
@@ -174,12 +187,16 @@ static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group, bool
             return PATCH_FAILED;
         original = original && memcmp(current, site->expected, site->length) == 0;
         patched = patched && site->accept_patched && memcmp(current, site->replacement, site->length) == 0;
-        if (!original && !patched) return PATCH_SKIPPED;
+        minimum = minimum && site->minimum && memcmp(current, site->minimum, site->length) == 0;
+        if (!original && !patched && !minimum) return PATCH_SKIPPED;
     }
-    if (enabled ? patched : original) return PATCH_OK;
+    if ((value == 0 && original) || (value == 1 && patched) || (value == ROLL_MINIMUM && minimum))
+        return PATCH_OK;
     for (size_t i = 0; i < group->count; ++i) {
         const PatchSite *site = &group->sites[i];
-        if (!WriteProtected(process, site, enabled ? site->replacement : site->expected)) return PATCH_FAILED;
+        const uint8_t *target = value ? site->replacement : site->expected;
+        if (value == ROLL_MINIMUM) target = site->minimum;
+        if (!WriteProtected(process, site, target)) return PATCH_FAILED;
     }
     return PATCH_OK;
 }
@@ -301,7 +318,8 @@ static bool InjectRuntimeDll(HANDLE process, DWORD *start_result) {
 
 static bool NeedsRuntime(bool mod300) {
     for (size_t i = 0; i < _countof(settings); ++i) {
-        if (!mod300 && i == ID_MAX_GROWTH) continue;
+        if (!mod300 && i == ID_GROWTH) continue;
+        if (i == ID_LOOT && settings[i].value != CHOICE_LOW) continue;
         if (mod300 && (i == ID_BATTLE_SPEED_FIX || i == ID_SUMMON_PROFICIENCY || i == ID_SUMMON_HEAL))
             continue;
         const LauncherOption *option = &settings[i];
@@ -337,9 +355,10 @@ static void Launch(HWND owner, const wchar_t *path) {
         const PatchGroup *group = &groups[i];
         const LauncherOption *option = &settings[group->option];
         /* When enabled, CastleRuntime validates and installs all original fixes together. */
-        bool enabled = option->value != 0;
+        uint32_t value = LauncherIniValue(option->range, option->value);
+        bool enabled = value != 0;
         if (group->option == ID_ORIGINAL_FIXES && enabled) continue;
-        PatchResult result = ApplyPatchGroup(process_info.hProcess, group, enabled);
+        PatchResult result = ApplyPatchGroup(process_info.hProcess, group, value);
         if (result == PATCH_FAILED) {
             error = GetLastError();
             swprintf_s(action, _countof(action), L"%ls「%ls」补丁", enabled ? L"应用" : L"还原", option->label);

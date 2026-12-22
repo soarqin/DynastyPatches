@@ -7,7 +7,7 @@
     fprintf(stderr, "line %d: %s\n", __LINE__, #expr); exit(1); \
 } } while (0)
 
-enum Scenario { NORMAL, MIXED, UNKNOWN, UNKNOWN_FIX, READ_ERROR, SHORT_READ,
+enum Scenario { NORMAL, MIXED, UNKNOWN, UNKNOWN_FIX, UNKNOWN_LOOT_COMPARISON, READ_ERROR, SHORT_READ,
                 WRITE_ERROR, SHORT_WRITE, RESTORE_ERROR, FLUSH_ERROR, MISSING_DLL };
 static struct {
     enum Scenario scenario;
@@ -36,10 +36,11 @@ static BOOL FlushSite(void) {
 #include "../main.c"
 
 enum {
-    GROWTH = 1u << ID_MAX_GROWTH,
+    GROWTH = 1u << ID_GROWTH,
+    LOOT = 1u << ID_LOOT,
     TWO_IN_ONE = (1u << ID_NO_CD) | (1u << ID_ORIGINAL_FIXES),
     THREE_IN_ONE = TWO_IN_ONE | (1u << ID_ANYWHERE_SAVE),
-    FIVE_IN_ONE = THREE_IN_ONE | GROWTH | (1u << ID_MAX_LOOT),
+    FIVE_IN_ONE = THREE_IN_ONE | GROWTH | LOOT,
 };
 static unsigned reads[_countof(settings)], writes[_countof(settings)];
 static CastleVersion version;
@@ -58,9 +59,9 @@ void LauncherShowError(HWND owner, const wchar_t *action) {
         CHECK(wcsstr(action, L"识别游戏版本"));
         return;
     }
-    CHECK(wcsstr(action, game.scenario == MISSING_DLL ? L"CastleRuntime.dll" : settings[ID_MAX_GROWTH].label));
+    CHECK(wcsstr(action, game.scenario == MISSING_DLL ? L"CastleRuntime.dll" : settings[ID_GROWTH].label));
     if (game.scenario != MISSING_DLL)
-        CHECK(wcsstr(action, settings[ID_MAX_GROWTH].value ? L"应用" : L"还原"));
+        CHECK(wcsstr(action, settings[ID_GROWTH].value != CHOICE_DEFAULT ? L"应用" : L"还原"));
 }
 
 void LauncherSetStatus(const wchar_t *message) {
@@ -96,6 +97,12 @@ static const PatchGroup *FindGroup(LPCVOID address, SIZE_T size, const unsigned 
 static BOOL ReadSite(HANDLE process, LPCVOID address, LPVOID data, SIZE_T size, SIZE_T *read) {
     (void)process;
     *read = size;
+    if ((uintptr_t)address == LOOT_ROLL_ADDRESS + sizeof(kLootExpected)) {
+        CHECK(size == sizeof(kLootComparison));
+        memcpy(data, kLootComparison, size);
+        if (game.scenario == UNKNOWN_LOOT_COMPARISON) ((uint8_t *)data)[3] ^= 1;
+        return TRUE;
+    }
     if ((uintptr_t)address == MOD300_SECTION_ADDRESS) {
         IMAGE_SECTION_HEADER section = {0};
         CHECK(size == sizeof(section));
@@ -124,7 +131,7 @@ static BOOL ReadSite(HANDLE process, LPCVOID address, LPVOID data, SIZE_T size, 
     int option = group->option;
     unsigned index = reads[option]++;
     const PatchSite *site = &group->sites[index];
-    enum Scenario fault = option == ID_MAX_GROWTH ? game.scenario : NORMAL;
+    enum Scenario fault = option == ID_GROWTH ? game.scenario : NORMAL;
     if (fault == READ_ERROR) {
         SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
@@ -145,9 +152,15 @@ static BOOL WriteSite(HANDLE process, LPVOID address, LPCVOID data, SIZE_T size,
     int option = group->option;
     CHECK(reads[option] == group->count);
     const PatchSite *site = &group->sites[writes[option]++];
-    bool enabled = settings[option].value != 0;
-    CHECK(enabled != ((game.installed & (1u << option)) != 0));
-    CHECK(!memcmp(data, enabled ? site->replacement : site->expected, size));
+    const uint8_t *expected = settings[option].value ? site->replacement : site->expected;
+    if (option == ID_GROWTH) {
+        const uint8_t *choices[] = {site->minimum, site->expected, site->replacement};
+        expected = choices[settings[option].value];
+    } else if (option == ID_LOOT) {
+        expected = settings[option].value == CHOICE_HIGH ? site->replacement : site->expected;
+    }
+    CHECK(expected != ((game.installed & (1u << option)) ? site->replacement : site->expected));
+    CHECK(expected && !memcmp(data, expected, size));
     if (game.scenario == WRITE_ERROR && writes[option] == 2) {
         SetLastError(ERROR_WRITE_FAULT);
         return FALSE;
@@ -180,16 +193,18 @@ static void CheckLaunch(unsigned installed, enum Scenario scenario, DWORD error,
     CHECK(total == expected_writes && game.restores == expected_writes);
     CHECK(game.stops == (error != 0) && game.resumes == (error == 0));
     CHECK((*game.status != 0) == (error == 0));
-    CHECK((wcsstr(game.status, L"最大成长") != NULL) == (scenario == MIXED || scenario == UNKNOWN));
+    CHECK((wcsstr(game.status, settings[ID_GROWTH].label) != NULL) == (scenario == MIXED || scenario == UNKNOWN));
+    CHECK((wcsstr(game.status, settings[ID_LOOT].label) != NULL) == (scenario == UNKNOWN_LOOT_COMPARISON));
     CHECK((wcsstr(game.status, settings[ID_ORIGINAL_FIXES].label) != NULL) == (scenario == UNKNOWN_FIX));
 }
 
-static void CheckGrowth(bool enabled) {
-    unsigned installed = enabled ? 0 : GROWTH;
-    settings[ID_MAX_GROWTH].value = enabled;
+static void CheckGrowth(unsigned choice) {
+    unsigned installed = choice == CHOICE_HIGH ? 0 : GROWTH;
+    settings[ID_GROWTH].value = choice;
     CHECK(!NeedsRuntime(false));
+    CHECK(NeedsRuntime(true) == (choice != CHOICE_DEFAULT));
     CheckLaunch(installed, NORMAL, 0, 3);
-    CheckLaunch(installed ^ GROWTH, NORMAL, 0, 0);
+    CheckLaunch(installed ^ GROWTH, NORMAL, 0, choice == CHOICE_LOW ? 3 : 0);
     CheckLaunch(installed, MIXED, 0, 0);
     CheckLaunch(installed, UNKNOWN, 0, 0);
     CheckLaunch(installed, READ_ERROR, ERROR_ACCESS_DENIED, 0);
@@ -200,10 +215,22 @@ static void CheckGrowth(bool enabled) {
     CheckLaunch(installed, FLUSH_ERROR, ERROR_GEN_FAILURE, 1);
 }
 
+static void CheckRollOptions(void) {
+    const uint32_t stored[] = {2, 0, 1};
+    for (int id = ID_GROWTH; id <= ID_LOOT; ++id) {
+        const LauncherOption *option = &settings[id];
+        CHECK(option->value == CHOICE_DEFAULT && option->range->last == CHOICE_HIGH);
+        for (unsigned i = 0; i < _countof(stored); ++i)
+            CHECK(LauncherIniValue(option->range, i) == stored[i]);
+    }
+    CHECK(settings[ID_LOOT].runtime_ini);
+}
+
 int main(void) {
     for (size_t i = 0; i < _countof(settings); ++i) settings[i].value = settings[i].default_value;
     /* Fresh installs and Reset must load the runtime without any balance opt-ins. */
     CHECK(settings[ID_ORIGINAL_FIXES].value == 1);
+    CheckRollOptions();
     CHECK(!settings[ID_BATTLE_SPEED_FIX].value && !settings[ID_SUMMON_PROFICIENCY].value &&
           !settings[ID_SUMMON_HEAL].value);
     CHECK(NeedsRuntime(false) && NeedsRuntime(true));
@@ -225,8 +252,21 @@ int main(void) {
     /* A mismatch at the last resistance site must leave both offline fixes untouched. */
     CheckLaunch(FIVE_IN_ONE, UNKNOWN_FIX, 0, 7);
     CHECK(writes[ID_ORIGINAL_FIXES] == 0);
-    CheckGrowth(true);
-    CheckGrowth(false);
+    CheckGrowth(CHOICE_HIGH);
+    CheckGrowth(CHOICE_LOW);
+    settings[ID_LOOT].value = CHOICE_LOW;
+    CHECK(NeedsRuntime(false));
+    CheckLaunch(0, MISSING_DLL, ERROR_FILE_NOT_FOUND, 3);
+    CHECK(writes[ID_LOOT] == 0);
+    CheckLaunch(FIVE_IN_ONE, MISSING_DLL, ERROR_FILE_NOT_FOUND, 14);
+    CHECK(writes[ID_LOOT] == 1);
+    settings[ID_LOOT].value = CHOICE_HIGH;
+    CHECK(!NeedsRuntime(false));
+    CheckLaunch(0, UNKNOWN_LOOT_COMPARISON, 0, 3);
+    CHECK(writes[ID_LOOT] == 0);
+    CheckLaunch(LOOT, NORMAL, 0, 3);
+    settings[ID_LOOT].value = CHOICE_DEFAULT;
+    CheckGrowth(CHOICE_DEFAULT);
     settings[ID_ORIGINAL_FIXES].value = 1;
     CheckLaunch(TWO_IN_ONE, MISSING_DLL, ERROR_FILE_NOT_FOUND, 2);
     CHECK(reads[ID_ORIGINAL_FIXES] == 0);
@@ -237,15 +277,21 @@ int main(void) {
     const unsigned mod = (1u << ID_ANYWHERE_SAVE) | (1u << ID_ORIGINAL_FIXES);
     for (version = CASTLE_300; version <= CASTLE_300_2; ++version) {
         CheckLaunch(mod, NORMAL, 0, 1);
-        CHECK(!reads[ID_ORIGINAL_FIXES] && !reads[ID_MAX_GROWTH] && writes[ID_ANYWHERE_SAVE] == 1);
+        CHECK(!reads[ID_ORIGINAL_FIXES] && !reads[ID_GROWTH] && writes[ID_ANYWHERE_SAVE] == 1);
         CHECK(wcsstr(game.status, version == CASTLE_300 ? L"普通版" : L"高难度版"));
         settings[ID_BATTLE_SPEED_FIX].value = settings[ID_SUMMON_PROFICIENCY].value = settings[ID_SUMMON_HEAL].value = 1;
         settings[ID_NO_CD].value = settings[ID_ANYWHERE_SAVE].value = 1;
         CheckLaunch(mod, NORMAL, 0, 1);
         CHECK(writes[ID_NO_CD] == 1 && !writes[ID_ANYWHERE_SAVE]);
-        settings[ID_MAX_GROWTH].value = 1;
+        settings[ID_LOOT].value = CHOICE_LOW;
         CheckLaunch(mod, MISSING_DLL, ERROR_FILE_NOT_FOUND, 1);
-        settings[ID_MAX_GROWTH].value = 0;
+        CHECK(writes[ID_LOOT] == 0);
+        settings[ID_GROWTH].value = CHOICE_LOW;
+        CheckLaunch(mod, MISSING_DLL, ERROR_FILE_NOT_FOUND, 1);
+        settings[ID_LOOT].value = CHOICE_DEFAULT;
+        settings[ID_GROWTH].value = CHOICE_HIGH;
+        CheckLaunch(mod, MISSING_DLL, ERROR_FILE_NOT_FOUND, 1);
+        settings[ID_GROWTH].value = CHOICE_DEFAULT;
         settings[ID_ORIGINAL_FIXES].value = 1;
         CheckLaunch(mod, MISSING_DLL, ERROR_FILE_NOT_FOUND, 1);
         CHECK(!reads[ID_ORIGINAL_FIXES]);

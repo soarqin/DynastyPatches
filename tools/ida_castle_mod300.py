@@ -57,6 +57,8 @@ def inspect(directory):
         (0x439428, 0x439430), (0x42010C, 0x420113),
         (0x42C48F, 0x42C4BF), (0x41F3E2, 0x41F404),
         (0x443853, 0x44385B), (0x986E02, 0x986E76),
+        (0x42450C, 0x424520), (0x4439EB, 0x443A2F), (0x443A90, 0x443AB2),
+        (0x443BB4, 0x443BC6), (0x443BED, 0x443C04),
     ):
         for ea in idautils.Heads(start, end):
             if idc.print_insn_mnem(ea) == "nop":
@@ -68,6 +70,19 @@ def inspect(directory):
             original = old[offset:offset + size]
             note = f"  原版同位置 {original.hex(' ')}" if original and original != regular[offset:offset + size] else ""
             print(f"{ea:08X} {idc.generate_disasm_line(ea, 0)}{note}")
+
+    teams = list(records(directory / "multimedia/public/LayoutTeam.ENC", "<127i"))
+    thresholds = Counter()
+    mixed = None
+    for i, row in enumerate(teams):
+        count = min(4, max(0, row[31]))
+        rolls = row[36:36 + count]
+        thresholds.update(rolls)
+        if mixed is None and any(0 < x < 99 for x in rolls) and any(x >= 99 for x in rolls):
+            mixed = (i, row[32:32 + count], rolls)
+    print("队伍记录数", len(teams), "掉落槽数", sum(thresholds.values()), "阈值", thresholds)
+    if mixed:
+        print("混合掉落队伍", mixed[0], "物品", mixed[1], "阈值", mixed[2])
 
     roles = list(records(directory / "multimedia/public/Api.enc", "<848s"))
     print("角色记录数", len(roles), "类型", Counter(struct.unpack_from("<i", r, 4)[0] for r, in roles))

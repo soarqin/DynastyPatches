@@ -7,6 +7,7 @@
 
 #include "../castle_addresses.h"
 #include "../castle_version.h"
+#include "../roll_mode.h"
 #include "../window_scale.h"
 #include "../../display/glsl_shader.h"
 #include "display_mode.h"
@@ -71,12 +72,15 @@ void FullscreenVblankHook(void);
 void ShutdownScenePopHook(void);
 void ExperienceGainHook(void);
 void ModExperienceGainHook(void);
+void LootRollHook(void);
+void *g_original_loot_roll;
 void ModGrowthHpHook(void);
 void ModGrowthMpHook(void);
 void ModGrowthCustomHook(void);
 void ModGrowthTableHook(void);
 void *g_original_mod_experience;
 void *g_original_mod_growth[4];
+uint8_t g_min_mod_growth;
 void ExperienceDisplayHook(void);
 void MoneyGainHook(void);
 void MoneyDisplayHook(void);
@@ -1986,6 +1990,15 @@ static bool InstallModGrowth(void) {
     return InstallGameHooks(hooks, _countof(hooks));
 }
 
+static bool InstallLootFilter(void) {
+    /* Leave unsupported sites alone, as reported by the launcher's group check. */
+    const uint8_t *roll = (const uint8_t *)LOOT_ROLL_ADDRESS;
+    if (memcmp(roll, kLootExpected, sizeof(kLootExpected)) ||
+        memcmp(roll + sizeof(kLootExpected), kLootComparison, sizeof(kLootComparison))) return true;
+    return InstallGameHook(LOOT_ROLL_ADDRESS, kLootExpected, sizeof(kLootExpected),
+                           HOOK_ADDRESS(LootRollHook), &g_original_loot_roll);
+}
+
 static DWORD InstallSettlementHooks(bool mod300) {
     static const uint8_t experience_gain_expected[] = {0x03, 0xC3, 0x89, 0x47, 0x24};
     static const uint8_t mod_limit[] = {0xE8, 0x27, 0x19, 0x54, 0};
@@ -2200,8 +2213,12 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     g_frame_pacing = LoadIniBool(ini, L"Patches", L"FramePacing60", true);
     if (MH_Initialize() != MH_OK) return 243;
     if (LoadIniBool(ini, L"Patches", L"OriginalFixes", true) && !InstallOriginalFixes(mod300)) return 248;
+    if (*ini && GetPrivateProfileIntW(L"Patches", L"MaxLoot", ROLL_DEFAULT, ini) == ROLL_MINIMUM &&
+        !InstallLootFilter()) return 254;
     if (mod300) {
-        if (LoadIniBool(ini, L"Patches", L"MaxGrowth", false) && !InstallModGrowth()) return 251;
+        UINT growth = *ini ? GetPrivateProfileIntW(L"Patches", L"MaxGrowth", ROLL_DEFAULT, ini) : ROLL_DEFAULT;
+        g_min_mod_growth = growth == ROLL_MINIMUM;
+        if ((growth == ROLL_MAXIMUM || g_min_mod_growth) && !InstallModGrowth()) return 251;
     } else {
         if (LoadIniBool(ini, L"Patches", L"BattleSpeedFix", false) && !InstallBattleSpeedFix()) return 249;
         if (LoadIniBool(ini, L"Patches", L"SummonProficiency", false) && !InstallSummonProficiency()) return 252;

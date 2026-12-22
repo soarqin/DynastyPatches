@@ -6,6 +6,7 @@ global _TestDamageText
 global _TestResistanceConfirm
 global _TestModExperience
 global _TestModGrowth
+global _TestLootRoll
 global _TestSummonCast
 
 _TestSummonCast:
@@ -37,9 +38,20 @@ _TestModExperience:
 .resume:
     ret
 
+_TestLootRoll:
+    push esi
+    mov esi, [esp+8]
+    mov eax, [esp+12]
+    mov dword [_g_original_loot_roll], .resume
+    jmp _LootRollHook
+.resume:
+    pop esi
+    ret
+
 _TestModGrowth:
     mov eax, [esp+4]
     mov ecx, [esp+8]
+    mov edx, [esp+12]
     mov dword [_g_original_mod_growth+eax*4], .resume
     jmp [.entry+eax*4]
 .resume:

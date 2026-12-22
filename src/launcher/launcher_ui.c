@@ -40,19 +40,15 @@ static int Px(int logical) {
     return MulDiv(logical, ui.dpi, 96);
 }
 
-static uint32_t IniValue(const LauncherRange *range, uint32_t value) {
-    return range && range->ini_values ? range->ini_values[value - range->first] : value;
-}
-
 static uint32_t SavedValue(const LauncherOption *option) {
     const LauncherRange *range = option->range;
-    uint32_t value = IniValue(range, option->default_value);
+    uint32_t value = LauncherIniValue(range, option->default_value);
     if (ui.ini[0])
         value = GetPrivateProfileIntW(option->section, option->key, (INT)value, ui.ini);
     if (!range) return value != 0;
     if (range->ini_values) {
         for (uint32_t i = range->first; i <= range->last; ++i)
-            if (IniValue(range, i) == value) return i;
+            if (LauncherIniValue(range, i) == value) return i;
         return option->default_value;
     }
     if (value >= range->first && value <= range->last) return value;
@@ -81,7 +77,7 @@ static bool SaveOptions(void) {
                 saved = WriteEncodedIniPath(ui.ini, L"Display", L"Shader", ui.shader_path);
             } else {
                 wchar_t number[16];
-                swprintf_s(number, ARRAYSIZE(number), L"%u", IniValue(option->range, option->value));
+                swprintf_s(number, ARRAYSIZE(number), L"%u", LauncherIniValue(option->range, option->value));
                 saved = WritePrivateProfileStringW(option->section, option->key, number, ui.ini) != FALSE;
             }
         }
@@ -198,7 +194,7 @@ enum { VALUE_CAPACITY = 32 };
 
 static const wchar_t *ValueText(const LauncherRange *range, uint32_t value, wchar_t text[VALUE_CAPACITY]) {
     if (range->labels) return range->labels[value - range->first];
-    if (range->format_label) range->format_label(IniValue(range, value), text, VALUE_CAPACITY);
+    if (range->format_label) range->format_label(LauncherIniValue(range, value), text, VALUE_CAPACITY);
     else swprintf_s(text, VALUE_CAPACITY, L"%u 倍", value);
     return text;
 }

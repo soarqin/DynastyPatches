@@ -10,6 +10,17 @@ configure_file(CastlePatchesVersion.rc.in CastlePatchesVersion.rc @ONLY)
 set(LOADER_STUB_DIR "${CMAKE_CURRENT_BINARY_DIR}/loader_stub")
 dynasty_add_loader_stub(LOADER_STUB_C LOADER_STUB_H "${LOADER_STUB_DIR}")
 
+# The object format follows the launcher, but all patch instructions are x86.
+math(EXPR LAUNCHER_BITS "8 * ${CMAKE_SIZEOF_VOID_P}")
+set(ROLL_PATCHES "${CMAKE_CURRENT_BINARY_DIR}/roll_patches.obj")
+add_custom_command(
+    OUTPUT "${ROLL_PATCHES}"
+    COMMAND "${NASM_EXECUTABLE}" -f win${LAUNCHER_BITS} -o "${ROLL_PATCHES}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/roll_patches.asm"
+    DEPENDS roll_patches.asm
+    VERBATIM
+)
+
 set(CASTLE_LAUNCHER_DEFINITIONS
     "LAUNCHER_VERSION=L\"${PROJECT_VERSION}\"" UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
 )
@@ -22,6 +33,7 @@ add_executable(CastlePatches WIN32
     CastlePatches.rc
     "${CMAKE_CURRENT_BINARY_DIR}/CastlePatchesVersion.rc"
     "${LOADER_STUB_C}"
+    "${ROLL_PATCHES}"
 )
 
 dynasty_add_x86_runtime(CastleRuntime CastleRuntime.dll runtime_x86 RUNTIME_X86_DLL
@@ -48,6 +60,7 @@ dynasty_add_x86_runtime(CastleRuntime CastleRuntime.dll runtime_x86 RUNTIME_X86_
     castle_addresses.h
     castle_version.h
     patch_sites.h
+    roll_mode.h
     window_scale.h
     runtime/runtime_hooks.asm
     runtime/runtime_hook_addresses.inc
@@ -71,7 +84,7 @@ if(BUILD_TESTING)
         add_test(NAME ${target} COMMAND ${target})
     endfunction()
 
-    castle_add_test(CastleLauncherTest tests/launcher_test.c "${LOADER_STUB_C}")
+    castle_add_test(CastleLauncherTest tests/launcher_test.c "${LOADER_STUB_C}" "${ROLL_PATCHES}")
     # The two targets share the generated loader header and source.
     add_dependencies(CastleLauncherTest CastlePatches)
     target_include_directories(CastleLauncherTest PRIVATE "${LOADER_STUB_DIR}")

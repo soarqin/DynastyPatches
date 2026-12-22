@@ -40,7 +40,9 @@ extern _g_original_item_search
 extern _g_original_spell_roll
 extern _g_original_damage_text
 extern _g_original_mod_experience
+extern _g_original_loot_roll
 extern _g_original_mod_growth
+extern _g_min_mod_growth
 extern _g_original_resistance_confirm
 extern _g_original_summon_cast
 extern _FinishCastSummon
@@ -77,6 +79,22 @@ global _BattleDamageTextHook
 
 section .text
 
+; ESI points to the current item ID. Preserve rand() in EAX for story materials.
+; For other slots, 99 % 100 passes only guaranteed drops (threshold >= 99).
+global _LootRollHook
+_LootRollHook:
+    cmp dword [esi], 321         ; 鬼煌幽实
+    je .roll
+    cmp dword [esi], 323         ; 兽魔骨片
+    je .roll
+    cmp dword [esi], 325         ; 死秽魔腑
+    je .roll
+    cmp dword [esi], 326         ; 渊兽畸胎
+    je .roll
+    mov eax, 99
+.roll:
+    jmp [_g_original_loot_roll]
+
 ; The mod returns an individual award in EAX, including zero for capped roles.
 global _ModExperienceGainHook
 _ModExperienceGainHook:
@@ -87,7 +105,11 @@ _ModExperienceGainHook:
 %macro mod_growth 2
 global %1
 %1:
+    xor edx, edx
+    cmp byte [_g_min_mod_growth], 0
+    jne %%resume
     lea edx, [ecx-1]
+%%resume:
     jmp [_g_original_mod_growth + 4 * %2]
 %endmacro
 mod_growth _ModGrowthHpHook, 0

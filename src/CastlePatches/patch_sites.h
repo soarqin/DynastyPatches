@@ -11,6 +11,7 @@ typedef struct PatchSite {
     const uint8_t *replacement;
     uint32_t length;
     bool accept_patched;
+    const uint8_t *minimum; /* Optional third state for growth. */
 } PatchSite;
 
 #define PATCH_SITE(address, original, patched) \

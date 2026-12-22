@@ -2826,8 +2826,37 @@ static void TestPartyFixes(void) {
 
 void TestResistanceConfirm(const void *panel, void *roles);
 int TestModExperience(int award);
-int TestModGrowth(int hook, int range);
+int TestModGrowth(int hook, int range, int roll);
+int TestLootRoll(const int *slot, int random);
 void TestSummonCast(void *actor);
+
+static void TestLootFilter(void) {
+    /* Four IDs followed by four thresholds, as in LayoutTeam.ENC. */
+    static const struct {
+        int slots[8];
+        int passes[4]; /* Number of successful remainders out of 0..99. */
+    } cases[] = {
+        {{321, 322, 323, 324, 40, 40, 40, 20}, {41, 0, 41, 0}}, /* original teams 74 and 80 */
+        {{325, 326, 320, 327, 1, 98, 1, 98}, {2, 99, 0, 0}},
+        {{321, 264, 323, 324, 90, 90, 80, 40}, {91, 0, 81, 0}}, /* original teams 93 and 87 */
+        {{118, 183, 69, 191, 80, 100, 80, 80}, {0, 100, 0, 0}}, /* mod team 48 */
+        {{292, 321, 290, 321, 40, 20, 20, 20}, {0, 21, 0, 21}}, /* mod team 76 */
+        {{322, 324, 325, 326, 99, 100, 0, 100}, {100, 100, 0, 100}},
+    };
+    for (size_t i = 0; i < _countof(cases); ++i) {
+        for (int j = 0; j < 4; ++j) {
+            const int *slot = cases[i].slots + j;
+            int passes = 0;
+            for (int r = 1200; r < 1300; ++r) {
+                int roll = TestLootRoll(slot, r);
+                if (slot[0] == 321 || slot[0] == 323 || slot[0] == 325 || slot[0] == 326)
+                    REQUIRE(roll == r);
+                if (slot[4] > 0 && roll % 100 <= slot[4]) ++passes;
+            }
+            REQUIRE(passes == cases[i].passes[j]);
+        }
+    }
+}
 
 static void __fastcall TestFinishSummon(void *object) {
     int32_t *actor = object;
@@ -2914,11 +2943,17 @@ static void TestModAndOriginalFixes(void) {
     g_experience_multiplier = 3;
     REQUIRE(TestModExperience(0) == 0 && TestModExperience(19) == 57);
     g_experience_multiplier = 1;
-    REQUIRE(TestModGrowth(0, 4) == 3 && TestModGrowth(1, 3) == 2);
-    REQUIRE(TestModGrowth(2, 1) == 0 && TestModGrowth(3, 7) == 6);
+    REQUIRE(TestModGrowth(0, 4, 0) == 3 && TestModGrowth(1, 3, 0) == 2);
+    REQUIRE(TestModGrowth(2, 6, 0) == 5 && TestModGrowth(3, 7, 0) == 6);
+    REQUIRE(TestModGrowth(2, 1, 0) == 0);
+    g_min_mod_growth = 1;
+    REQUIRE(TestModGrowth(0, 4, 3) == 0 && TestModGrowth(1, 3, 2) == 0);
+    REQUIRE(TestModGrowth(2, 6, 5) == 0 && TestModGrowth(3, 7, 6) == 0);
+    g_min_mod_growth = 0;
 }
 
 int main(void) {
+    TestLootFilter();
     TestModAndOriginalFixes();
     TestShopConfirmation();
     TestFieldSpell();
