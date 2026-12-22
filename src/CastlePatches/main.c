@@ -8,18 +8,12 @@
 #include <string.h>
 #include <wchar.h>
 #include "runtime_loader_stub_blob.h"
+#include "patch_sites.h"
 #include "window_scale.h"
 
 #ifndef _countof
 #define _countof(array) (sizeof(array) / sizeof((array)[0]))
 #endif
-
-/* The target executable and every injected instruction block are 32-bit x86.
-   Keep patch addresses and byte counts explicitly 32-bit as well: using
-   pointer-sized fields here makes the launcher data model-dependent when the
-   launcher itself is built for x64.  The Win32 APIs still receive SIZE_T after
-   the value has been widened at the call boundary. */
-#define PATCH_LENGTH(array) ((uint32_t)(sizeof(array)))
 
 enum { BASIC, RULES, DISPLAY };
 enum {
@@ -29,7 +23,7 @@ enum {
 };
 
 static const LauncherPage pages[] = {
-    {L"基础补丁", L"启动游戏时，所选补丁会写入本次游戏进程。"},
+    {L"基础补丁", L"启动时按当前选项应用或还原补丁，只影响本次游戏。"},
     {L"成长与遇敌", L"动态遇敌率热键：Ctrl+F10 恢复 100%，Ctrl+F11 降低，Ctrl+F12 提高。"},
     {L"画面设置", L"窗口化全屏使用屏幕分辨率，画面等比居中，空白处补黑边。"},
 };
@@ -78,13 +72,6 @@ static void FormatScale(uint32_t scale2, wchar_t *text, size_t capacity) {
     swprintf_s(text, capacity, L"%g×（%ld × %ld）", scale4 / 4.0, size.cx, size.cy);
 }
 
-typedef struct PatchSite {
-    uint32_t address;
-    const uint8_t *expected;
-    const uint8_t *replacement;
-    uint32_t length;
-} PatchSite;
-
 typedef struct PatchGroup {
     int option;
     const PatchSite *sites;
@@ -96,20 +83,20 @@ static const uint8_t kNoCdDriveReplacement[] = {0x83, 0xF8, 0x02, 0x7C};
 static const uint8_t kNoCdAccessExpected[] = {0x74, 0x2E};
 static const uint8_t kNoCdAccessReplacement[] = {0xEB, 0x2E};
 static const PatchSite kNoCdSites[] = {
-    {(uint32_t)NO_CD_DRIVE_ADDRESS, kNoCdDriveExpected, kNoCdDriveReplacement, PATCH_LENGTH(kNoCdDriveExpected)},
-    {(uint32_t)NO_CD_ACCESS_ADDRESS, kNoCdAccessExpected, kNoCdAccessReplacement, PATCH_LENGTH(kNoCdAccessExpected)},
+    PATCH_SITE(NO_CD_DRIVE_ADDRESS, kNoCdDriveExpected, kNoCdDriveReplacement),
+    PATCH_SITE(NO_CD_ACCESS_ADDRESS, kNoCdAccessExpected, kNoCdAccessReplacement),
 };
 
 static const uint8_t kAnywhereSaveExpected[] = {0x8B, 0x80, 0x80, 0x03, 0x00, 0x00};
 static const uint8_t kAnywhereSaveReplacement[] = {0xB8, 0x01, 0x00, 0x00, 0x00, 0x90};
 static const PatchSite kAnywhereSaveSites[] = {
-    {(uint32_t)ANYWHERE_SAVE_ADDRESS, kAnywhereSaveExpected, kAnywhereSaveReplacement, PATCH_LENGTH(kAnywhereSaveExpected)},
+    PATCH_SITE(ANYWHERE_SAVE_ADDRESS, kAnywhereSaveExpected, kAnywhereSaveReplacement),
 };
 
 static const uint8_t kMaxLootExpected[] = {0x99, 0xB9, 0x64, 0x00, 0x00, 0x00, 0xF7, 0xF9};
 static const uint8_t kMaxLootReplacement[] = {0x99, 0xBA, 0x01, 0x00, 0x00, 0x00, 0x90, 0x90};
 static const PatchSite kMaxLootSites[] = {
-    {(uint32_t)MAX_LOOT_ADDRESS, kMaxLootExpected, kMaxLootReplacement, PATCH_LENGTH(kMaxLootExpected)},
+    PATCH_SITE(MAX_LOOT_ADDRESS, kMaxLootExpected, kMaxLootReplacement),
 };
 
 static const uint8_t kMaxGrowth1Expected[] = {0x99, 0xB9, 0x03, 0x00, 0x00, 0x00, 0xF7, 0xF9};
@@ -119,26 +106,27 @@ static const uint8_t kMaxGrowth2Replacement[] = {0x99, 0xBA, 0x02, 0x00, 0x00, 0
 static const uint8_t kMaxGrowth3Expected[] = {0xF7, 0xFE, 0x8B, 0xC2, 0x03, 0xC7};
 static const uint8_t kMaxGrowth3Replacement[] = {0x8D, 0x44, 0x3E, 0xFF, 0x90, 0x90};
 static const PatchSite kMaxGrowthSites[] = {
-    {(uint32_t)MAX_GROWTH_1_ADDRESS, kMaxGrowth1Expected, kMaxGrowth1Replacement, PATCH_LENGTH(kMaxGrowth1Expected)},
-    {(uint32_t)MAX_GROWTH_2_ADDRESS, kMaxGrowth2Expected, kMaxGrowth2Replacement, PATCH_LENGTH(kMaxGrowth2Expected)},
-    {(uint32_t)MAX_GROWTH_3_ADDRESS, kMaxGrowth3Expected, kMaxGrowth3Replacement, PATCH_LENGTH(kMaxGrowth3Expected)},
+    PATCH_SITE(MAX_GROWTH_1_ADDRESS, kMaxGrowth1Expected, kMaxGrowth1Replacement),
+    PATCH_SITE(MAX_GROWTH_2_ADDRESS, kMaxGrowth2Expected, kMaxGrowth2Replacement),
+    PATCH_SITE(MAX_GROWTH_3_ADDRESS, kMaxGrowth3Expected, kMaxGrowth3Replacement),
 };
 
 static const PatchGroup kPatchGroups[] = {
     {ID_NO_CD, kNoCdSites, _countof(kNoCdSites)},
     {ID_ANYWHERE_SAVE, kAnywhereSaveSites, _countof(kAnywhereSaveSites)},
+    {ID_ORIGINAL_FIXES, kOfflineFixSites, _countof(kOfflineFixSites)},
     {ID_MAX_GROWTH, kMaxGrowthSites, _countof(kMaxGrowthSites)},
     {ID_MAX_LOOT, kMaxLootSites, _countof(kMaxLootSites)},
 };
 
-static bool WriteProtected(HANDLE process, const PatchSite *site) {
+static bool WriteProtected(HANDLE process, const PatchSite *site, const uint8_t *bytes) {
     void *address = (void *)(uintptr_t)site->address;
     DWORD old_protection, ignored;
     if (!VirtualProtectEx(process, address, site->length, PAGE_EXECUTE_READWRITE, &old_protection))
         return false;
 
     SIZE_T written;
-    BOOL ok = WriteProcessMemory(process, address, site->replacement, site->length, &written);
+    BOOL ok = WriteProcessMemory(process, address, bytes, site->length, &written);
     DWORD error = ok ? ERROR_PARTIAL_COPY : GetLastError();
     BOOL restored = VirtualProtectEx(process, address, site->length, old_protection, &ignored);
     if (!ok || written != site->length) {
@@ -150,9 +138,8 @@ static bool WriteProtected(HANDLE process, const PatchSite *site) {
 
 typedef enum { PATCH_OK, PATCH_SKIPPED, PATCH_FAILED } PatchResult;
 
-static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group) {
-    /* Older offline patchers may already have applied the entire group.
-       Leave mixed or unknown versions untouched, but never ignore an I/O error. */
+static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group, bool enabled) {
+    /* Require a complete original or patched group in either direction. */
     bool original = true, patched = true;
     for (size_t i = 0; i < group->count; ++i) {
         const PatchSite *site = &group->sites[i];
@@ -169,12 +156,14 @@ static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group) {
             return PATCH_FAILED;
         }
         original = original && memcmp(current, site->expected, site->length) == 0;
-        patched = patched && memcmp(current, site->replacement, site->length) == 0;
+        patched = patched && site->accept_patched && memcmp(current, site->replacement, site->length) == 0;
         if (!original && !patched) return PATCH_SKIPPED;
     }
-    if (patched) return PATCH_OK;
-    for (size_t i = 0; i < group->count; ++i)
-        if (!WriteProtected(process, &group->sites[i])) return PATCH_FAILED;
+    if (enabled ? patched : original) return PATCH_OK;
+    for (size_t i = 0; i < group->count; ++i) {
+        const PatchSite *site = &group->sites[i];
+        if (!WriteProtected(process, site, enabled ? site->replacement : site->expected)) return PATCH_FAILED;
+    }
     return PATCH_OK;
 }
 
@@ -316,11 +305,13 @@ static void Launch(HWND owner, const wchar_t *path) {
     for (size_t i = 0; i < _countof(kPatchGroups); ++i) {
         const PatchGroup *group = &kPatchGroups[i];
         const LauncherOption *option = &settings[group->option];
-        if (!option->value) continue;
-        PatchResult result = ApplyPatchGroup(process_info.hProcess, group);
+        /* When enabled, CastleRuntime validates and installs all original fixes together. */
+        bool enabled = option->value != 0;
+        if (group->option == ID_ORIGINAL_FIXES && enabled) continue;
+        PatchResult result = ApplyPatchGroup(process_info.hProcess, group, enabled);
         if (result == PATCH_FAILED) {
             error = GetLastError();
-            swprintf_s(action, _countof(action), L"应用「%ls」补丁", option->label);
+            swprintf_s(action, _countof(action), L"%ls「%ls」补丁", enabled ? L"应用" : L"还原", option->label);
             goto failed;
         }
         if (result == PATCH_SKIPPED) {

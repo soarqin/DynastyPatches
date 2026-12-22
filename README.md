@@ -8,7 +8,7 @@ Dynasty Patches 是一组面向汉堂经典游戏的补丁工具。当前包含�
 - `src/SwordmanPatches/`：Swordman 补丁工具及其运行时模块；当前只支持 `Sm_win2.exe` 的已校验版本。
 - `analysis/`：逆向分析过程中整理的函数、调用关系和验证记录。
 - `tools/`：IDA Pro 9.5 / idalib 辅助脚本。
-- `ANALYSIS.md`：Castle 补丁位点和功能对应关系。
+- `docs/ANALYSIS.md`：Castle 补丁位点和功能对应关系。
 
 后续其他汉堂游戏的工具可继续放在 `src/` 下，与 `CastlePatches` 并列维护。
 
@@ -70,6 +70,8 @@ SwordmanPatches 的版本由 `cmake/SwordmanPatchesVersion.cmake` 管理，变�
 着色器读取缩放前的游戏画面，按实际显示区域的尺寸输出。Castle 全屏时，画面外的黑边不参与着色。Swordman 的 Bink 影片沿用原有绘制路径。驱动或着色器加载失败时，游戏继续使用原有缩放，错误记录在启动器同目录的 `CastlePatches.shader.log` 或 `SwordmanPatches.shader.log`。
 
 将 `CastlePatches.exe` 与 `CastleRuntime.dll` 放在同一目录，启动后选择需要的补丁并点击启动按钮。自动查找时，程序依次检查当前目录下的 `RPG.exe`、`exe/RPG.exe` 和 `Castle/exe/RPG.exe`。
+
+支持原版和 `2in1_nocd`、`3in1_nocd`、`5in1_nocd` 三种补丁版。启动时以界面选项为准。关闭「免 CD」「随时存档」「最大成长」或「最大掉宝」后，即使 `RPG.exe` 已内置该补丁，本次游戏也会恢复对应的原版行为。关闭「修复原版游戏 Bug」会同时撤销内置的战后绝学和菜单抗性修复。磁盘上的 `RPG.exe` 保持不变。
 
 Castle 的「基础补丁」依次列出「免 CD」「随时存档」「修复原版游戏 Bug」和战斗行动速度选项。点击「修复清单」可查看 13 项修复，按 Esc 或点击「关闭」返回。查看清单不会更改开关。
 

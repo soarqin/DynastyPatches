@@ -46,6 +46,7 @@ dynasty_add_x86_runtime(CastleRuntime CastleRuntime.dll runtime_x86 RUNTIME_X86_
     ../ini_path.c
     ../ini_path.h
     castle_addresses.h
+    patch_sites.h
     window_scale.h
     runtime/runtime_hooks.asm
     runtime/runtime_hook_addresses.inc

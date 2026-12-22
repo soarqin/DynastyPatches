@@ -2706,7 +2706,7 @@ static void TestMapLayerSave(void) {
     /* Byte-patch validator accepts original or already-patched bytes, rejects mismatch. */
     uint8_t sample[4] = {0x83, 0xFE, 0x28, 0x90};
     const uint8_t expected[3] = {0x83, 0xFE, 0x28}, patched[3] = {0x83, 0xFE, 0x30};
-    OriginalBytePatch patch = {(uintptr_t)sample, expected, patched, sizeof(expected), true};
+    PatchSite patch = {(uintptr_t)sample, expected, patched, sizeof(expected), true};
     REQUIRE(ValidateBytePatches(&patch, 1));
     REQUIRE(ApplyBytePatches(&patch, 1) && memcmp(sample, patched, sizeof(patched)) == 0);
     REQUIRE(ValidateBytePatches(&patch, 1));

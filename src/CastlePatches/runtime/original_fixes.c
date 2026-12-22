@@ -1,5 +1,5 @@
 #include "runtime_patch.h"
-#include "../castle_addresses.h"
+#include "../patch_sites.h"
 
 #include <intrin.h>
 #include <string.h>
@@ -253,20 +253,12 @@ static uint8_t __fastcall CheckBattleAction(void *actor) {
     return original_action_check(actor);
 }
 
-typedef struct {
-    uintptr_t address;
-    const uint8_t *expected;
-    const uint8_t *replacement;
-    size_t size;
-    bool accept_patched;
-} OriginalBytePatch;
-
-static bool ValidateBytePatches(const OriginalBytePatch *patches, size_t count) {
+static bool ValidateBytePatches(const PatchSite *patches, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         const void *target = (const void *)patches[i].address;
-        bool matches_expected = memcmp(target, patches[i].expected, patches[i].size) == 0;
+        bool matches_expected = memcmp(target, patches[i].expected, patches[i].length) == 0;
         bool matches_patched = patches[i].accept_patched &&
-                               memcmp(target, patches[i].replacement, patches[i].size) == 0;
+                               memcmp(target, patches[i].replacement, patches[i].length) == 0;
         if (!matches_expected && !matches_patched) {
             SetLastError(ERROR_REVISION_MISMATCH);
             return false;
@@ -275,32 +267,18 @@ static bool ValidateBytePatches(const OriginalBytePatch *patches, size_t count) 
     return true;
 }
 
-static bool ApplyBytePatches(const OriginalBytePatch *patches, size_t count) {
+static bool ApplyBytePatches(const PatchSite *patches, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         if (patches[i].accept_patched &&
-            memcmp((const void *)patches[i].address, patches[i].replacement, patches[i].size) == 0) {
+            memcmp((const void *)patches[i].address, patches[i].replacement, patches[i].length) == 0) {
             continue;
         }
-        if (!WriteCode(patches[i].address, patches[i].replacement, patches[i].size)) return false;
+        if (!WriteCode(patches[i].address, patches[i].replacement, patches[i].length)) return false;
     }
     return true;
 }
 
 bool InstallOriginalFixes(void) {
-    static const uint8_t mingyu_expected[] = {0x83, 0xFE, 0x28};
-    static const uint8_t mingyu_replacement[] = {0x83, 0xFE, 0x30};
-    static const uint8_t resistance1_expected[] = {0x89, 0x54, 0x39, 0x74};
-    static const uint8_t resistance1_replacement[] = {0x89, 0x54, 0x39, 0x70};
-    static const uint8_t resistance2_expected[] = {0x89, 0x54, 0x39, 0x78};
-    static const uint8_t resistance2_replacement[] = {0x89, 0x54, 0x39, 0x74};
-    static const uint8_t resistance3_expected[] = {0x89, 0x54, 0x39, 0x7C};
-    static const uint8_t resistance3_replacement[] = {0x89, 0x54, 0x39, 0x78};
-    static const uint8_t resistance4_expected[] = {0x89, 0x94, 0x39, 0x80, 0x00, 0x00, 0x00};
-    static const uint8_t resistance4_replacement[] = {0x89, 0x94, 0x39, 0x7C, 0x00, 0x00, 0x00};
-    static const uint8_t resistance5_expected[] = {0x89, 0x94, 0x39, 0x84, 0x00, 0x00, 0x00};
-    static const uint8_t resistance5_replacement[] = {0x89, 0x94, 0x39, 0x80, 0x00, 0x00, 0x00};
-    static const uint8_t resistance6_expected[] = {0x89, 0x84, 0x3A, 0x88, 0x00, 0x00, 0x00};
-    static const uint8_t resistance6_replacement[] = {0x89, 0x84, 0x3A, 0x84, 0x00, 0x00, 0x00};
     static const uint8_t load_expected[] = {0x3D, 0x80, 0x1A, 0x00, 0x00};
     static const uint8_t load_replacement[] = {0x3D, 0xD0, 0x1D, 0x00, 0x00};
     static const uint8_t exit_action_expected[] = {0xC6, 0x44, 0x24, 0x17, 1};
@@ -336,16 +314,8 @@ bool InstallOriginalFixes(void) {
     static const uint8_t spear[] = {0x8B, 0x8F, 0xE8, 0x01, 0, 0, 0x5F, 0x89, 0x4E, 0x44};
     static const uint8_t spear_flag[] = {0xC6, 0x46, 0x48, 0x01};
 
-    /* Accept earlier offline patches for Mingyu, Resistance and the save role limit. */
-    static const OriginalBytePatch byte_patches[] = {
-        {MINGYU_FIX_ADDRESS, mingyu_expected, mingyu_replacement, sizeof(mingyu_expected), true},
-        {RESISTANCE_FIX_1_ADDRESS, resistance1_expected, resistance1_replacement, sizeof(resistance1_expected), true},
-        {RESISTANCE_FIX_2_ADDRESS, resistance2_expected, resistance2_replacement, sizeof(resistance2_expected), true},
-        {RESISTANCE_FIX_3_ADDRESS, resistance3_expected, resistance3_replacement, sizeof(resistance3_expected), true},
-        {RESISTANCE_FIX_4_ADDRESS, resistance4_expected, resistance4_replacement, sizeof(resistance4_expected), true},
-        {RESISTANCE_FIX_5_ADDRESS, resistance5_expected, resistance5_replacement, sizeof(resistance5_expected), true},
-        {RESISTANCE_FIX_6_ADDRESS, resistance6_expected, resistance6_replacement, sizeof(resistance6_expected), true},
-        {SAVE_ROLE_LIMIT_ADDRESS, load_expected, load_replacement, sizeof(load_expected), true},
+    static const PatchSite byte_patches[] = {
+        PATCH_SITE(SAVE_ROLE_LIMIT_ADDRESS, load_expected, load_replacement),
         {INN_EXIT_ACTION_ADDRESS, exit_action_expected, exit_action_replacement, sizeof(exit_action_expected), false},
     };
     const CastleHook hooks[] = {
@@ -368,7 +338,8 @@ bool InstallOriginalFixes(void) {
     };
 
     /* Check the full group before writing any byte or installing any hook. */
-    if (!ValidateBytePatches(byte_patches, sizeof(byte_patches) / sizeof(byte_patches[0])) ||
+    if (!ValidateBytePatches(kOfflineFixSites, ARRAYSIZE(kOfflineFixSites)) ||
+        !ValidateBytePatches(byte_patches, ARRAYSIZE(byte_patches)) ||
         !ValidateGameHooks(hooks, sizeof(hooks) / sizeof(hooks[0])) ||
         memcmp((void *)BATTLE_ITEM_SELECTION_ADDRESS, selection, sizeof(selection)) ||
         memcmp((void *)BATTLE_ITEM_LOOKUP_ADDRESS, lookup, sizeof(lookup)) ||
@@ -384,6 +355,7 @@ bool InstallOriginalFixes(void) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
-    return ApplyBytePatches(byte_patches, sizeof(byte_patches) / sizeof(byte_patches[0])) &&
+    return ApplyBytePatches(kOfflineFixSites, ARRAYSIZE(kOfflineFixSites)) &&
+           ApplyBytePatches(byte_patches, ARRAYSIZE(byte_patches)) &&
            InstallGameHooks(hooks, sizeof(hooks) / sizeof(hooks[0]));
 }
