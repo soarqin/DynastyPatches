@@ -12,7 +12,7 @@ static struct {
     uintptr_t camera_target;
     int32_t script_event;
     const void *player;
-    uint8_t portrait_frame;
+    uint8_t portrait_frame, battle_running;
     int16_t brightness, fade_in, fade_out;
     uint16_t color;
     uint32_t timer_interval, timer_divisor;
@@ -37,6 +37,8 @@ static int __cdecl TestEncounterInit(int enabled) {
 #undef BATTLE_BACKGROUND_ADDRESS
 #undef BATTLE_MENU_ADDRESS
 #define BATTLE_MENU_ADDRESS ((uintptr_t)&g_test_globals.battle_menu)
+#undef BATTLE_RUNNING_ADDRESS
+#define BATTLE_RUNNING_ADDRESS ((uintptr_t)&g_test_globals.battle_running)
 #undef BATTLE_FBX_ADDRESS
 #undef BATTLE_CAMERA_ADDRESS
 #undef BATTLE_SPRITE_TARGET_ADDRESS
@@ -2816,6 +2818,58 @@ static void TestThunderText(void) {
     g_original_spell_roll = g_original_damage_text = NULL;
 }
 
+static uint8_t menu_input_clock, menu_output_clock;
+static int32_t next_submenu;
+
+static uint8_t __fastcall TestMenuUpdate(void *object) {
+    uint8_t *menu = object;
+    menu_input_clock = g_test_globals.battle_running;
+    *(int32_t *)(menu + BATTLE_SUBMENU_INDEX_OFFSET) = next_submenu;
+    menu[BATTLE_SUBMENU_ACTIVE_OFFSET] = next_submenu >= 0;
+    g_test_globals.battle_running = menu_output_clock;
+    return 42;
+}
+
+static void TestRealtimeBattle(void) {
+    uint32_t menu[0x600 / 4] = {0};
+    g_original_battle_menu_update = TestMenuUpdate;
+    for (int mod = 0; mod <= 1; ++mod) {
+        g_attack_pauses = mod != 0;
+        for (int command = 0; command <= 3; ++command) {
+            bool pauses = mod || command != 0;
+            g_test_globals.battle_running = 1;
+            next_submenu = command;
+            menu_output_clock = pauses ? 0 : 1;
+            REQUIRE(RuntimeBattleMenuUpdate(menu) == 42);
+            REQUIRE(menu_input_clock == 1 && g_test_globals.battle_running == 1);
+            /* The next tick must leave the list open without interrupting combat. */
+            RuntimeBattleMenuUpdate(menu);
+            REQUIRE(menu_input_clock == menu_output_clock && g_test_globals.battle_running == 1);
+            next_submenu = -1;
+            menu_output_clock = 1;
+            RuntimeBattleMenuUpdate(menu);
+            REQUIRE(menu_input_clock == !pauses && g_test_globals.battle_running == 1);
+        }
+    }
+    g_attack_pauses = false;
+    /* Closing a submenu during a special action must not release its pause. */
+    next_submenu = 2;
+    menu_output_clock = 0;
+    RuntimeBattleMenuUpdate(menu);
+    g_test_globals.battle_running = 0;
+    next_submenu = -1;
+    menu_output_clock = 1;
+    RuntimeBattleMenuUpdate(menu);
+    REQUIRE(!menu_input_clock && !g_test_globals.battle_running);
+    /* Changes outside submenus belong to the game. */
+    RuntimeBattleMenuUpdate(menu);
+    REQUIRE(g_test_globals.battle_running == 1);
+    next_submenu = 4;
+    menu_output_clock = 0;
+    RuntimeBattleMenuUpdate(menu);
+    REQUIRE(!g_test_globals.battle_running);
+}
+
 static void TestBattleItemCommand(void) {
     uint8_t menu[0x600] = {0};
     int32_t items[0x630 / 4] = {0}, command[57] = {0};
@@ -3190,6 +3244,7 @@ int main(void) {
     TestBattleEffectExpiry();
     TestRevivedTargets();
     TestThunderText();
+    TestRealtimeBattle();
     TestBattleItemCommand();
     TestMapLayerSave();
     TestBattleBackdrop();

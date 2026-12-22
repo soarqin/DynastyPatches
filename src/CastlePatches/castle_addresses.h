@@ -150,6 +150,11 @@
 #define BATTLE_SF2_BACKGROUND_OFFSET 0x12Cu
 /* Battle UI objects and parent-relative controls. */
 #define BATTLE_MENU_ADDRESS ((uintptr_t)0x0089FD74u)
+#define BATTLE_MENU_UPDATE_ADDRESS ((uintptr_t)0x0041B700u)
+#define BATTLE_MENU_PAUSE_ADDRESS ((uintptr_t)0x0041BC86u)
+#define BATTLE_RUNNING_ADDRESS ((uintptr_t)0x004696DCu)
+#define BATTLE_SUBMENU_INDEX_OFFSET 0x5ACu
+#define BATTLE_SUBMENU_ACTIVE_OFFSET 0x5B0u
 #define BATTLE_DIAL_VTABLE ((uintptr_t)0x00460A70u)
 #define BATTLE_COMMAND_VTABLE ((uintptr_t)0x00460A90u)
 #define BATTLE_INSPECT_VTABLE ((uintptr_t)0x00460D70u)

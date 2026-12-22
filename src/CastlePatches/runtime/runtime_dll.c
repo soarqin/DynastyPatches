@@ -95,6 +95,8 @@ static SetCursorPosFn g_original_set_cursor_pos;
 static CreateWindowExAFn g_original_create_window_ex_a;
 static int (__cdecl *g_original_map_move_key)(int, int, int, int, int *);
 static void (__fastcall *g_original_shop_update)(void *);
+static uint8_t (__fastcall *g_original_battle_menu_update)(void *);
+static bool g_attack_pauses;
 static uint32_t g_scale4 = 4;
 uint32_t g_experience_multiplier = 1;
 uint32_t g_money_multiplier = 1;
@@ -789,6 +791,41 @@ static bool InstallShopExitHook(void) {
     }
     return InstallGameHook(SHOP_UPDATE_FUNCTION_ADDRESS, update, sizeof(update),
                            HOOK_ADDRESS(RuntimeShopUpdate), (LPVOID *)&g_original_shop_update);
+}
+
+static bool BattleSubmenuPauses(const uint8_t *menu) {
+    if (!menu[BATTLE_SUBMENU_ACTIVE_OFFSET]) return false;
+    uint32_t index = *(const uint32_t *)(menu + BATTLE_SUBMENU_INDEX_OFFSET);
+    /* Attack (0) pauses only in the mod. Items, skills and status (1..3) pause in both. */
+    return index <= 3 && (index != 0 || g_attack_pauses);
+}
+
+static uint8_t __fastcall RuntimeBattleMenuUpdate(void *object) {
+    uint8_t *running = (uint8_t *)BATTLE_RUNNING_ADDRESS;
+    uint8_t before = *running;
+    bool open = BattleSubmenuPauses(object);
+    /* A running clock tells the menu to reopen or reset its lists. Keep the
+       native state during input, then give the battle loop its own state back,
+       including any pause already in effect for an action animation. */
+    if (open) *running = 0;
+    uint8_t result = g_original_battle_menu_update(object);
+    if (open || BattleSubmenuPauses(object)) *running = before;
+    return result;
+}
+
+static bool InstallRealtimeBattleHook(bool mod300) {
+    static const uint8_t update[] = {
+        0x83, 0xEC, 0x18, 0x53, 0x55, 0x56, 0x57, 0x83, 0xCF, 0xFF, 0x8B, 0xF1,
+    };
+    static const uint8_t pause[] = {0x3B, 0xFB, 0x74, 0x06, 0x88, 0x1D, 0xDC, 0x96, 0x46, 0x00};
+    static const uint8_t mod_pause[] = {0x90, 0x90, 0x90, 0x90, 0x88, 0x1D, 0xDC, 0x96, 0x46, 0x00};
+    if (memcmp((const void *)BATTLE_MENU_PAUSE_ADDRESS, mod300 ? mod_pause : pause, sizeof(pause))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    g_attack_pauses = mod300;
+    return InstallGameHook(BATTLE_MENU_UPDATE_ADDRESS, update, sizeof(update),
+                           HOOK_ADDRESS(RuntimeBattleMenuUpdate), (LPVOID *)&g_original_battle_menu_update);
 }
 
 /* The scene destructor can also run with the original 640x480 renderer. */
@@ -2344,6 +2381,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     if (MH_Initialize() != MH_OK) return 243;
     if (!InstallMapMoveKeyHook()) return 240;
     if (!InstallShopExitHook()) return 239;
+    if (LoadIniBool(ini, L"Patches", L"FullRealtimeBattle", false) && !InstallRealtimeBattleHook(mod300)) return 238;
     if (LoadIniBool(ini, L"Patches", L"OriginalFixes", true) && !InstallOriginalFixes(mod300)) return 248;
     if (*ini && GetPrivateProfileIntW(L"Patches", L"MaxLoot", ROLL_DEFAULT, ini) == ROLL_MINIMUM &&
         !InstallLootFilter()) return 254;

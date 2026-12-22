@@ -249,6 +249,9 @@ int main(void) {
     const LauncherOption *speed = &settings[ID_GAME_SPEED];
     CHECK(speed->page == RULES && !speed->range && !speed->value && speed->runtime_ini);
     CHECK(!wcscmp(speed->section, L"Patches") && !wcscmp(speed->key, L"DynamicGameSpeed"));
+    const LauncherOption *realtime = &settings[ID_FULL_REALTIME_BATTLE];
+    CHECK(realtime->page == RULES && !realtime->range && !realtime->value && realtime->runtime_ini);
+    CHECK(!wcscmp(realtime->section, L"Patches") && !wcscmp(realtime->key, L"FullRealtimeBattle"));
     CHECK(!settings[ID_BATTLE_SPEED_FIX].value && !settings[ID_SUMMON_PROFICIENCY].value &&
           !settings[ID_SUMMON_HEAL].value);
     CheckLaunch(0, MISSING_DLL, ERROR_FILE_NOT_FOUND, 3);
