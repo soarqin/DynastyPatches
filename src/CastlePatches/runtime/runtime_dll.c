@@ -801,15 +801,27 @@ static bool BattleSubmenuPauses(const uint8_t *menu) {
 }
 
 static uint8_t __fastcall RuntimeBattleMenuUpdate(void *object) {
+    uint8_t *menu = object;
     uint8_t *running = (uint8_t *)BATTLE_RUNNING_ADDRESS;
     uint8_t before = *running;
-    bool open = BattleSubmenuPauses(object);
-    /* A running clock tells the menu to reopen or reset its lists. Keep the
-       native state during input, then give the battle loop its own state back,
-       including any pause already in effect for an action animation. */
-    if (open) *running = 0;
+    bool open = BattleSubmenuPauses(menu);
+    /* Input needs a paused clock to keep the lists open. Hide the playing
+       flag as well so the menu won't stop the dial for this temporary pause. */
+    if (open && before) {
+        if (!menu[BATTLE_DIAL_PLAYING_OFFSET]) {
+            /* A real action pause ended inside the submenu. Mirror the native
+               resume once, never restart the animation on every menu tick. */
+            typedef uint8_t (__fastcall *PlayFn)(void *, void *, int);
+            const uint8_t *dial = *(const uint8_t **)(menu + BATTLE_DIAL_CONTROL_OFFSET);
+            void *sprite = *(void *const *)(dial + BATTLE_DIAL_SPRITE_OFFSET);
+            ((PlayFn)BATTLE_DIAL_PLAY_FUNCTION_ADDRESS)(sprite, NULL, 0);
+        }
+        menu[BATTLE_DIAL_PLAYING_OFFSET] = 0;
+        *running = 0;
+    }
     uint8_t result = g_original_battle_menu_update(object);
-    if (open || BattleSubmenuPauses(object)) *running = before;
+    if (open && before) menu[BATTLE_DIAL_PLAYING_OFFSET] = 1;
+    if (open || BattleSubmenuPauses(menu)) *running = before;
     return result;
 }
 
@@ -819,7 +831,14 @@ static bool InstallRealtimeBattleHook(bool mod300) {
     };
     static const uint8_t pause[] = {0x3B, 0xFB, 0x74, 0x06, 0x88, 0x1D, 0xDC, 0x96, 0x46, 0x00};
     static const uint8_t mod_pause[] = {0x90, 0x90, 0x90, 0x90, 0x88, 0x1D, 0xDC, 0x96, 0x46, 0x00};
-    if (memcmp((const void *)BATTLE_MENU_PAUSE_ADDRESS, mod300 ? mod_pause : pause, sizeof(pause))) {
+    static const uint8_t resume[] = {
+        0x38, 0x9E, 0xB1, 0x05, 0, 0, 0x75, 0x35, 0x8B, 0x86, 0xF8, 0x05, 0, 0,
+        0x53, 0x8B, 0x48, 0x1C, 0xE8, 0xD8, 0x2E, 0x02, 0, 0xC6, 0x86, 0xB1, 0x05, 0, 0, 1,
+    };
+    static const uint8_t play[] = {0x56, 0x8B, 0xF1, 0x8A, 0x46, 0x08, 0x84, 0xC0, 0x74, 0x1C};
+    if (memcmp((const void *)BATTLE_MENU_PAUSE_ADDRESS, mod300 ? mod_pause : pause, sizeof(pause)) ||
+        memcmp((const void *)BATTLE_DIAL_RESUME_ADDRESS, resume, sizeof(resume)) ||
+        memcmp((const void *)BATTLE_DIAL_PLAY_FUNCTION_ADDRESS, play, sizeof(play))) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }

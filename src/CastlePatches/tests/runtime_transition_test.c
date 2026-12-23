@@ -39,6 +39,9 @@ static int __cdecl TestEncounterInit(int enabled) {
 #define BATTLE_MENU_ADDRESS ((uintptr_t)&g_test_globals.battle_menu)
 #undef BATTLE_RUNNING_ADDRESS
 #define BATTLE_RUNNING_ADDRESS ((uintptr_t)&g_test_globals.battle_running)
+static uint8_t __fastcall TestPlayDial(void *sprite, void *edx, int frame);
+#undef BATTLE_DIAL_PLAY_FUNCTION_ADDRESS
+#define BATTLE_DIAL_PLAY_FUNCTION_ADDRESS ((uintptr_t)TestPlayDial)
 #undef BATTLE_FBX_ADDRESS
 #undef BATTLE_CAMERA_ADDRESS
 #undef BATTLE_SPRITE_TARGET_ADDRESS
@@ -2820,10 +2823,24 @@ static void TestThunderText(void) {
 
 static uint8_t menu_input_clock, menu_output_clock;
 static int32_t next_submenu;
+static unsigned dial_starts, dial_stops;
+
+static uint8_t __fastcall TestPlayDial(void *sprite, void *edx, int frame) {
+    (void)edx;
+    REQUIRE(sprite == &dial_starts && frame == 0);
+    ++dial_starts;
+    return 1;
+}
 
 static uint8_t __fastcall TestMenuUpdate(void *object) {
     uint8_t *menu = object;
     menu_input_clock = g_test_globals.battle_running;
+    /* Native update compares the dial flag to the clock before handling input. */
+    if (menu[BATTLE_DIAL_PLAYING_OFFSET] != menu_input_clock) {
+        if (menu_input_clock) ++dial_starts;
+        else ++dial_stops;
+        menu[BATTLE_DIAL_PLAYING_OFFSET] = menu_input_clock;
+    }
     *(int32_t *)(menu + BATTLE_SUBMENU_INDEX_OFFSET) = next_submenu;
     menu[BATTLE_SUBMENU_ACTIVE_OFFSET] = next_submenu >= 0;
     g_test_globals.battle_running = menu_output_clock;
@@ -2831,7 +2848,10 @@ static uint8_t __fastcall TestMenuUpdate(void *object) {
 }
 
 static void TestRealtimeBattle(void) {
-    uint32_t menu[0x600 / 4] = {0};
+    uint8_t menu[0x600] = {0}, dial[0x2C] = {0};
+    SetTestPointer(menu, BATTLE_DIAL_CONTROL_OFFSET, dial);
+    SetTestPointer(dial, BATTLE_DIAL_SPRITE_OFFSET, &dial_starts);
+    menu[BATTLE_DIAL_PLAYING_OFFSET] = 1;
     g_original_battle_menu_update = TestMenuUpdate;
     for (int mod = 0; mod <= 1; ++mod) {
         g_attack_pauses = mod != 0;
@@ -2849,18 +2869,29 @@ static void TestRealtimeBattle(void) {
             menu_output_clock = 1;
             RuntimeBattleMenuUpdate(menu);
             REQUIRE(menu_input_clock == !pauses && g_test_globals.battle_running == 1);
+            REQUIRE(menu[BATTLE_DIAL_PLAYING_OFFSET] && !dial_starts && !dial_stops);
         }
     }
     g_attack_pauses = false;
-    /* Closing a submenu during a special action must not release its pause. */
+    /* Stop and resume exactly once for a real action with the same list open. */
     next_submenu = 2;
     menu_output_clock = 0;
     RuntimeBattleMenuUpdate(menu);
+    g_test_globals.battle_running = 0;
+    RuntimeBattleMenuUpdate(menu);
+    RuntimeBattleMenuUpdate(menu);
+    REQUIRE(!menu[BATTLE_DIAL_PLAYING_OFFSET] && !dial_starts && dial_stops == 1);
+    g_test_globals.battle_running = 1;
+    RuntimeBattleMenuUpdate(menu);
+    RuntimeBattleMenuUpdate(menu);
+    REQUIRE(menu[BATTLE_DIAL_PLAYING_OFFSET] && dial_starts == 1 && dial_stops == 1);
+    /* Closing a submenu during a special action must not release its pause. */
     g_test_globals.battle_running = 0;
     next_submenu = -1;
     menu_output_clock = 1;
     RuntimeBattleMenuUpdate(menu);
     REQUIRE(!menu_input_clock && !g_test_globals.battle_running);
+    REQUIRE(!menu[BATTLE_DIAL_PLAYING_OFFSET] && dial_stops == 2);
     /* Changes outside submenus belong to the game. */
     RuntimeBattleMenuUpdate(menu);
     REQUIRE(g_test_globals.battle_running == 1);
