@@ -8,6 +8,23 @@ global _TestModExperience
 global _TestModGrowth
 global _TestLootRoll
 global _TestSummonCast
+global _TestSwitchInput
+global _TestSwitchCommand
+
+_TestSwitchInput:
+    push esi
+    mov esi, [esp+8]
+    mov eax, [esp+12]
+    mov dword [_g_original_switch_input], .native
+    jmp _BattleSwitchInputHook
+.native:
+    add eax, 10                     ; also check EAX survives the detour
+    pop esi
+    ret
+_TestSwitchCommand:
+    mov eax, 8
+    pop esi
+    ret
 
 _TestSummonCast:
     push esi

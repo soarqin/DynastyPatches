@@ -90,6 +90,29 @@ static const void *__cdecl TestPlayerLookup(void) { return g_test_globals.player
 #define DIALOG_PORTRAIT_FRAME_ADDRESS ((uintptr_t)&g_test_globals.portrait_frame)
 
 static int32_t *g_test_party[8];
+int TestSwitchInput(const void *menu, int click);
+void TestSwitchCommand(void);
+#undef BATTLE_SWITCH_COMMAND_ADDRESS
+#define BATTLE_SWITCH_COMMAND_ADDRESS ((uintptr_t)TestSwitchCommand)
+static int32_t __stdcall TestAttack(const int32_t *role) { return role[0] + (role[144] > 0 ? 30 : 0); }
+static int32_t __stdcall TestDefense(const int32_t *role) { return role[1]; }
+static int32_t __stdcall TestHit(const int32_t *role) { return role[2]; }
+static int32_t __stdcall TestDodge(const int32_t *role) { return role[3]; }
+static int32_t __stdcall TestModAttack(const int32_t *role) { return TestAttack(role) + 1; }
+#undef BATTLE_ATTACK_ADDRESS
+#undef BATTLE_DEFENSE_ADDRESS
+#undef BATTLE_HIT_ADDRESS
+#undef BATTLE_DODGE_ADDRESS
+#undef MOD300_ATTACK_ADDRESS
+#undef MOD300_DEFENSE_ADDRESS
+#undef MOD300_DODGE_ADDRESS
+#define BATTLE_ATTACK_ADDRESS ((uintptr_t)TestAttack)
+#define BATTLE_DEFENSE_ADDRESS ((uintptr_t)TestDefense)
+#define BATTLE_HIT_ADDRESS ((uintptr_t)TestHit)
+#define BATTLE_DODGE_ADDRESS ((uintptr_t)TestDodge)
+#define MOD300_ATTACK_ADDRESS ((uintptr_t)TestModAttack)
+#define MOD300_DEFENSE_ADDRESS ((uintptr_t)TestDefense)
+#define MOD300_DODGE_ADDRESS ((uintptr_t)TestDodge)
 static uint8_t *g_test_map_block;
 #undef MAP_SAVE_BUFFER_ADDRESS
 #define MAP_SAVE_BUFFER_ADDRESS ((uintptr_t)&g_test_map_block)
@@ -2847,12 +2870,93 @@ static uint8_t __fastcall TestMenuUpdate(void *object) {
     return 42;
 }
 
+static int switch_click, switch_result, mod_key;
+
+static uint8_t __fastcall TestSwitchMenuUpdate(void *menu) {
+    switch_result = TestSwitchInput(menu, switch_click);
+    mod_key = ModSwitchKey();
+    return 42;
+}
+
+static void CheckSwitch(uint8_t *menu, bool q, int click, int expected, int key) {
+    g_test_keys['Q'] = q ? INT16_MIN : 0;
+    switch_click = click;
+    REQUIRE(RuntimeBattleMenuUpdate(menu) == 42);
+    REQUIRE(switch_result == expected && mod_key == key && !ModSwitchKey());
+}
+
+static void TestBattleSwitch(void) {
+    uint8_t menu[0x600] = {0}, panel[0x590] = {0}, result[0x60] = {0};
+    int32_t *actor = (int32_t *)(menu + BATTLE_MENU_ACTOR_OFFSET);
+    int32_t *animation = (int32_t *)(panel + BATTLE_COMMAND_ANIMATION_OFFSET);
+    SetTestPointer(menu, BATTLE_COMMAND_MENU_OFFSET, panel);
+    SetTestPointer(menu, BATTLE_MENU_RESULT_OFFSET, result);
+    menu[UI_OBJECT_VISIBLE_OFFSET] = panel[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    *(int32_t *)(menu + BATTLE_SUBMENU_INDEX_OFFSET) = -1;
+    g_test_globals.battle_running = 1;
+    g_original_battle_menu_update = TestSwitchMenuUpdate;
+    *actor = 1;
+    for (int realtime = 0; realtime <= 1; ++realtime) {
+        g_full_realtime_battle = realtime != 0;
+        *animation = 1;
+        CheckSwitch(menu, false, 0, 10, 0);
+        CheckSwitch(menu, false, 2, 12, 0);
+        CheckSwitch(menu, false, 1, 8, 0);
+        CheckSwitch(menu, true, 0, 8, 1);
+        *actor = 2;
+        CheckSwitch(menu, true, 0, 10, 0);
+        *animation = 0;
+        CheckSwitch(menu, true, 0, 10, 0);
+        CheckSwitch(menu, false, 1, 11, 0); /* native settled click */
+        CheckSwitch(menu, true, 1, 8, 1);
+        CheckSwitch(menu, true, 0, 10, 0);
+        CheckSwitch(menu, false, 0, 10, 0);
+        CheckSwitch(menu, true, 0, 8, 1);
+        CheckSwitch(menu, false, 0, 10, 0);
+        *animation = 2;
+        CheckSwitch(menu, true, 1, 11, 0);
+        *animation = 1;
+        CheckSwitch(menu, true, 0, 10, 0);
+        CheckSwitch(menu, false, 0, 10, 0);
+        g_test_globals.battle_running = 0;
+        CheckSwitch(menu, true, 0, 10, 0);
+        g_test_globals.battle_running = 1;
+        CheckSwitch(menu, true, 0, 10, 0);
+        CheckSwitch(menu, false, 0, 10, 0);
+        menu[BATTLE_SUBMENU_ACTIVE_OFFSET] = 1;
+        *(int32_t *)(menu + BATTLE_SUBMENU_INDEX_OFFSET) = 0;
+        CheckSwitch(menu, true, 1, 11, 0);
+        menu[BATTLE_SUBMENU_ACTIVE_OFFSET] = 0;
+        *(int32_t *)(menu + BATTLE_SUBMENU_INDEX_OFFSET) = -1;
+        CheckSwitch(menu, true, 0, 10, 0);
+        CheckSwitch(menu, false, 0, 10, 0);
+        *actor = -1;
+        CheckSwitch(menu, true, 1, 11, 0);
+        *actor = 1;
+        CheckSwitch(menu, false, 0, 10, 0);
+        result[0] = 1;
+        CheckSwitch(menu, true, 1, 11, 0);
+        result[0] = 0;
+        CheckSwitch(menu, false, 0, 10, 0);
+    }
+    g_full_realtime_battle = false;
+    g_original_switch_input = NULL;
+}
+
 static void TestRealtimeBattle(void) {
     uint8_t menu[0x600] = {0}, dial[0x2C] = {0};
     SetTestPointer(menu, BATTLE_DIAL_CONTROL_OFFSET, dial);
     SetTestPointer(dial, BATTLE_DIAL_SPRITE_OFFSET, &dial_starts);
     menu[BATTLE_DIAL_PLAYING_OFFSET] = 1;
     g_original_battle_menu_update = TestMenuUpdate;
+    g_full_realtime_battle = false;
+    g_test_globals.battle_running = 1;
+    next_submenu = 2;
+    menu_output_clock = 0;
+    RuntimeBattleMenuUpdate(menu);
+    REQUIRE(!g_test_globals.battle_running);
+    menu[BATTLE_SUBMENU_ACTIVE_OFFSET] = 0;
+    g_full_realtime_battle = true;
     for (int mod = 0; mod <= 1; ++mod) {
         g_attack_pauses = mod != 0;
         for (int command = 0; command <= 3; ++command) {
@@ -2899,6 +3003,7 @@ static void TestRealtimeBattle(void) {
     menu_output_clock = 0;
     RuntimeBattleMenuUpdate(menu);
     REQUIRE(!g_test_globals.battle_running);
+    g_full_realtime_battle = false;
 }
 
 static void TestBattleItemCommand(void) {
@@ -3103,8 +3208,43 @@ static void TestBattleEffectExpiry(void) {
     original_actor_tick = NULL;
 }
 
+static void TestBattleStats(void) {
+    int32_t role[149] = {100, 80, 110, 20}, panel[0x5C8 / 4] = {0};
+    uint8_t group[0x598] = {0};
+    int32_t controls[4][0x48 / 4] = {0};
+    for (int i = 0; i < 4; ++i) SetTestPointer(group, 0x588 + i * 4, controls[i]);
+    SetTestPointer(panel, 0x5C4, group);
+    panel[0x588 / 4] = 8;
+    panel[0x5B8 / 4] = 3;
+    g_test_party[3] = role;
+    original_status = ReadStatusId;
+    original_status_tick = TestStatusTick;
+    fix_status_icons = false;
+    status_draw_count = 0;
+    REQUIRE(DrawBattleStatus(panel) == 8);
+    for (int i = 0; i < 4; ++i) REQUIRE(controls[i][0x44 / 4] == role[i]);
+    role[144] = 15;
+    REQUIRE(TickBattleStatus(panel) && controls[0][0x44 / 4] == 100);
+    ((uint8_t *)panel)[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    REQUIRE(TickBattleStatus(panel) && controls[0][0x44 / 4] == 130);
+    role[144] = 0;
+    REQUIRE(TickBattleStatus(panel) && controls[0][0x44 / 4] == 100);
+    REQUIRE(status_draw_count == 1 && role[0] == 100);
+    mod_status = true;
+    controls[0][0x44 / 4] = 999;
+    REQUIRE(DrawBattleStatus(panel) == 8 && controls[0][0x44 / 4] == 999);
+    role[144] = 10;
+    REQUIRE(TickBattleStatus(panel) && controls[0][0x44 / 4] == 131);
+    REQUIRE(status_draw_count == 2);
+    mod_status = false;
+    fix_status_icons = true;
+    REQUIRE(DrawBattleStatus(panel) == 2 && controls[0][0x44 / 4] == 130);
+    g_test_party[3] = NULL;
+}
+
 static void TestPartyFixes(void) {
-    int32_t panel[0x5C0 / 4] = {0}, actor[0xDE4 / 4] = {0};
+    int32_t panel[0x5C8 / 4] = {0}, actor[0xDE4 / 4] = {0};
+    fix_status_icons = true;
     original_status = ReadStatusId;
     original_status_tick = TestStatusTick;
     g_test_party[1] = &actor[0x84C / 4];
@@ -3275,6 +3415,8 @@ int main(void) {
     TestBattleEffectExpiry();
     TestRevivedTargets();
     TestThunderText();
+    TestBattleSwitch();
+    TestBattleStats();
     TestRealtimeBattle();
     TestBattleItemCommand();
     TestMapLayerSave();

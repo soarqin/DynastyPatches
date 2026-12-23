@@ -21,6 +21,7 @@ bool InstallGameHook(uintptr_t address, const uint8_t *expected, size_t expected
                      LPVOID detour, LPVOID *original);
 bool ValidateGameHooks(const CastleHook *hooks, size_t count);
 bool InstallGameHooks(const CastleHook *hooks, size_t count);
+bool InstallBattleStatus(bool mod300, bool original_fixes);
 bool InstallOriginalFixes(bool mod300);
 bool InstallBattleSpeedFix(void);
 bool InstallSummonProficiency(void);

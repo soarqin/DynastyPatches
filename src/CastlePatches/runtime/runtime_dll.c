@@ -88,6 +88,7 @@ void EncounterInitialHook(void);
 void EncounterRegenerationHook(void);
 void FramePacingTimerSetupHook(void);
 void GameLogicTickHook(void);
+void BattleSwitchInputHook(void);
 
 static HINSTANCE g_instance;
 static GetCursorPosFn g_original_get_cursor_pos;
@@ -96,6 +97,10 @@ static CreateWindowExAFn g_original_create_window_ex_a;
 static int (__cdecl *g_original_map_move_key)(int, int, int, int, int *);
 static void (__fastcall *g_original_shop_update)(void *);
 static uint8_t (__fastcall *g_original_battle_menu_update)(void *);
+void *g_original_switch_input;
+const uintptr_t g_battle_switch_command = BATTLE_SWITCH_COMMAND_ADDRESS;
+static const uint8_t *g_switch_key_menu;
+static bool g_full_realtime_battle;
 static bool g_attack_pauses;
 static uint32_t g_scale4 = 4;
 uint32_t g_experience_multiplier = 1;
@@ -800,7 +805,7 @@ static bool BattleSubmenuPauses(const uint8_t *menu) {
     return index <= 3 && (index != 0 || g_attack_pauses);
 }
 
-static uint8_t __fastcall RuntimeBattleMenuUpdate(void *object) {
+static uint8_t UpdateRealtimeBattleMenu(void *object) {
     uint8_t *menu = object;
     uint8_t *running = (uint8_t *)BATTLE_RUNNING_ADDRESS;
     uint8_t before = *running;
@@ -825,7 +830,44 @@ static uint8_t __fastcall RuntimeBattleMenuUpdate(void *object) {
     return result;
 }
 
-static bool InstallRealtimeBattleHook(bool mod300) {
+static bool CanSwitchActor(const uint8_t *menu) {
+    if (!*(const uint8_t *)BATTLE_RUNNING_ADDRESS || !menu[UI_OBJECT_VISIBLE_OFFSET] ||
+        menu[BATTLE_MENU_READY_OFFSET] || menu[BATTLE_SUBMENU_ACTIVE_OFFSET] ||
+        *(const int32_t *)(menu + BATTLE_SUBMENU_INDEX_OFFSET) != -1 ||
+        *(const int32_t *)(menu + BATTLE_MENU_ACTOR_OFFSET) <= 0) return false;
+    const uint8_t *result = *(const uint8_t *const *)(menu + BATTLE_MENU_RESULT_OFFSET);
+    const uint8_t *panel = *(const uint8_t *const *)(menu + BATTLE_COMMAND_MENU_OFFSET);
+    return result && !result[0] && panel && panel[UI_OBJECT_VISIBLE_OFFSET] &&
+           *(const uint32_t *)(panel + BATTLE_COMMAND_ANIMATION_OFFSET) <= 1;
+}
+
+int __cdecl ShouldSwitchActor(const uint8_t *menu, int click) {
+    if (menu == g_switch_key_menu) return CanSwitchActor(menu);
+    if (click != 1 || !CanSwitchActor(menu)) return 0;
+    const uint8_t *panel = *(const uint8_t *const *)(menu + BATTLE_COMMAND_MENU_OFFSET);
+    /* Leave settled clicks to the original branch and never unlock slide-out. */
+    return *(const uint32_t *)(panel + BATTLE_COMMAND_ANIMATION_OFFSET) == 1;
+}
+
+static int __cdecl ModSwitchKey(void) {
+    return g_switch_key_menu && CanSwitchActor(g_switch_key_menu);
+}
+
+static uint8_t __fastcall RuntimeBattleMenuUpdate(void *object) {
+    /* Sample even on ticks that never reach the switch branch. Holding Q through
+       a pause, a submenu or a simultaneous mouse click must not queue a switch. */
+    static bool held;
+    bool down = GetKeyState('Q') < 0;
+    bool pressed = down && !held;
+    held = down;
+    g_switch_key_menu = pressed && CanSwitchActor(object) ? object : NULL;
+    uint8_t result = g_full_realtime_battle ? UpdateRealtimeBattleMenu(object)
+                                            : g_original_battle_menu_update(object);
+    g_switch_key_menu = NULL;
+    return result;
+}
+
+static bool InstallBattleMenuHooks(bool mod300) {
     static const uint8_t update[] = {
         0x83, 0xEC, 0x18, 0x53, 0x55, 0x56, 0x57, 0x83, 0xCF, 0xFF, 0x8B, 0xF1,
     };
@@ -836,15 +878,33 @@ static bool InstallRealtimeBattleHook(bool mod300) {
         0x53, 0x8B, 0x48, 0x1C, 0xE8, 0xD8, 0x2E, 0x02, 0, 0xC6, 0x86, 0xB1, 0x05, 0, 0, 1,
     };
     static const uint8_t play[] = {0x56, 0x8B, 0xF1, 0x8A, 0x46, 0x08, 0x84, 0xC0, 0x74, 0x1C};
-    if (memcmp((const void *)BATTLE_MENU_PAUSE_ADDRESS, mod300 ? mod_pause : pause, sizeof(pause)) ||
-        memcmp((const void *)BATTLE_DIAL_RESUME_ADDRESS, resume, sizeof(resume)) ||
-        memcmp((const void *)BATTLE_DIAL_PLAY_FUNCTION_ADDRESS, play, sizeof(play))) {
+    static const uint8_t input[] = {
+        0x83, 0xF8, 1, 0x75, 0x46, 0x8B, 0x8E, 0xE8, 5, 0, 0, 0xE8, 0x34, 7, 0, 0, 0x84, 0xC0, 0x75, 0x37,
+    };
+    static const uint8_t command[] = {
+        0x8B, 0x8E, 0xE8, 5, 0, 0, 0xE8, 0x65, 6, 0, 0, 0x8B, 0x86, 0xA0, 5, 0, 0,
+        0x8B, 0x8E, 0x9C, 5, 0, 0, 0x89, 0x48, 4, 0x8B, 0x96, 0xA0, 5, 0, 0, 0xC7, 0x42, 0x5C, 8, 0, 0, 0,
+    };
+    static const uint8_t mod_input[] = {0x83, 0xF8, 1, 0x74, 9, 0xE8, 0x39, 0xB9, 0x56, 0, 0x84, 0xC0, 0x74, 0x3E};
+    static const uint8_t mod_key[] = {0x6A, 0x51, 0xFF, 0x15, 0xA8, 1, 0x46, 0, 0xC1, 0xF8, 0x0F, 0x24, 1, 0xC3};
+    const CastleHook vanilla = CASTLE_HOOK(BATTLE_SWITCH_INPUT_ADDRESS, input, BattleSwitchInputHook, &g_original_switch_input);
+    const CastleHook mod = CASTLE_HOOK(MOD300_SWITCH_KEY_ADDRESS, mod_key, ModSwitchKey, NULL);
+    const CastleHook hooks[] = {
+        CASTLE_HOOK(BATTLE_MENU_UPDATE_ADDRESS, update, RuntimeBattleMenuUpdate, &g_original_battle_menu_update),
+        mod300 ? mod : vanilla,
+    };
+    if (!ValidateGameHooks(hooks, ARRAYSIZE(hooks)) ||
+        (mod300 ? memcmp((const void *)BATTLE_SWITCH_INPUT_ADDRESS, mod_input, sizeof(mod_input))
+                : memcmp((const void *)BATTLE_SWITCH_COMMAND_ADDRESS, command, sizeof(command))) ||
+        (g_full_realtime_battle &&
+         (memcmp((const void *)BATTLE_MENU_PAUSE_ADDRESS, mod300 ? mod_pause : pause, sizeof(pause)) ||
+          memcmp((const void *)BATTLE_DIAL_RESUME_ADDRESS, resume, sizeof(resume)) ||
+          memcmp((const void *)BATTLE_DIAL_PLAY_FUNCTION_ADDRESS, play, sizeof(play))))) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
     g_attack_pauses = mod300;
-    return InstallGameHook(BATTLE_MENU_UPDATE_ADDRESS, update, sizeof(update),
-                           HOOK_ADDRESS(RuntimeBattleMenuUpdate), (LPVOID *)&g_original_battle_menu_update);
+    return InstallGameHooks(hooks, ARRAYSIZE(hooks));
 }
 
 /* The scene destructor can also run with the original 640x480 renderer. */
@@ -2400,8 +2460,11 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     if (MH_Initialize() != MH_OK) return 243;
     if (!InstallMapMoveKeyHook()) return 240;
     if (!InstallShopExitHook()) return 239;
-    if (LoadIniBool(ini, L"Patches", L"FullRealtimeBattle", false) && !InstallRealtimeBattleHook(mod300)) return 238;
-    if (LoadIniBool(ini, L"Patches", L"OriginalFixes", true) && !InstallOriginalFixes(mod300)) return 248;
+    g_full_realtime_battle = LoadIniBool(ini, L"Patches", L"FullRealtimeBattle", false);
+    if (!InstallBattleMenuHooks(mod300)) return 238;
+    bool original_fixes = LoadIniBool(ini, L"Patches", L"OriginalFixes", true);
+    if (!InstallBattleStatus(mod300, original_fixes)) return 237;
+    if (original_fixes && !InstallOriginalFixes(mod300)) return 248;
     if (*ini && GetPrivateProfileIntW(L"Patches", L"MaxLoot", ROLL_DEFAULT, ini) == ROLL_MINIMUM &&
         !InstallLootFilter()) return 254;
     if (mod300) {

@@ -28,6 +28,35 @@ def compare(before, after):
             print(f"  {ida_loader.get_fileregion_ea(i):08X}  {before[i]:02X} -> {after[i]:02X}")
 
 
+def compare_battle_controls(old, regular, hard):
+    """对比按键、动画、切换指令和队列。区间右端不含在内。"""
+    import ida_bytes
+    import ida_loader
+
+    print("战斗操作：原版与普通版、普通版与高难度版的差异字节数")
+    for label, start, end in (
+        ("计时器", 0x404A60, 0x404DD0),
+        ("取鼠标位置和按键", 0x430D90, 0x430E13),
+        ("按钮命中和松键", 0x431310, 0x4313DF),
+        ("切换指令生成", 0x41BDCC, 0x41BE20),
+        ("角色设置和读指令", 0x41BF30, 0x41C073),
+        ("指令栏动画", 0x41C380, 0x41C51C),
+        ("滑动位置", 0x436D80, 0x436DF5),
+        ("就绪队列入队和出队", 0x424170, 0x4241DD),
+        ("玩家角色轮换", 0x442FE8, 0x443225),
+    ):
+        offset = ida_loader.get_fileregion_offset(start)
+        size = end - start
+        part = slice(offset, offset + size)
+        if offset < 0 or ida_loader.get_fileregion_offset(end - 1) != offset + size - 1:
+            raise ValueError(f"非连续的代码区间 {start:08X}")
+        if regular[part] != ida_bytes.get_bytes(start, size):
+            raise ValueError(f"IDA 数据库与 RPG.exe 不符 {start:08X}")
+        counts = [sum(a != b for a, b in zip(x[part], y[part], strict=True))
+                  for x, y in ((old, regular), (regular, hard))]
+        print(f"  [{start:08X}, {end:08X}) {label} {counts[0]} / {counts[1]}")
+
+
 def inspect(directory):
     import ida_auto
     import ida_bytes
@@ -46,6 +75,7 @@ def inspect(directory):
     old, regular, hard = images
     compare(old, regular)
     compare(regular, hard)
+    compare_battle_controls(old, regular, hard)
 
     # 原版和 MOD 共有的文件区间不包括 $300。始终用 IDA 的节映射读取。
     for start, end in (
@@ -59,6 +89,9 @@ def inspect(directory):
         (0x443853, 0x44385B), (0x986E02, 0x986E76),
         (0x42450C, 0x424520), (0x4439EB, 0x443A2F), (0x443A90, 0x443AB2),
         (0x443BB4, 0x443BC6), (0x443BED, 0x443C04),
+        (0x41BD2E, 0x41BD53), (0x41BDCC, 0x41BE20), (0x98770F, 0x98771D),
+        (0x41C450, 0x41C46E), (0x41C4DC, 0x41C51C), (0x44315D, 0x44317B),
+        (0x41CC08, 0x41CC44), (0x423A74, 0x423A86), (0x42BAF2, 0x42BB2B),
     ):
         for ea in idautils.Heads(start, end):
             if idc.print_insn_mnem(ea) == "nop":

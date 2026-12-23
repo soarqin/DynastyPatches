@@ -13,7 +13,7 @@ typedef uint8_t (__fastcall *DebitStackFn)(void *, void *, int, int, int);
 typedef int (__fastcall *HealAmountFn)(void *, void *, void *, const int32_t *, const int32_t *, int);
 static RemoveItemFn original_remove_item;
 static HealAmountFn original_heal_amount;
-static bool mod_status;
+static bool mod_status, fix_status_icons;
 typedef int (__stdcall *CollectTargetsFn)(int primary, int side, int area, int capacity, int32_t *targets);
 static uint8_t (__fastcall *original_action_check)(void *actor);
 static uint8_t (__fastcall *original_read_command)(void *menu, void *edx, int32_t *command);
@@ -158,11 +158,28 @@ static uint32_t RoleEffects(const int32_t *role) {
     return mask;
 }
 
-static uint32_t ActiveEffects(const uint8_t *panel) {
+static const int32_t *StatusRole(const uint8_t *panel) {
     uint32_t index = *(const uint32_t *)(panel + 0x5B8);
-    if (index >= 8) return 0;
-    const int32_t *role = ((const int32_t *const *)BATTLE_PARTY_RECORDS_ADDRESS)[index];
-    return role ? RoleEffects(role) : 0;
+    if (index >= 8) return NULL;
+    return ((const int32_t *const *)BATTLE_PARTY_RECORDS_ADDRESS)[index];
+}
+
+static void UpdateBattleStats(const uint8_t *panel, const int32_t *role) {
+    /* Reuse the game's own equipment and status formulas. Hit and dodge are
+       separate combat values, not the chance of hitting any particular foe. */
+    typedef int32_t (__stdcall *StatFn)(const int32_t *);
+    const uint8_t *group = *(const uint8_t *const *)(panel + 0x5C4);
+    if (!role || !group) return;
+    uint8_t *const *controls = (uint8_t *const *)(group + 0x588);
+    const uintptr_t stats[] = {
+        mod_status ? MOD300_ATTACK_ADDRESS : BATTLE_ATTACK_ADDRESS,
+        mod_status ? MOD300_DEFENSE_ADDRESS : BATTLE_DEFENSE_ADDRESS,
+        BATTLE_HIT_ADDRESS,
+        mod_status ? MOD300_DODGE_ADDRESS : BATTLE_DODGE_ADDRESS,
+    };
+    for (size_t i = 0; i < ARRAYSIZE(stats); ++i) {
+        if (controls[i]) *(int32_t *)(controls[i] + 0x44) = ((StatFn)stats[i])(role);
+    }
 }
 
 static int __fastcall TickBattleActor(void *object) {
@@ -184,22 +201,66 @@ static int __fastcall TickBattleActor(void *object) {
 }
 
 static int __fastcall DrawBattleStatus(void *object) {
-    displayed_effects = ActiveEffects(object);
+    const int32_t *role = StatusRole(object);
+    displayed_effects = role ? RoleEffects(role) : 0;
     /* Both sprites use ID - 1. Only the two frame lookups need the modern ID.
        Stats come from the independent party index at +0x5B8. */
     int32_t *id = (int32_t *)((uint8_t *)object + 0x588);
-    if (mod_status || *id != 8) return original_status(object);
-    *id = 2;
+    bool remap = fix_status_icons && !mod_status && *id == 8;
+    if (remap) *id = 2;
     int result = original_status(object);
-    *id = 8;
+    if (remap) *id = 8;
+    /* Both mod builds already fill the four controls on a full redraw. */
+    if (!mod_status) UpdateBattleStats(object, role);
     return result;
 }
 
 static uint8_t __fastcall TickBattleStatus(void *object) {
-    /* The native tick refreshes HP and MP only. Reuse the native icon logic on changes. */
-    if (((uint8_t *)object)[0x579] && ActiveEffects(object) != displayed_effects)
-        DrawBattleStatus(object);
+    /* Native ticks only update HP and MP. Refresh the numbers when a timer
+       changes sign, without enabling the optional icon fixes. */
+    if (((uint8_t *)object)[UI_OBJECT_VISIBLE_OFFSET]) {
+        const int32_t *role = StatusRole(object);
+        uint32_t effects = role ? RoleEffects(role) : 0;
+        if (role && effects != displayed_effects) {
+            if (fix_status_icons) DrawBattleStatus(object);
+            else {
+                displayed_effects = effects;
+                UpdateBattleStats(object, role);
+            }
+        }
+    }
     return original_status_tick(object);
+}
+
+bool InstallBattleStatus(bool mod300, bool original_fixes) {
+    static const uint8_t status[] = {0x83, 0xEC, 0x1C, 0x53, 0x55, 0x56, 0x57};
+    static const uint8_t tick[] = {0x56, 0x8B, 0xF1, 0x8B, 0x86, 0xC0, 0x05, 0, 0};
+    static const uint8_t records[] = {0x8B, 0x34, 0x85, 0x04, 0xFD, 0x89, 0};
+    static const uint8_t attack[] = {0x56, 0x8B, 0x74, 0x24, 8, 0x56, 0xE8, 0x75, 0xFF, 0xFF, 0xFF, 0x8B, 0x8E, 0xF4, 1, 0, 0};
+    static const uint8_t defense[] = {0x56, 0x8B, 0x74, 0x24, 8, 0x56, 0xE8, 0x75, 0xFF, 0xFF, 0xFF, 0x8B, 0x8E, 0x24, 2, 0, 0};
+    static const uint8_t accuracy[] = {0x8B, 0x15, 0xC8, 1, 0x8B, 0, 0x56, 0x8B, 0x74, 0x24, 8, 0x33, 0xC9};
+    static const uint8_t mod_attack[] = {0x56, 0x8B, 0x74, 0x24, 8, 0x56, 0xE8, 0xB7, 0xFF, 0xFF, 0xFF, 0x8B, 0x8E, 0xF4, 1, 0, 0};
+    static const uint8_t mod_defense[] = {0x56, 0x8B, 0x74, 0x24, 8, 0x56, 0xE8, 0xB2, 0xFF, 0xFF, 0xFF, 0x8B, 0x8E, 0x24, 2, 0, 0};
+    static const uint8_t mod_accuracy[] = {0x8B, 0x15, 0xC8, 1, 0x8B, 0, 0x56, 0x8B, 0x74, 0x24, 8, 0x57, 0x55};
+    const CastleHook hooks[] = {
+        CASTLE_HOOK(BATTLE_STATUS_FUNCTION_ADDRESS, status, DrawBattleStatus, &original_status),
+        CASTLE_HOOK(BATTLE_STATUS_TICK_ADDRESS, tick, TickBattleStatus, &original_status_tick),
+    };
+    if (!ValidateGameHooks(hooks, ARRAYSIZE(hooks)) ||
+        memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
+        memcmp((void *)(mod300 ? MOD300_ATTACK_ADDRESS : BATTLE_ATTACK_ADDRESS),
+               mod300 ? mod_attack : attack, sizeof(attack)) ||
+        memcmp((void *)(mod300 ? MOD300_DEFENSE_ADDRESS : BATTLE_DEFENSE_ADDRESS),
+               mod300 ? mod_defense : defense, sizeof(defense)) ||
+        memcmp((void *)BATTLE_HIT_ADDRESS, mod300 ? mod_accuracy : accuracy, sizeof(accuracy)) ||
+        memcmp((void *)(mod300 ? MOD300_DODGE_ADDRESS : BATTLE_DODGE_ADDRESS),
+               mod300 ? mod_accuracy : accuracy, sizeof(accuracy))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    mod_status = mod300;
+    fix_status_icons = original_fixes;
+    return InstallGameHooks(hooks, ARRAYSIZE(hooks));
 }
 
 static void UpdateBattleSpeed(uint8_t *actor) {
@@ -380,9 +441,6 @@ bool InstallOriginalFixes(bool mod300) {
     static const uint8_t recover[] = {0x8A, 0x44, 0x24, 0x13, 0x5F, 0x3A, 0xC3, 0x5D, 0x74, 0x4B};
     static const uint8_t confirm[] = {0x8B, 0x81, 0xB0, 0x05, 0, 0};
     static const uint8_t spell[] = {0x83, 0xEC, 0x5C, 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x68};
-    static const uint8_t status[] = {0x83, 0xEC, 0x1C, 0x53, 0x55, 0x56, 0x57};
-    static const uint8_t tick[] = {0x56, 0x8B, 0xF1, 0x8B, 0x86, 0xC0, 0x05, 0, 0};
-    static const uint8_t records[] = {0x8B, 0x34, 0x85, 0x04, 0xFD, 0x89, 0};
     static const uint8_t actor_tick[] = {0x56, 0x8B, 0xF1, 0x57, 0x6A, 0x09, 0x8B, 0x86, 0xA4, 0x0B, 0, 0};
     static const uint8_t refresh[] = {0xA0, 0xFC, 0xFD, 0x89, 0, 0x83, 0xEC, 0x18, 0x84, 0xC0};
     static const uint8_t action_check[] = {0x83, 0xEC, 0x08, 0x53, 0x55, 0x57, 0x8B, 0xF9};
@@ -408,8 +466,6 @@ bool InstallOriginalFixes(bool mod300) {
         CASTLE_HOOK(MAP_SAVE_FILE_ADDRESS, save_file, SaveMapLayer, &original_save_file),
         CASTLE_HOOK(MAP_RESTORE_ADDRESS, restore_map, RestoreMapLayer, &original_restore_map),
         CASTLE_HOOK(FIELD_SPELL_FUNCTION_ADDRESS, spell, CastFieldSpell, &original_field_spell),
-        CASTLE_HOOK(BATTLE_STATUS_FUNCTION_ADDRESS, status, DrawBattleStatus, &original_status),
-        CASTLE_HOOK(BATTLE_STATUS_TICK_ADDRESS, tick, TickBattleStatus, &original_status_tick),
         CASTLE_HOOK(BATTLE_ACTOR_TICK_ADDRESS, actor_tick, TickBattleActor, &original_actor_tick),
         CASTLE_HOOK(BATTLE_ITEM_RESULT_ADDRESS, item_result, BattleItemResultHook, &g_original_item_result),
         CASTLE_HOOK(BATTLE_COMMAND_READ_ADDRESS, read_command, ReadBattleCommand, &original_read_command),
@@ -436,12 +492,10 @@ bool InstallOriginalFixes(bool mod300) {
         memcmp((void *)BATTLE_COMMAND_COPY_ADDRESS, copy_command, sizeof(copy_command)) ||
         memcmp((void *)BATTLE_ITEM_DEBIT_ADDRESS, item_debit, sizeof(item_debit)) ||
         memcmp((void *)MAP_LAYER_NAME_CALL_ADDRESS, layer_name, sizeof(layer_name)) ||
-        memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
         memcmp((void *)refresh_address, refresh, sizeof(refresh))) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
-    mod_status = mod300;
     if (mod300) return InstallGameHooks(shared, ARRAYSIZE(shared));
 
     if (!ValidateBytePatches(kOfflineFixSites, ARRAYSIZE(kOfflineFixSites)) ||

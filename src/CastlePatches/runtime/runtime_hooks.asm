@@ -37,6 +37,9 @@ extern _g_original_inn_recovery
 extern _g_original_spear_result
 extern _g_original_item_result
 extern _g_original_item_search
+extern _g_original_switch_input
+extern _g_battle_switch_command
+extern _ShouldSwitchActor
 extern _g_original_spell_roll
 extern _g_original_damage_text
 extern _g_original_mod_experience
@@ -74,10 +77,27 @@ global _InnRecoveryHook
 global _SpearResultHook
 global _BattleItemResultHook
 global _BattleItemSearchHook
+global _BattleSwitchInputHook
 global _BattleSpellRollHook
 global _BattleDamageTextHook
 
 section .text
+
+; The main menu has already processed pending commands and submenu cancellation.
+; ESI is the menu, EAX is the native full-screen button result. Rejoin the
+; native command-8 path only for a new Q press or an early right release.
+_BattleSwitchInputHook:
+    pushad
+    push eax
+    push esi
+    call _ShouldSwitchActor
+    add esp, 8
+    test eax, eax
+    popad
+    jz .native
+    jmp [_g_battle_switch_command]
+.native:
+    jmp [_g_original_switch_input]
 
 ; ESI points to the current item ID. Preserve rand() in EAX for story materials.
 ; For other slots, 99 % 100 passes only guaranteed drops (threshold >= 99).
