@@ -7,6 +7,7 @@
 static struct {
     uintptr_t renderer, scene, state, system_menu, ordinary_menu, command, cursor_sprite;
     uintptr_t background, fbx, camera_object, battle_menu, sprite_target[6];
+    const uint8_t *battle_actors[BATTLE_ACTOR_COUNT];
     int32_t effect_state;
     int32_t camera[2];
     uintptr_t camera_target;
@@ -37,6 +38,8 @@ static int __cdecl TestEncounterInit(int enabled) {
 #undef BATTLE_BACKGROUND_ADDRESS
 #undef BATTLE_MENU_ADDRESS
 #define BATTLE_MENU_ADDRESS ((uintptr_t)&g_test_globals.battle_menu)
+#undef BATTLE_ACTOR_TABLE_ADDRESS
+#define BATTLE_ACTOR_TABLE_ADDRESS ((uintptr_t)g_test_globals.battle_actors)
 #undef BATTLE_RUNNING_ADDRESS
 #define BATTLE_RUNNING_ADDRESS ((uintptr_t)&g_test_globals.battle_running)
 static uint8_t __fastcall TestPlayDial(void *sprite, void *edx, int frame);
@@ -376,6 +379,7 @@ static void Setup(bool rgb565) {
 }
 
 static void BeginGrayMenu(uint32_t target) {
+    g_widescreen = true;
     BeginFixedTransition(&g_transition, (uintptr_t)g_test_scene, target);
     REQUIRE(MapTransitionColor(&g_transition, (uintptr_t)g_test_scene, 3, 0, g_test_tick) == 0);
     REQUIRE(g_transition.phase == CASTLE_TRANSITION_FIXED);
@@ -1434,6 +1438,58 @@ static void CheckPanel(uint8_t *panel, uintptr_t vtable, int x, int expected) {
     REQUIRE(g_drawn_panel_x == expected && *(int32_t *)(panel + UI_OBJECT_X_OFFSET) == x);
 }
 
+static void TestBattleInspectPanel(void) {
+    uint8_t panel[0x580] = {0}, other[0x580] = {0};
+    int32_t actor[0xDE4 / 4] = {0};
+    int32_t *action = &actor[BATTLE_ACTOR_ACTION_OFFSET / 4];
+    int32_t *phase = &actor[BATTLE_ACTOR_PHASE_OFFSET / 4];
+    panel[UI_OBJECT_ENABLED_OFFSET] = panel[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    g_original_ui_object_draw = ReadPanelX;
+    for (int wide = 0; wide <= 1; ++wide) {
+        g_widescreen = wide != 0;
+        CheckPanel(panel, BATTLE_INSPECT_VTABLE, 5, 5);
+        for (unsigned slot = 0; slot < BATTLE_ACTOR_COUNT; ++slot) {
+            g_test_globals.battle_actors[slot] = (const uint8_t *)actor;
+            *action = 3003; /* normal attack */
+            *phase = 1003;
+            CheckPanel(panel, BATTLE_INSPECT_VTABLE, 5, 5);
+            *action = 3004;
+            for (int frame = 1002; frame <= 1004; ++frame) {
+                *phase = frame;
+                g_drawn_panel_x = -1;
+                REQUIRE(!RuntimeUiObjectDraw(panel, NULL) && g_drawn_panel_x == -1);
+                REQUIRE(panel[UI_OBJECT_VISIBLE_OFFSET] && panel[UI_OBJECT_ENABLED_OFFSET]);
+                CheckPanel(other, BATTLE_COMMAND_VTABLE, 535, wide ? 535 + 2 * SIDE : 535);
+            }
+            *phase = 1005;
+            CheckPanel(panel, BATTLE_INSPECT_VTABLE, 5, 5);
+            *action = 3009;
+            CheckPanel(panel, BATTLE_INSPECT_VTABLE, 5, 5); /* item queued */
+            *phase = 1006;
+            REQUIRE(!RuntimeUiObjectDraw(panel, NULL));
+            *phase = 1007;
+            REQUIRE(!RuntimeUiObjectDraw(panel, NULL));
+            actor[BATTLE_ACTOR_ID_OFFSET / 4] = -1; /* removed before the next tick */
+            CheckPanel(panel, BATTLE_INSPECT_VTABLE, 5, 5);
+            actor[BATTLE_ACTOR_ID_OFFSET / 4] = 0;
+            *phase = 1001; /* mod returns to 1001, original to 1005 */
+            CheckPanel(panel, BATTLE_INSPECT_VTABLE, 5, 5);
+            g_test_globals.battle_actors[slot] = NULL;
+        }
+        /* A target dismissed by the game must stay hidden after playback. */
+        g_test_globals.battle_actors[8] = (const uint8_t *)actor;
+        *action = 3004;
+        *phase = 1003;
+        REQUIRE(!RuntimeUiObjectDraw(panel, NULL));
+        panel[UI_OBJECT_VISIBLE_OFFSET] = 0;
+        *phase = 1005;
+        RuntimeUiObjectDraw(panel, NULL);
+        REQUIRE(!panel[UI_OBJECT_VISIBLE_OFFSET]);
+        g_test_globals.battle_actors[8] = NULL;
+        panel[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    }
+}
+
 static void TestSettlementPanels(void *sf2) {
     uint8_t loot[0x580] = {0}, level[0x580] = {0};
     /* Both pages can be visible during the handoff to the level-up screen. */
@@ -1516,6 +1572,7 @@ static void TestBattleUi(void *sf2) {
     g_map_active = 0;
 
     RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
+    TestBattleInspectPanel();
     CheckPanel(panel, BATTLE_DIAL_VTABLE, 0, 224);
     CheckPanel(panel, BATTLE_COMMAND_VTABLE, 0, 224);
     CheckPanel(panel, 0, 5, SIDE + 5);

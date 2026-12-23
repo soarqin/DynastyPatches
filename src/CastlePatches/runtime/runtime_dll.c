@@ -1322,18 +1322,40 @@ static int BattleUiOffset(uintptr_t vtable, int x) {
     }
 }
 
+static bool BattleSkillOrItemPlaying(void) {
+    /* Normal attacks share the skill phases. An item can be queued in
+       action 3009 before its animation starts. Check both fields. */
+    const uint8_t *const *actors = (const uint8_t *const *)BATTLE_ACTOR_TABLE_ADDRESS;
+    for (unsigned i = 0; i < BATTLE_ACTOR_COUNT; ++i) {
+        const uint8_t *actor = actors[i];
+        if (!actor || *(const int32_t *)(actor + BATTLE_ACTOR_ID_OFFSET) < 0) continue;
+        int32_t action = *(const int32_t *)(actor + BATTLE_ACTOR_ACTION_OFFSET);
+        int32_t phase = *(const int32_t *)(actor + BATTLE_ACTOR_PHASE_OFFSET);
+        if (action == 3004 && phase >= 1002 && phase <= 1004) return true;
+        if (action == 3009 && (phase == 1006 || phase == 1007)) return true;
+    }
+    return false;
+}
+
 static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
     (void)unused_edx;
     uintptr_t ui = (uintptr_t)object;
+    uintptr_t vtable = *(const uintptr_t *)ui;
+    /* Skip only this draw. The native panel tick still updates HP/MP and
+       dismisses a defeated target, even while the animation is playing. */
+    if (vtable == BATTLE_INSPECT_VTABLE && *(const uint8_t *)(ui + UI_OBJECT_VISIBLE_OFFSET) &&
+        BattleSkillOrItemPlaying()) return 0;
+    if (!g_widescreen) return g_original_ui_object_draw(object);
+
     uintptr_t menu = *(const uintptr_t *)SYSTEM_MENU_OBJECT_ADDRESS;
     uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
     uintptr_t scene = *(const uintptr_t *)CURRENT_MAP_SCENE_ADDRESS;
-    if (g_widescreen && DrawingBattleFrame(renderer)) {
+    if (DrawingBattleFrame(renderer)) {
         /* Text, number sprites and controls read the same parent X. Keep
            the game's own slide positions and selector math unmodified. */
         int32_t *x = (int32_t *)(ui + UI_OBJECT_X_OFFSET);
         int32_t original = *x;
-        *x += BattleUiOffset(*(const uintptr_t *)ui, original);
+        *x += BattleUiOffset(vtable, original);
         bool previous = g_drawing_battle_ui;
         g_drawing_battle_ui = true;
         uint8_t result = g_original_ui_object_draw(object);
@@ -1347,12 +1369,26 @@ static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
     g_suppress_ui_sprite = visible && menu != 0 &&
         ui == *(const uintptr_t *)(menu + SYSTEM_MENU_RETURN_MASK_OFFSET) &&
         IsGraySystemMenuReturn(menu, renderer, scene);
-    if (g_widescreen && visible && !g_suppress_ui_sprite) ClearBattleHold();
+    if (visible && !g_suppress_ui_sprite) ClearBattleHold();
     /* Keep the menu background while its elements slide outward. Suppress
        only FANIN pixels; switch to the gray map after menu destruction. */
     uint8_t result = g_original_ui_object_draw(object);
     g_suppress_ui_sprite = previous;
     return result;
+}
+
+static bool InstallUiObjectDrawHook(void) {
+    static const uint8_t draw[] = {0x56, 0x8B, 0xF1, 0x8A, 0x86, 0x78, 0x05, 0x00, 0x00};
+    static const uint8_t actor_store[] = {
+        0x89, 0x34, 0x85, 0x94, 0xFD, 0x89, 0x00, 0x8B, 0x86, 0x2C, 0x07, 0, 0,
+    };
+    if (((const uintptr_t *)BATTLE_INSPECT_VTABLE)[1] != UI_OBJECT_DRAW_FUNCTION_ADDRESS ||
+        memcmp((const void *)BATTLE_ACTOR_REGISTER_ADDRESS, actor_store, sizeof(actor_store))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    return InstallGameHook(UI_OBJECT_DRAW_FUNCTION_ADDRESS, draw, sizeof(draw),
+                           HOOK_ADDRESS(RuntimeUiObjectDraw), (LPVOID *)&g_original_ui_object_draw);
 }
 
 /* Rewards and level-ups overlay the same FLR draw as the battle. Keep
@@ -1724,7 +1760,6 @@ static bool InstallTransitionHooks(void) {
     static const uint8_t suspend_expected[] = {0x51, 0xC6, 0x81, 0x19, 0x02, 0x00, 0x00, 0x01};
     static const uint8_t menu_release_expected[] = {0x6A, 0xFF, 0x68, 0xC8, 0xD7, 0x45, 0x00};
     static const uint8_t system_menu_release_expected[] = {0x6A, 0xFF, 0x68, 0xA6, 0xEF, 0x45, 0x00};
-    static const uint8_t ui_draw_expected[] = {0x56, 0x8B, 0xF1, 0x8A, 0x86, 0x78, 0x05, 0x00, 0x00};
     static const uint8_t save_load_expected[] = {0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF};
     const CastleHook hooks[] = {
         CASTLE_HOOK(MAP_EFFECT_FUNCTION_ADDRESS, effect_expected, RuntimeMapEffect, &g_original_map_effect),
@@ -1736,7 +1771,6 @@ static bool InstallTransitionHooks(void) {
         CASTLE_HOOK(MAP_SCENE_SUSPEND_FUNCTION_ADDRESS, suspend_expected, RuntimeMapSuspend, &g_original_map_suspend),
         CASTLE_HOOK(ORDINARY_MENU_RELEASE_FUNCTION_ADDRESS, menu_release_expected, RuntimeMenuRelease, &g_original_menu_release),
         CASTLE_HOOK(SYSTEM_MENU_RELEASE_FUNCTION_ADDRESS, system_menu_release_expected, RuntimeSystemMenuRelease, &g_original_system_menu_release),
-        CASTLE_HOOK(UI_OBJECT_DRAW_FUNCTION_ADDRESS, ui_draw_expected, RuntimeUiObjectDraw, &g_original_ui_object_draw),
         CASTLE_HOOK(UI_HIT_TEST_ADDRESS, hit_test, RuntimeUiHitTest, &g_original_ui_hit_test),
         CASTLE_HOOK(UI_SET_POSITION_ADDRESS, set_position, RuntimeUiSetPosition, &g_original_ui_set_position),
         CASTLE_HOOK(UI_READ_EVENT_ADDRESS, read_event, RuntimeUiReadEvent, &g_original_ui_read_event),
@@ -2461,7 +2495,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     if (!InstallMapMoveKeyHook()) return 240;
     if (!InstallShopExitHook()) return 239;
     g_full_realtime_battle = LoadIniBool(ini, L"Patches", L"FullRealtimeBattle", false);
-    if (!InstallBattleMenuHooks(mod300)) return 238;
+    if (!InstallBattleMenuHooks(mod300) || !InstallUiObjectDrawHook()) return 238;
     if (!InstallBattleSkills(mod300)) return 236;
     bool original_fixes = LoadIniBool(ini, L"Patches", L"OriginalFixes", true);
     if (!InstallBattleStatus(mod300, original_fixes)) return 237;

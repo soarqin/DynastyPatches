@@ -186,7 +186,7 @@ static int __fastcall TickBattleActor(void *object) {
     /* The native tick refreshes sprites in phase 1001. After the first action
        the actor waits in 1005 instead. Leave mid-animation hiding to the game. */
     const uint8_t *actor = object;
-    if (*(const int32_t *)(actor + 0x7A4) != 1005 || actor[0x70F])
+    if (*(const int32_t *)(actor + BATTLE_ACTOR_PHASE_OFFSET) != 1005 || actor[0x70F])
         return original_actor_tick(object);
 
     const int32_t *role = (const int32_t *)(actor + 0x84C);
