@@ -563,24 +563,26 @@ static BOOL WINAPI RuntimeSetCursorPos(int x, int y) {
         viewport.top + FirstOutputPixel(y, viewport.bottom - viewport.top, GAME_CLIENT_HEIGHT));
 }
 
-static uint8_t SetUiPosition(uintptr_t caller, int x, int y) {
+static uint8_t SetBattleCommandPosition(int x, int y) {
     g_pending_command_menu = 0;
-    bool defer = false;
-    if (caller == BATTLE_COMMAND_POSITION_CALL + 5) {
-        if (BattleFramePresented()) {
-            x += WIDESCREEN_SIDE_WIDTH;
-        } else {
-            /* A fast actor can open the first command menu during FBX. */
-            defer = true;
-        }
-    }
+    /* Only widescreen hooks the game's thin SetCursorPos wrapper. */
+    if (!g_widescreen) return SetCursorPos(x, y) != FALSE;
+    if (BattleFramePresented()) return g_original_ui_set_position(x + WIDESCREEN_SIDE_WIDTH, y);
+
+    /* A fast actor can open the first command menu during FBX. */
     uint8_t result = g_original_ui_set_position(x, y);
-    if (defer && result && g_original_get_cursor_pos &&
+    if (result && g_original_get_cursor_pos &&
         g_original_get_cursor_pos(&g_pending_command_screen)) {
         g_pending_command_menu = *(const uintptr_t *)BATTLE_MENU_ADDRESS;
         g_pending_command_cursor = (POINT){x, y};
     }
     return result;
+}
+
+static uint8_t SetUiPosition(uintptr_t caller, int x, int y) {
+    if (caller == BATTLE_COMMAND_POSITION_CALL + 5) return SetBattleCommandPosition(x, y);
+    g_pending_command_menu = 0;
+    return g_original_ui_set_position(x, y);
 }
 
 static uint8_t __stdcall RuntimeUiSetPosition(int x, int y) {
@@ -860,16 +862,32 @@ static uint8_t __fastcall RuntimeBattleMenuUpdate(void *object) {
     bool down = GetKeyState('Q') < 0;
     bool pressed = down && !held;
     held = down;
+    const uint8_t *menu = object;
+    bool was_ready = menu[BATTLE_MENU_READY_OFFSET] != 0;
     g_switch_key_menu = pressed && CanSwitchActor(object) ? object : NULL;
     uint8_t result = g_full_realtime_battle ? UpdateRealtimeBattleMenu(object)
                                             : g_original_battle_menu_update(object);
     g_switch_key_menu = NULL;
+    /* Target selection restores the previous list position. Return to the
+       bar once on commit, excluding actor switches (8). Cancels and status
+       already reopen the bar through the game's own positioning call. */
+    if (!was_ready && menu[BATTLE_MENU_READY_OFFSET]) {
+        const int32_t *command = *(const int32_t *const *)(menu + BATTLE_MENU_RESULT_OFFSET);
+        if (command && *(const uint8_t *)command && command[23] != 8)
+            SetBattleCommandPosition(620, 140);
+    }
     return result;
 }
 
 static bool InstallBattleMenuHooks(bool mod300) {
     static const uint8_t update[] = {
         0x83, 0xEC, 0x18, 0x53, 0x55, 0x56, 0x57, 0x83, 0xCF, 0xFF, 0x8B, 0xF1,
+    };
+    static const uint8_t commit[] = {
+        0x38, 0x9E, 0xA4, 5, 0, 0, 0x74, 0x79, 0x8B, 0x8E, 0xA0, 5, 0, 0, 0x38, 0x19, 0x74, 0x4A,
+    };
+    static const uint8_t position[] = {
+        0x68, 0x8C, 0, 0, 0, 0x68, 0x6C, 2, 0, 0, 0xE8, 0xEE, 0x1A, 2, 0,
     };
     static const uint8_t pause[] = {0x3B, 0xFB, 0x74, 0x06, 0x88, 0x1D, 0xDC, 0x96, 0x46, 0x00};
     static const uint8_t mod_pause[] = {0x90, 0x90, 0x90, 0x90, 0x88, 0x1D, 0xDC, 0x96, 0x46, 0x00};
@@ -894,6 +912,8 @@ static bool InstallBattleMenuHooks(bool mod300) {
         mod300 ? mod : vanilla,
     };
     if (!ValidateGameHooks(hooks, ARRAYSIZE(hooks)) ||
+        memcmp((const void *)BATTLE_MENU_COMMIT_ADDRESS, commit, sizeof(commit)) ||
+        memcmp((const void *)BATTLE_COMMAND_POSITION_ARGS, position, sizeof(position)) ||
         (mod300 ? memcmp((const void *)BATTLE_SWITCH_INPUT_ADDRESS, mod_input, sizeof(mod_input))
                 : memcmp((const void *)BATTLE_SWITCH_COMMAND_ADDRESS, command, sizeof(command))) ||
         (g_full_realtime_battle &&
@@ -1744,10 +1764,8 @@ static bool InstallTransitionHooks(void) {
     static const uint8_t hit_test[] = {0x8A, 0x41, 0x45, 0x84, 0xC0, 0x75, 0x03};
     static const uint8_t set_position[] = {0x8B, 0x44, 0x24, 0x08, 0x8B, 0x4C, 0x24, 0x04, 0x50, 0x51};
     static const uint8_t read_event[] = {0x8B, 0x81, 0x44, 0x02, 0x00, 0x00, 0x33, 0xD2};
-    static const uint8_t command_call[] = {0xE8, 0xEE, 0x1A, 0x02, 0x00};
     static const uint8_t target_call[] = {0xE8, 0xB6, 0x7D, 0xFF, 0xFF};
-    if (memcmp((const void *)BATTLE_COMMAND_POSITION_CALL, command_call, sizeof(command_call)) ||
-        memcmp((const void *)BATTLE_TARGET_EVENT_CALL, target_call, sizeof(target_call))) {
+    if (memcmp((const void *)BATTLE_TARGET_EVENT_CALL, target_call, sizeof(target_call))) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }

@@ -161,6 +161,7 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 }
 #define GetTickCount TestTickCount
 #define GetKeyState TestKeyState
+#define SetCursorPos RuntimeSetCursorPos
 #define QueryPerformanceCounter TestPerformanceCounter
 #define QueryPerformanceFrequency TestPerformanceFrequency
 #define ShaderPresentSurface TestShaderPresentSurface
@@ -174,6 +175,7 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 #undef ShaderPresentSurface
 #undef GetTickCount
 #undef GetKeyState
+#undef SetCursorPos
 #undef QueryPerformanceCounter
 #undef QueryPerformanceFrequency
 
@@ -1523,6 +1525,70 @@ static uint8_t __stdcall SetTestPosition(int x, int y) {
     return RuntimeSetCursorPos(x, y) != FALSE;
 }
 
+static uint8_t __fastcall FinishTestCommand(void *object) {
+    uint8_t *menu = object;
+    const uint8_t *command = *(const uint8_t *const *)(menu + BATTLE_MENU_RESULT_OFFSET);
+    menu[BATTLE_MENU_READY_OFFSET] = command[0];
+    menu[BATTLE_SUBMENU_ACTIVE_OFFSET] = 0;
+    *(int32_t *)(menu + BATTLE_SUBMENU_INDEX_OFFSET) = -1;
+    return 42;
+}
+
+static void TestBattleCommandCursor(void) {
+    uint8_t menu[0x600] = {0};
+    int32_t command[26] = {0};
+    SetTestPointer(menu, BATTLE_MENU_RESULT_OFFSET, command);
+    g_original_battle_menu_update = FinishTestCommand;
+    menu[BATTLE_DIAL_PLAYING_OFFSET] = 1;
+    g_test_globals.battle_running = 1;
+    /* The game already positions the cursor when reopening the bar. Only
+       count moves made by the patch after the menu update returns. */
+    static const struct {
+        int32_t submenu, action;
+        bool accepted, move;
+    } cases[] = {
+        {0, 1, true, true},   /* attack */
+        {1, 7, true, true},   /* item */
+        {2, 2, true, true},   /* skill */
+        {3, 0, false, false}, /* status */
+        {0, 1, false, false}, /* cancelled, stale action */
+        {1, 7, false, false},
+        {2, 2, false, false},
+        {-1, 4, true, true},  /* direct commands */
+        {-1, 2, true, true},
+        {-1, 8, true, false}, /* switch */
+        {2, 8, true, false},  /* actor became unavailable */
+    };
+    for (int wide = 0; wide <= 1; ++wide) {
+        g_widescreen = wide != 0;
+        g_display_mode = wide ? CASTLE_WINDOWED : CASTLE_BORDERLESS;
+        g_original_ui_set_position = wide ? SetTestPosition : NULL;
+        for (int realtime = 0; realtime <= 1; ++realtime) {
+            g_full_realtime_battle = realtime != 0;
+            for (size_t i = 0; i < ARRAYSIZE(cases); ++i) {
+                command[0] = cases[i].accepted;
+                command[23] = cases[i].action;
+                menu[BATTLE_MENU_READY_OFFSET] = 0;
+                menu[BATTLE_SUBMENU_ACTIVE_OFFSET] = cases[i].submenu >= 0;
+                *(int32_t *)(menu + BATTLE_SUBMENU_INDEX_OFFSET) = cases[i].submenu;
+                g_test_screen_cursor = (POINT){500, 400};
+                REQUIRE(RuntimeBattleMenuUpdate(menu) == 42);
+                if (cases[i].move) {
+                    REQUIRE(g_test_screen_cursor.x == (wide ? 1878 : 1635) && g_test_screen_cursor.y == 315);
+                } else {
+                    REQUIRE(g_test_screen_cursor.x == 500 && g_test_screen_cursor.y == 400);
+                }
+                /* A pending command must not pull the mouse back every tick. */
+                g_test_screen_cursor = (POINT){600, 200};
+                REQUIRE(RuntimeBattleMenuUpdate(menu) == 42);
+                REQUIRE(g_test_screen_cursor.x == 600 && g_test_screen_cursor.y == 200);
+            }
+        }
+    }
+    g_full_realtime_battle = false;
+    g_original_battle_menu_update = NULL;
+}
+
 static int __fastcall ClickMask(void *button) {
     return RuntimeUiHitTest(button, NULL);
 }
@@ -1604,6 +1670,7 @@ static void TestBattleUi(void *sf2) {
     PrepareWidescreenFrame();
     REQUIRE(BattleFramePresented() && g_test_screen_cursor.x == 1878);
     REQUIRE(RuntimeUiHitTest(buttons[0], NULL));
+    TestBattleCommandCursor();
     for (size_t i = 0; i < _countof(sizes); ++i) {
         RECT view = {-15, 5, sizes[i].wide_width - 15, sizes[i].height + 5};
         for (int x = -SIDE; x < GAME_CLIENT_WIDTH + SIDE; ++x)
