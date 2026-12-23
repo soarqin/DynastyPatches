@@ -46,6 +46,7 @@ cursor_diagnostics.txt
 /analysis/*
 !/analysis/castle_original_fixes.md
 !/analysis/castle_mod300.md
+!/analysis/castle_settlement_rules.md
 !/analysis/castle_widescreen_backdrop.md
 !/analysis/castle_widescreen_battle.md
 !/analysis/castle_widescreen_draw.md

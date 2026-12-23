@@ -7,7 +7,8 @@
     fprintf(stderr, "line %d: %s\n", __LINE__, #expr); exit(1); \
 } } while (0)
 
-enum Scenario { NORMAL, MIXED, UNKNOWN, UNKNOWN_FIX, UNKNOWN_LOOT_COMPARISON, READ_ERROR, SHORT_READ,
+enum Scenario { NORMAL, MIXED, UNKNOWN, UNKNOWN_FIX, UNKNOWN_LOOT_COMPARISON,
+                UNKNOWN_SKILL_BRANCH, UNKNOWN_MP_REFILL, UNKNOWN_REVIVE, READ_ERROR, SHORT_READ,
                 WRITE_ERROR, SHORT_WRITE, RESTORE_ERROR, FLUSH_ERROR, MISSING_DLL, INIT_ERROR };
 static struct {
     enum Scenario scenario;
@@ -108,6 +109,13 @@ static const PatchGroup *FindGroup(LPCVOID address, SIZE_T size, const unsigned 
 static BOOL ReadSite(HANDLE process, LPCVOID address, LPVOID data, SIZE_T size, SIZE_T *read) {
     (void)process;
     *read = size;
+    if ((uintptr_t)address == SKILL_LEVEL_FALLBACK_ADDRESS - 2) {
+        const uint8_t fallback[] = {0x7D, 6, 0x3B, 0x44, 0x0E, 8, 0x7C, 0x2E};
+        CHECK(size == sizeof(fallback));
+        memcpy(data, fallback, size);
+        if (game.scenario == UNKNOWN_SKILL_BRANCH) ((uint8_t *)data)[6] ^= 1;
+        return TRUE;
+    }
     if ((uintptr_t)address == LOOT_ROLL_ADDRESS + sizeof(kLootExpected)) {
         CHECK(size == sizeof(kLootComparison));
         memcpy(data, kLootComparison, size);
@@ -153,6 +161,9 @@ static BOOL ReadSite(HANDLE process, LPCVOID address, LPVOID data, SIZE_T size, 
     if (fault == UNKNOWN && index == 2) memset(data, 0, size);
     if (game.scenario == UNKNOWN_FIX && site->address == RESISTANCE_FIX_6_ADDRESS)
         memset(data, 0, size);
+    if ((game.scenario == UNKNOWN_MP_REFILL && option == ID_NO_LEVEL_REFILL && index == 1) ||
+        (game.scenario == UNKNOWN_REVIVE && option == ID_NO_BATTLE_REVIVE))
+        memset(data, 0, size);
     *read = fault == SHORT_READ ? size - 1 : size;
     return TRUE;
 }
@@ -177,6 +188,10 @@ static BOOL WriteSite(HANDLE process, LPVOID address, LPCVOID data, SIZE_T size,
     }
     CHECK(expected != ((game.installed & (1u << option)) ? site->replacement : site->expected));
     CHECK(expected && !memcmp(data, expected, size));
+    if (group->opt_in_only) {
+        CHECK(settings[option].value);
+        for (SIZE_T i = 0; i < size; ++i) CHECK(((const uint8_t *)data)[i] == 0x90);
+    }
     if (game.scenario == WRITE_ERROR && writes[option] == 2) {
         SetLastError(ERROR_WRITE_FAULT);
         return FALSE;
@@ -241,6 +256,37 @@ static void CheckRollOptions(void) {
     CHECK(settings[ID_LOOT].runtime_ini);
 }
 
+static void CheckSettlementOptions(void) {
+    const int ids[] = {ID_NO_LEVEL_SKILLS, ID_NO_LEVEL_REFILL, ID_NO_BATTLE_REVIVE};
+    const wchar_t *keys[] = {L"NoLevelSkills", L"NoLevelRefill", L"NoBattleRevive"};
+    for (unsigned i = 0; i < _countof(ids); ++i) {
+        const LauncherOption *option = &settings[ids[i]];
+        CHECK(option->page == RULES && !option->range && !option->value);
+        CHECK(!wcscmp(option->section, L"Patches") && !wcscmp(option->key, keys[i]));
+    }
+    const unsigned sites[] = {1, 2, 1};
+    for (unsigned mask = 0; mask < (1u << _countof(ids)); ++mask) {
+        unsigned total = 0;
+        for (unsigned i = 0; i < _countof(ids); ++i) {
+            settings[ids[i]].value = (mask >> i) & 1;
+            if (settings[ids[i]].value) total += sites[i];
+        }
+        CheckLaunch(0, NORMAL, 0, total);
+        for (unsigned i = 0; i < _countof(ids); ++i) {
+            unsigned expected = settings[ids[i]].value ? sites[i] : 0;
+            CHECK(reads[ids[i]] == expected && writes[ids[i]] == expected);
+        }
+    }
+    /* With all three on, a mismatch must skip exactly its own group. */
+    CheckLaunch(0, UNKNOWN_SKILL_BRANCH, 0, 3);
+    CHECK(!writes[ID_NO_LEVEL_SKILLS] && wcsstr(game.status, settings[ID_NO_LEVEL_SKILLS].label));
+    CheckLaunch(0, UNKNOWN_MP_REFILL, 0, 2);
+    CHECK(!writes[ID_NO_LEVEL_REFILL] && wcsstr(game.status, settings[ID_NO_LEVEL_REFILL].label));
+    CheckLaunch(0, UNKNOWN_REVIVE, 0, 3);
+    CHECK(!writes[ID_NO_BATTLE_REVIVE] && wcsstr(game.status, settings[ID_NO_BATTLE_REVIVE].label));
+    for (unsigned i = 0; i < _countof(ids); ++i) settings[ids[i]].value = 0;
+}
+
 int main(void) {
     for (size_t i = 0; i < _countof(settings); ++i) settings[i].value = settings[i].default_value;
     /* Fresh installs and Reset must load the runtime without any balance opt-ins. */
@@ -264,6 +310,7 @@ int main(void) {
     CheckLaunch(THREE_IN_ONE, NORMAL, 0, 7);
     CheckLaunch(FIVE_IN_ONE, NORMAL, 0, 11);
     settings[ID_NO_CD].value = settings[ID_ANYWHERE_SAVE].value = 0;
+    CheckSettlementOptions();
     /* Diagonal movement still requires the DLL with every option off. */
     CheckLaunch(0, MISSING_DLL, ERROR_FILE_NOT_FOUND, 0);
     CheckLaunch(0, INIT_ERROR, ERROR_DLL_INIT_FAILED, 0);
@@ -296,6 +343,7 @@ int main(void) {
     settings[ID_DISPLAY_MODE].value = CASTLE_FULLSCREEN;
     const unsigned mod = (1u << ID_ANYWHERE_SAVE) | (1u << ID_ORIGINAL_FIXES);
     for (version = CASTLE_300; version <= CASTLE_300_2; ++version) {
+        CheckSettlementOptions();
         CheckLaunch(mod, NORMAL, 0, 1);
         CHECK(!reads[ID_ORIGINAL_FIXES] && !reads[ID_GROWTH] && writes[ID_ANYWHERE_SAVE] == 1);
         CHECK(wcsstr(game.status, version == CASTLE_300 ? L"普通版" : L"高难度版"));

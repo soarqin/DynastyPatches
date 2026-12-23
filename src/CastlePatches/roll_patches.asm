@@ -31,3 +31,16 @@ MaxStatGrowth:
 MinStatGrowth:
     mov eax, edi
     times 4 nop
+
+; Only failed prerequisites reach the fallback cmp. Preserve their signed
+; less-than flags for the following jl, which advances to the next skill.
+global SkipSkillLevelCheck
+SkipSkillLevelCheck:
+    times 4 nop
+
+; Remove only the stores to current HP/MP, leaving maxima and reports intact.
+global SkipLevelRefill, SkipBattleRevive
+SkipLevelRefill:
+    times 3 nop
+SkipBattleRevive:
+    times 7 nop

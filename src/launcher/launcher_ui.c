@@ -382,8 +382,11 @@ static void Layout(void) {
     int rows = 0;
     for (int i = 0; i < ui.spec->option_count; ++i)
         if (ui.spec->options[i].page == ui.page) ++rows;
-    int row_step = (footer - 84 - ROW_TOP) / (rows > 6 ? rows : 6);
+    /* Keep dense pages readable at the minimum window height. */
+    bool side_hint = rows > 8;
+    int row_step = (footer - (side_hint ? 40 : 84) - ROW_TOP) / (rows > 6 ? rows : 6);
     if (row_step > 40) row_step = 40;
+    int row_height = row_step - (row_step < 26 ? 2 : 4);
     Place(TITLE, MARGIN, 14, 145, 42);
     Place(GAME, 174, 20, right - 174 - 200, 36);
     Place(VERSION, right - 200, 20, 200, 36);
@@ -396,14 +399,14 @@ static void Layout(void) {
         bool visible = option->page == ui.page;
         int end = right - (option->range ? 72 : option->shader_picker ? 64 : 0);
         if (visible) {
-            Place(ROW + i, CONTENT_X, y, end - CONTENT_X, row_step - 4);
+            Place(ROW + i, CONTENT_X, y, end - CONTENT_X, row_height);
             if (option->show_details) {
-                Place(MORE + i, right - SWITCH_WIDTH - DETAILS_WIDTH, y, DETAILS_WIDTH, row_step - 4);
+                Place(MORE + i, right - SWITCH_WIDTH - DETAILS_WIDTH, y, DETAILS_WIDTH, row_height);
             } else if (option->shader_picker) {
-                Place(MORE + i, end + 1, y, 63, row_step - 4);
+                Place(MORE + i, end + 1, y, 63, row_height);
             } else if (option->range) {
-                Place(LESS + i, end + 1, y, 35, row_step - 4);
-                Place(MORE + i, end + 37, y, 35, row_step - 4);
+                Place(LESS + i, end + 1, y, 35, row_height);
+                Place(MORE + i, end + 37, y, 35, row_height);
             }
             y += row_step;
         }
@@ -413,7 +416,12 @@ static void Layout(void) {
             ShowWindow(Child(MORE + i), visible ? SW_SHOWNA : SW_HIDE);
         }
     }
-    Place(HINT, CONTENT_X + 4, y + 7, right - CONTENT_X - 4, 37);
+    if (side_hint) {
+        int top = 104 + ui.spec->page_count * 43;
+        Place(HINT, MARGIN + 14, top, NAV_WIDTH - 14, footer - top);
+    } else {
+        Place(HINT, CONTENT_X + 4, y + 7, right - CONTENT_X - 4, 37);
+    }
     Place(STATUS, CONTENT_X + 4, footer - 37, right - CONTENT_X - 4, 36);
     Place(SELECT_GAME, MARGIN, footer + 9, right - MARGIN, 36);
     if (ui.path_tip) SendMessageW(ui.path_tip, TTM_SETMAXTIPWIDTH, 0, Px(right - MARGIN));
@@ -464,7 +472,7 @@ static void DrawButton(const NMCUSTOMDRAW *draw) {
     int saved = SaveDC(dc);
     Fill(dc, box, bg);
     SetBkMode(dc, TRANSPARENT);
-    SelectObject(dc, ui.body);
+    SelectObject(dc, box.bottom < Px(22) ? ui.small : ui.body);
     RECT label = box;
     label.left += Px(14);
     label.right -= Px(12);

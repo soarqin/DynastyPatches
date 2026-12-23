@@ -22,13 +22,13 @@ enum {
     ID_NO_CD, ID_ANYWHERE_SAVE, ID_ORIGINAL_FIXES, ID_BATTLE_SPEED_FIX,
     ID_SUMMON_PROFICIENCY, ID_SUMMON_HEAL,
     ID_GROWTH, ID_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE, ID_GAME_SPEED,
-    ID_FULL_REALTIME_BATTLE,
+    ID_FULL_REALTIME_BATTLE, ID_NO_LEVEL_SKILLS, ID_NO_LEVEL_REFILL, ID_NO_BATTLE_REVIVE,
     ID_DISPLAY_MODE, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN, ID_SHADER
 };
 
 static const LauncherPage pages[] = {
     {L"基础补丁", L"补丁只影响本次游戏。「300 块」MOD 自带的修复始终保留。"},
-    {L"功能性补丁", L"动态遇敌率热键：Ctrl+F10 恢复 100%，Ctrl+F11 降低，Ctrl+F12 提高。"},
+    {L"功能性补丁", L"动态遇敌率热键\r\nCtrl+F10 恢复 100%\r\nCtrl+F11 降低\r\nCtrl+F12 提高"},
     {L"画面设置", L"窗口化全屏使用屏幕分辨率，画面等比居中，空白处补黑边。"},
 };
 
@@ -64,8 +64,11 @@ static LauncherOption settings[] = {
     [ID_EXP_MULTIPLIER] = {RULES, L"经验倍率", L"Patches", L"ExperienceMultiplier", 1, &multiplier_range, .runtime_ini = true},
     [ID_MONEY_MULTIPLIER] = {RULES, L"金钱倍率", L"Patches", L"MoneyMultiplier", 1, &multiplier_range, .runtime_ini = true},
     [ID_DYNAMIC_ENCOUNTER_RATE] = {RULES, L"动态调整遇敌率", L"Patches", L"DynamicEncounterRate", .runtime_ini = true},
-    [ID_GAME_SPEED] = {RULES, L"动态调整游戏速度（Ctrl+F9 循环切换 0.5× 至 3×）", L"Patches", L"DynamicGameSpeed", .runtime_ini = true},
+    [ID_GAME_SPEED] = {RULES, L"动态调整游戏速度（Ctrl+F9，0.5× 至 3×）", L"Patches", L"DynamicGameSpeed", .runtime_ini = true},
     [ID_FULL_REALTIME_BATTLE] = {RULES, L"全即时战斗（打开子菜单时战斗继续）", L"Patches", L"FullRealtimeBattle", .runtime_ini = true},
+    [ID_NO_LEVEL_SKILLS] = {RULES, L"不按等级习得绝学（保留五内条件）", L"Patches", L"NoLevelSkills"},
+    [ID_NO_LEVEL_REFILL] = {RULES, L"升级后不回复命和气", L"Patches", L"NoLevelRefill"},
+    [ID_NO_BATTLE_REVIVE] = {RULES, L"战后不复活死亡队员", L"Patches", L"NoBattleRevive"},
     [ID_DISPLAY_MODE] = {DISPLAY, L"显示模式", L"Display", L"Windowed", CASTLE_FULLSCREEN, &display_range,
                          .runtime_ini = true},
     [ID_SCALE] = {DISPLAY, L"分辨率倍率", L"Display", L"Scale2", 0, &scale_range,
@@ -90,6 +93,7 @@ typedef struct PatchGroup {
     int option;
     const PatchSite *sites;
     size_t count;
+    bool opt_in_only; /* No bundled patch to undo when disabled. */
 } PatchGroup;
 
 static const uint8_t kNoCdDriveExpected[] = {0x83, 0xF8, 0x05, 0x75};
@@ -123,12 +127,39 @@ static const PatchSite kGrowthSites[] = {
     {STAT_ROLL_ADDRESS, kStatExpected, MaxStatGrowth, sizeof(kStatExpected), true, MinStatGrowth},
 };
 
+extern const uint8_t SkipSkillLevelCheck[], SkipLevelRefill[], SkipBattleRevive[];
+static const uint8_t kSkillLevelExpected[] = {0x3B, 0x44, 0x0E, 0x08};
+static const uint8_t kHpRefillExpected[] = {0x89, 0x46, 0x30};
+static const uint8_t kModHpRefillExpected[] = {0x89, 0x4E, 0x30};
+static const uint8_t kMpRefillExpected[] = {0x89, 0x46, 0x38};
+static const uint8_t kBattleReviveExpected[] = {0xC7, 0x45, 0x00, 0x01, 0x00, 0x00, 0x00};
+static const PatchSite kSkillLevelSites[] = {
+    PATCH_SITE(SKILL_LEVEL_FALLBACK_ADDRESS, kSkillLevelExpected, SkipSkillLevelCheck),
+};
+static const PatchSite kLevelRefillSites[] = {
+    PATCH_SITE(LEVEL_HP_REFILL_ADDRESS, kHpRefillExpected, SkipLevelRefill),
+    PATCH_SITE(LEVEL_MP_REFILL_ADDRESS, kMpRefillExpected, SkipLevelRefill),
+};
+static const PatchSite kModLevelRefillSites[] = {
+    PATCH_SITE(MOD300_LEVEL_HP_REFILL_ADDRESS, kModHpRefillExpected, SkipLevelRefill),
+    PATCH_SITE(MOD300_LEVEL_MP_REFILL_ADDRESS, kMpRefillExpected, SkipLevelRefill),
+};
+static const PatchSite kBattleReviveSites[] = {
+    PATCH_SITE(BATTLE_REVIVE_ADDRESS, kBattleReviveExpected, SkipBattleRevive),
+};
+static const PatchSite kModBattleReviveSites[] = {
+    PATCH_SITE(MOD300_BATTLE_REVIVE_ADDRESS, kBattleReviveExpected, SkipBattleRevive),
+};
+
 static const PatchGroup kPatchGroups[] = {
     {ID_NO_CD, kNoCdSites, _countof(kNoCdSites)},
     {ID_ANYWHERE_SAVE, kAnywhereSaveSites, _countof(kAnywhereSaveSites)},
     {ID_ORIGINAL_FIXES, kOfflineFixSites, _countof(kOfflineFixSites)},
     {ID_GROWTH, kGrowthSites, _countof(kGrowthSites)},
     {ID_LOOT, kLootSites, _countof(kLootSites)},
+    {ID_NO_LEVEL_SKILLS, kSkillLevelSites, _countof(kSkillLevelSites), .opt_in_only = true},
+    {ID_NO_LEVEL_REFILL, kLevelRefillSites, _countof(kLevelRefillSites), .opt_in_only = true},
+    {ID_NO_BATTLE_REVIVE, kBattleReviveSites, _countof(kBattleReviveSites), .opt_in_only = true},
 };
 
 /* The mod allows saving on zero, but reserves negative values for unsafe maps.
@@ -147,6 +178,9 @@ static const PatchGroup kModPatchGroups[] = {
     {ID_NO_CD, kNoCdSites, 1},
     {ID_ANYWHERE_SAVE, kModSaveSites, _countof(kModSaveSites)},
     {ID_LOOT, kLootSites, _countof(kLootSites)},
+    {ID_NO_LEVEL_SKILLS, kSkillLevelSites, _countof(kSkillLevelSites), .opt_in_only = true},
+    {ID_NO_LEVEL_REFILL, kModLevelRefillSites, _countof(kModLevelRefillSites), .opt_in_only = true},
+    {ID_NO_BATTLE_REVIVE, kModBattleReviveSites, _countof(kModBattleReviveSites), .opt_in_only = true},
 };
 
 static bool WriteProtected(HANDLE process, const PatchSite *site, const uint8_t *bytes) {
@@ -169,6 +203,16 @@ static bool WriteProtected(HANDLE process, const PatchSite *site, const uint8_t 
 typedef enum { PATCH_OK, PATCH_SKIPPED, PATCH_FAILED } PatchResult;
 
 static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group, uint32_t value) {
+    if (group->opt_in_only && !value) return PATCH_OK;
+    if (group->option == ID_NO_LEVEL_SKILLS) {
+        /* The last successful prerequisite bypasses the fallback (jge).
+           On failure, jl must still skip the learn call. */
+        uint8_t branches[2 + sizeof(kSkillLevelExpected) + 2];
+        if (!ReadCastleBytes(process, SKILL_LEVEL_FALLBACK_ADDRESS - 2, branches, sizeof(branches)))
+            return PATCH_FAILED;
+        if (branches[0] != 0x7D || branches[1] != 0x06 ||
+            branches[6] != 0x7C || branches[7] != 0x2E) return PATCH_SKIPPED;
+    }
     if (group->option == ID_LOOT) {
         uint8_t comparison[sizeof(kLootComparison)];
         if (!ReadCastleBytes(process, LOOT_ROLL_ADDRESS + sizeof(kLootExpected), comparison, sizeof(comparison)))
