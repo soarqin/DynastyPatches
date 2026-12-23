@@ -10,6 +10,17 @@ global _TestLootRoll
 global _TestSummonCast
 global _TestSwitchInput
 global _TestSwitchCommand
+global _TestSkillList
+
+_TestSkillList:
+    push esi
+    mov esi, [esp+8]
+    mov dword [_g_original_skill_list], .native
+    jmp _BattleSkillListHook
+.native:
+    mov eax, esi
+    pop esi
+    ret
 
 _TestSwitchInput:
     push esi

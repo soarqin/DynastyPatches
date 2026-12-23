@@ -40,6 +40,8 @@ extern _g_original_item_search
 extern _g_original_switch_input
 extern _g_battle_switch_command
 extern _ShouldSwitchActor
+extern _g_original_skill_list
+extern _OrderBattleSkills
 extern _g_original_spell_roll
 extern _g_original_damage_text
 extern _g_original_mod_experience
@@ -78,10 +80,21 @@ global _SpearResultHook
 global _BattleItemResultHook
 global _BattleItemSearchHook
 global _BattleSwitchInputHook
+global _BattleSkillListHook
 global _BattleSpellRollHook
 global _BattleDamageTextHook
 
 section .text
+
+; ESI owns the filtered IDs. Reorder before the game reads any row for
+; pagination, rendering, hit testing or target selection.
+_BattleSkillListHook:
+    pushad
+    push esi
+    call _OrderBattleSkills
+    add esp, 4
+    popad
+    jmp [_g_original_skill_list]
 
 ; The main menu has already processed pending commands and submenu cancellation.
 ; ESI is the menu, EAX is the native full-screen button result. Rejoin the

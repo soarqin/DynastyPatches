@@ -125,6 +125,13 @@ static uint8_t __fastcall RefreshTestEffects(void *actor, void *edx, int hide);
 #undef BATTLE_EFFECT_REFRESH_ADDRESS
 #define BATTLE_EFFECT_REFRESH_ADDRESS ((uintptr_t)RefreshTestEffects)
 static const int32_t **test_misc_info;
+static void __fastcall TestSkillFrame(void *sprite, void *edx, int frame) {
+    (void)edx;
+    *(int *)sprite = frame;
+}
+#undef BATTLE_SKILL_TAB_FRAME_ADDRESS
+#define BATTLE_SKILL_TAB_FRAME_ADDRESS ((uintptr_t)TestSkillFrame)
+void *TestSkillList(void *menu);
 static void __fastcall TestFinishSummon(void *actor);
 #undef MISC_INFO_ADDRESS
 #undef SUMMON_FINISH_ADDRESS
@@ -157,6 +164,7 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 #define ShaderHide TestShaderHide
 #define DllMain CastleTestDllMain
 #include "../runtime/runtime_dll.c"
+#include "../runtime/battle_skills.c"
 #include "../runtime/original_fixes.c"
 #undef DllMain
 #undef ShaderHide
@@ -2870,6 +2878,121 @@ static uint8_t __fastcall TestMenuUpdate(void *object) {
     return 42;
 }
 
+static uint8_t __fastcall NativeSkillResult(void *object, void *edx, int32_t *command) {
+    (void)edx;
+    uint8_t *menu = object;
+    if (!menu[0x59C]) return 0;
+    menu[0x59C] = 0;
+    memcpy(command, menu + 0x5A4, 104);
+    command[23] = 2;
+    return 1;
+}
+
+static void ConfirmSkill(uint8_t *menu, int32_t id, bool accepted) {
+    int32_t command[26] = {0};
+    menu[0x59C] = 1;
+    menu[0x5A4] = accepted;
+    *(int32_t *)(menu + 0x5A8) = *(int32_t *)(menu + SKILL_ACTOR);
+    *(int32_t *)(menu + 0x604) = id;
+    REQUIRE(ReadSkillResult(menu, NULL, command));
+    REQUIRE(command[23] == 2 && command[24] == id);
+    REQUIRE(!ReadSkillResult(menu, NULL, command));
+}
+
+static void TestBattleSkills(void) {
+    uint8_t menu[0x790] = {0}, tabs[0x588] = {0};
+    int32_t frame = 0;
+    uint32_t *actor = (uint32_t *)(menu + SKILL_ACTOR);
+    uint32_t *tab = (uint32_t *)(tabs + TAB_INDEX);
+    uint32_t *count = (uint32_t *)(menu + SKILL_COUNT);
+    int32_t *ids = (int32_t *)(menu + SKILL_IDS);
+    SetTestPointer(menu, SKILL_TABS, tabs);
+    SetTestPointer(tabs, TAB_SPRITE, &frame);
+    original_skill_result = NativeSkillResult;
+    REQUIRE(!histories[1].tab && !histories[1].recent[1][0]);
+    *actor = 2;
+    *tab = 1;
+    SelectSkillTab(menu, BATTLE_SKILL_TAB_CALL_ADDRESS + 5);
+    menu[SKILL_FILTER] = 1;
+    const int32_t native[] = {11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+    *count = ARRAYSIZE(native);
+    memcpy(ids, native, sizeof(native));
+    ConfirmSkill(menu, 19, true);  /* first row of the second page */
+    ConfirmSkill(menu, 13, true);
+    ConfirmSkill(menu, 20, false);
+    ConfirmSkill(menu, 999, true); /* missing from this menu */
+    REQUIRE(TestSkillList(menu) == menu);
+    const int32_t expected[] = {13, 19, 11, 12, 14, 15, 16, 17, 18, 20};
+    REQUIRE(!memcmp(ids, expected, sizeof(expected)));
+    ConfirmSkill(menu, 19, true);
+    TestSkillList(menu);
+    REQUIRE(ids[0] == 19 && ids[1] == 13 && *count == ARRAYSIZE(native));
+    *actor = 8; /* different actor with the same portrait */
+    *tab = 1;
+    *(int32_t *)(menu + SKILL_PAGE) = 1;
+    *(int32_t *)(menu + SKILL_ROW) = 3;
+    SelectSkillTab(menu, BATTLE_SKILL_OPEN_CALL_ADDRESS + 5);
+    REQUIRE(!*tab && !frame && !*(int32_t *)(menu + SKILL_PAGE) && !*(int32_t *)(menu + SKILL_ROW));
+    memcpy(ids, native, sizeof(native));
+    TestSkillList(menu);
+    REQUIRE(!memcmp(ids, native, sizeof(native)));
+    menu[SKILL_FILTER] = 0;
+    ConfirmSkill(menu, 15, true);
+    *actor = 2;
+    SelectSkillTab(menu, BATTLE_SKILL_OPEN_CALL_ADDRESS + 5);
+    REQUIRE(*tab == 1 && frame == 1);
+    *tab = 0; /* empty-tab fallback and ordinary page changes do not save */
+    SelectSkillTab(menu, 0);
+    TestSkillList(menu);
+    REQUIRE(!memcmp(ids, native, sizeof(native)));
+    ConfirmSkill(menu, 12, true);
+    *tab = 1;
+    SelectSkillTab(menu, BATTLE_SKILL_TAB_CALL_ADDRESS + 5); /* exit without casting */
+    *actor = 11;
+    menu[SKILL_FILTER] = 0;
+    ConfirmSkill(menu, 20, true);
+    REQUIRE(histories[10].recent[0][0] == 20);
+    REQUIRE(histories[1].tab == 1 && histories[1].recent[0][0] == 12);
+    REQUIRE(histories[7].recent[0][0] == 15);
+    /* A new battle recreates the menu and tab control, not the history. */
+    uint8_t next_menu[0x790] = {0}, next_tabs[0x588] = {0};
+    SetTestPointer(next_menu, SKILL_TABS, next_tabs);
+    *(int32_t *)(next_menu + SKILL_ACTOR) = 2;
+    SelectSkillTab(next_menu, BATTLE_SKILL_OPEN_CALL_ADDRESS + 5);
+    REQUIRE(*(int32_t *)(next_tabs + TAB_INDEX) == 1);
+    next_menu[SKILL_FILTER] = 1;
+    *(int32_t *)(next_menu + SKILL_COUNT) = ARRAYSIZE(native);
+    memcpy(next_menu + SKILL_IDS, native, sizeof(native));
+    TestSkillList(next_menu);
+    REQUIRE(*(int32_t *)(next_menu + SKILL_IDS) == 19);
+    REQUIRE(*(int32_t *)(next_menu + SKILL_IDS + 4) == 13);
+    *actor = 2;
+    menu[SKILL_FILTER] = 1;
+    const int32_t older[] = {31, 13, 11, 380, 490};
+    *count = ARRAYSIZE(older);
+    memcpy(ids, older, sizeof(older));
+    int32_t misc[90] = {0};
+    misc[0x138 / 4 + 1] = 380;
+    const int32_t *info[] = {NULL, misc};
+    test_misc_info = info;
+    ConfirmSkill(menu, 380, true);
+    ConfirmSkill(menu, 490, true);
+    test_misc_info = NULL;
+    TestSkillList(menu);
+    REQUIRE(ids[0] == 13 && ids[1] == 31 && !memcmp(ids + 2, older + 2, 3 * sizeof(*ids)));
+    REQUIRE(histories[1].recent[1][0] == 19 && histories[1].recent[1][1] == 13);
+    memcpy(ids, older, sizeof(older));
+    *count = SKILL_CAPACITY + 1;
+    TestSkillList(menu);
+    *count = ARRAYSIZE(older);
+    *actor = UINT32_MAX;
+    TestSkillList(menu);
+    REQUIRE(!memcmp(ids, older, sizeof(older)));
+    memset(histories, 0, sizeof(histories));
+    original_skill_result = NULL;
+    g_original_skill_list = NULL;
+}
+
 static int switch_click, switch_result, mod_key;
 
 static uint8_t __fastcall TestSwitchMenuUpdate(void *menu) {
@@ -3415,6 +3538,7 @@ int main(void) {
     TestBattleEffectExpiry();
     TestRevivedTargets();
     TestThunderText();
+    TestBattleSkills();
     TestBattleSwitch();
     TestBattleStats();
     TestRealtimeBattle();

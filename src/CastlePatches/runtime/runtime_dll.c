@@ -2462,6 +2462,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     if (!InstallShopExitHook()) return 239;
     g_full_realtime_battle = LoadIniBool(ini, L"Patches", L"FullRealtimeBattle", false);
     if (!InstallBattleMenuHooks(mod300)) return 238;
+    if (!InstallBattleSkills(mod300)) return 236;
     bool original_fixes = LoadIniBool(ini, L"Patches", L"OriginalFixes", true);
     if (!InstallBattleStatus(mod300, original_fixes)) return 237;
     if (original_fixes && !InstallOriginalFixes(mod300)) return 248;

@@ -19,6 +19,7 @@ configure_file(../CastlePatchesVersion.rc.in CastleRuntimeVersion.rc @ONLY)
 
 add_library(CastleRuntime SHARED
     runtime_dll.c
+    battle_skills.c
     original_fixes.c
     display_mode.c
     windowed_cursor.c
