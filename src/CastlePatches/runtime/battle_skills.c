@@ -101,9 +101,9 @@ static uint8_t __fastcall ReadSkillResult(void *object, void *edx, int32_t *comm
     while (row < count && ids[row] != id) ++row;
     if (row == count) return ready;
 
-    SkillHistory *history = &histories[actor - 1];
-    history->tab = tab;
-    int32_t *recent = history->recent[tab];
+    /* Only a tab click changes the preference. This list may have been
+       selected automatically because the preferred tab was empty. */
+    int32_t *recent = histories[actor - 1].recent[tab];
     if (recent[0] == id) return ready;
     unsigned pos = 0;
     while (pos + 1 < SKILL_CAPACITY && recent[pos] && recent[pos] != id) ++pos;
@@ -142,8 +142,7 @@ bool InstallBattleSkills(bool mod300) {
         CASTLE_HOOK(MOD300_SKILL_REORDER_ADDRESS, mod_reorder, SkipModSkillReorder, NULL),
     };
     size_t count = ARRAYSIZE(hooks) - (mod300 ? 0 : 1);
-    if (!ValidateGameHooks(hooks, count) ||
-        memcmp((void *)BATTLE_SKILL_OPEN_CALL_ADDRESS, open, sizeof(open)) ||
+    if (memcmp((void *)BATTLE_SKILL_OPEN_CALL_ADDRESS, open, sizeof(open)) ||
         memcmp((void *)BATTLE_SKILL_TAB_CALL_ADDRESS, tab, sizeof(tab)) ||
         memcmp((void *)BATTLE_SKILL_TAB_FRAME_ADDRESS, frame, sizeof(frame)) ||
         memcmp((void *)BATTLE_SKILL_SELECTION_ADDRESS, selection, sizeof(selection)) ||

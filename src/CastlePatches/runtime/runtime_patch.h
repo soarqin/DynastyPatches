@@ -19,7 +19,7 @@ typedef struct {
 bool WriteCode(uintptr_t address, const void *data, size_t length);
 bool InstallGameHook(uintptr_t address, const uint8_t *expected, size_t expected_length,
                      LPVOID detour, LPVOID *original);
-bool ValidateGameHooks(const CastleHook *hooks, size_t count);
+/* Validate and create disabled hooks. CastleRuntimeStart enables them together. */
 bool InstallGameHooks(const CastleHook *hooks, size_t count);
 bool InstallBattleStatus(bool mod300, bool original_fixes);
 bool InstallBattleSkills(bool mod300);

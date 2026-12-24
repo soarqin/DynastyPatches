@@ -148,6 +148,8 @@ static DWORD g_test_tick;
 static int64_t g_test_counter;
 static bool g_test_counter_unavailable;
 static SHORT g_test_keys[256];
+static POINT g_test_screen_cursor;
+static BOOL WINAPI ReadTestScreenCursor(LPPOINT point);
 static DWORD WINAPI TestTickCount(void) { return g_test_tick; }
 static SHORT WINAPI TestKeyState(int key) { return g_test_keys[key]; }
 static BOOL WINAPI TestPerformanceCounter(LARGE_INTEGER *counter) {
@@ -161,6 +163,7 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 }
 #define GetTickCount TestTickCount
 #define GetKeyState TestKeyState
+#define GetCursorPos ReadTestScreenCursor
 #define SetCursorPos RuntimeSetCursorPos
 #define QueryPerformanceCounter TestPerformanceCounter
 #define QueryPerformanceFrequency TestPerformanceFrequency
@@ -175,6 +178,7 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 #undef ShaderPresentSurface
 #undef GetTickCount
 #undef GetKeyState
+#undef GetCursorPos
 #undef SetCursorPos
 #undef QueryPerformanceCounter
 #undef QueryPerformanceFrequency
@@ -696,7 +700,9 @@ static void TestBattleBackdrop(void) {
     TestSettlementPanels(sf2);
     manager[BATTLE_BACKGROUND_ACTIVE_OFFSET] = 1; /* empty slot */
     RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
-    UploadBattle(true, -1, -1, 0);
+    /* A native draw replaced the wide pixels even without a logic tick. */
+    REQUIRE(BattleFramePresented()); /* input still sees the previous upload */
+    UploadBattle(false, -1, -1, 0);
     manager[BATTLE_BACKGROUND_ACTIVE_OFFSET] = 0;
     /* A failed draw after an accepted layer in the same frame must
        discard the first layer's wide layout, even on a skipped tick. */
@@ -1408,8 +1414,6 @@ static void TestGameSpeed(void) {
     g_dynamic_game_speed = false;
     g_test_keys[VK_CONTROL] = 0;
 }
-
-static POINT g_test_screen_cursor;
 
 static BOOL WINAPI ReadTestScreenCursor(LPPOINT point) {
     *point = g_test_screen_cursor;
@@ -2778,6 +2782,7 @@ static void TestShopShortcuts(void) {
     *(int32_t *)(description + SHOP_DESCRIPTION_HIDDEN_Y_OFFSET) = 620;
     *(int32_t *)(description + UI_OBJECT_Y_OFFSET) = 620;
     shop_exits = 0;
+    g_test_screen_cursor = (POINT){10, 10};
 
     /* The shop opens the description on release, before we decide whether to exit. */
     g_test_keys[VK_RBUTTON] = INT16_MIN;
@@ -2796,6 +2801,17 @@ static void TestShopShortcuts(void) {
     REQUIRE(!shop_exits);
 
     *(int32_t *)(description + UI_OBJECT_Y_OFFSET) = 620;
+    /* Neither dragging outside nor pressing outside and returning is a click. */
+    for (int inside = 0; inside <= 1; ++inside) {
+        g_test_screen_cursor = inside ? (POINT){12, 8} : (POINT){-1, -1};
+        g_test_keys[VK_RBUTTON] = INT16_MIN;
+        RuntimeShopUpdate(shop);
+        g_test_screen_cursor = inside ? (POINT){-1, -1} : (POINT){12, 8};
+        g_test_keys[VK_RBUTTON] = 0;
+        RuntimeShopUpdate(shop);
+        REQUIRE(!shop_exits);
+    }
+    g_test_screen_cursor = (POINT){10, 10};
     g_test_keys[VK_RBUTTON] = INT16_MIN;
     RuntimeShopUpdate(shop);
     RuntimeShopUpdate(shop);
@@ -3070,6 +3086,13 @@ static void TestBattleSkills(void) {
     TestSkillList(menu);
     REQUIRE(!memcmp(ids, native, sizeof(native)));
     ConfirmSkill(menu, 12, true);
+    /* Casting after automatic fallback reorders that list only. Reopening
+       with both lists available must restore the explicit choice. */
+    SelectSkillTab(menu, BATTLE_SKILL_OPEN_CALL_ADDRESS + 5);
+    REQUIRE(*tab == 1 && histories[1].recent[0][0] == 12);
+    *tab = 0;
+    SelectSkillTab(menu, BATTLE_SKILL_TAB_CALL_ADDRESS + 5);
+    REQUIRE(histories[1].tab == 0);
     *tab = 1;
     SelectSkillTab(menu, BATTLE_SKILL_TAB_CALL_ADDRESS + 5); /* exit without casting */
     *actor = 11;

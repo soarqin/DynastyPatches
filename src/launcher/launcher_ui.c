@@ -90,10 +90,6 @@ static bool SaveOptions(void) {
     return true;
 }
 
-const wchar_t *LauncherConfigPath(void) {
-    return ui.ini;
-}
-
 static bool SaveForLaunch(void) {
     if (SaveOptions()) return true;
 

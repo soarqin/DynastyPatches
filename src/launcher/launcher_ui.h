@@ -59,7 +59,6 @@ typedef struct {
 
 int LauncherRun(HINSTANCE instance, int show, const LauncherSpec *spec);
 void LauncherSetStatus(const wchar_t *message);
-const wchar_t *LauncherConfigPath(void);
 bool LauncherFileExists(const wchar_t *path);
 bool LauncherFilePath(const wchar_t *name, wchar_t *path, size_t capacity);
 bool LauncherCreateSuspendedProcess(const wchar_t *path, PROCESS_INFORMATION *info);

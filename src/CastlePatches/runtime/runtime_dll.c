@@ -604,7 +604,7 @@ static void FinishCommandPosition(void) {
                             g_pending_command_cursor.y);
 }
 
-static bool InBattleGrid(int32_t x, int32_t y) {
+static bool InGameArea(int32_t x, int32_t y) {
     return x >= 0 && x < GAME_CLIENT_WIDTH && y >= 0 && y < GAME_CLIENT_HEIGHT;
 }
 
@@ -612,7 +612,7 @@ static bool AllowUiEvent(uintptr_t caller, const int32_t *event) {
     /* Consume out-of-grid left clicks before the selector clamps them to a
        valid edge unit. Right-click cancellation still works across the HUD. */
     return caller != BATTLE_TARGET_EVENT_CALL + 5 || !BattleFramePresented() || event[4] != 2 ||
-           (InBattleGrid(event[0], event[1]) && InBattleGrid(event[2], event[3]));
+           (InGameArea(event[0], event[1]) && InGameArea(event[2], event[3]));
 }
 
 static uint8_t __fastcall RuntimeUiReadEvent(void *input, void *edx, int32_t *event, int owner) {
@@ -670,8 +670,7 @@ static bool InstallCreateWindowHook(void) {
                              (LPVOID *)&g_original_get_cursor_pos) != MH_OK) return false;
     }
     return MH_CreateHookApi(L"user32.dll", "CreateWindowExA", HOOK_ADDRESS(RuntimeCreateWindowExA),
-                            (LPVOID *)&g_original_create_window_ex_a) == MH_OK &&
-           MH_EnableHook(MH_ALL_HOOKS) == MH_OK;
+                            (LPVOID *)&g_original_create_window_ex_a) == MH_OK;
 }
 
 bool WriteCode(uintptr_t address, const void *data, size_t length) {
@@ -679,9 +678,8 @@ bool WriteCode(uintptr_t address, const void *data, size_t length) {
     if (!VirtualProtect((LPVOID)address, length, PAGE_EXECUTE_READWRITE, &old_protection)) return false;
     memcpy((void *)address, data, length);
     DWORD ignored = 0;
-    bool restored = VirtualProtect((LPVOID)address, length, old_protection, &ignored) != FALSE;
-    FlushInstructionCache(GetCurrentProcess(), (LPCVOID)address, length);
-    return restored;
+    return VirtualProtect((LPVOID)address, length, old_protection, &ignored) &&
+           FlushInstructionCache(GetCurrentProcess(), (LPCVOID)address, length);
 }
 
 static bool ApplyCodePatch(uintptr_t address,
@@ -695,20 +693,7 @@ static bool ApplyCodePatch(uintptr_t address,
     return WriteCode(address, replacement, length);
 }
 
-bool InstallGameHook(uintptr_t address, const uint8_t *expected, size_t expected_length,
-                     LPVOID detour, LPVOID *original) {
-    if (memcmp((const void *)address, expected, expected_length) != 0) {
-        SetLastError(ERROR_REVISION_MISMATCH);
-        return false;
-    }
-    if (MH_CreateHook((LPVOID)address, detour, original) != MH_OK) {
-        SetLastError(ERROR_FUNCTION_FAILED);
-        return false;
-    }
-    return MH_EnableHook((LPVOID)address) == MH_OK;
-}
-
-bool ValidateGameHooks(const CastleHook *hooks, size_t count) {
+static bool ValidateGameHooks(const CastleHook *hooks, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         if (memcmp((const void *)hooks[i].address, hooks[i].expected, hooks[i].size) != 0) {
             SetLastError(ERROR_REVISION_MISMATCH);
@@ -718,12 +703,24 @@ bool ValidateGameHooks(const CastleHook *hooks, size_t count) {
     return true;
 }
 
+static bool CreateValidatedHook(const CastleHook *hook) {
+    if (MH_CreateHook((LPVOID)hook->address, hook->detour, hook->original) == MH_OK) return true;
+    SetLastError(ERROR_FUNCTION_FAILED);
+    return false;
+}
+
 bool InstallGameHooks(const CastleHook *hooks, size_t count) {
+    if (!ValidateGameHooks(hooks, count)) return false;
     for (size_t i = 0; i < count; ++i) {
-        if (!InstallGameHook(hooks[i].address, hooks[i].expected, hooks[i].size,
-                             hooks[i].detour, hooks[i].original)) return false;
+        if (!CreateValidatedHook(&hooks[i])) return false;
     }
     return true;
+}
+
+bool InstallGameHook(uintptr_t address, const uint8_t *expected, size_t expected_length,
+                     LPVOID detour, LPVOID *original) {
+    const CastleHook hook = {address, expected, expected_length, detour, original};
+    return InstallGameHooks(&hook, 1);
 }
 
 static int __cdecl RuntimeMapMoveKey(int player_x, int player_y, int mouse_x, int mouse_y,
@@ -765,23 +762,30 @@ static bool ShopDescriptionHidden(const uint8_t *shop) {
            *(const int32_t *)(description + SHOP_DESCRIPTION_HIDDEN_Y_OFFSET);
 }
 
+static bool ShopClickInside(const uint8_t *shop) {
+    POINT pt;
+    /* The cursor hook maps the fixed UI to 640x480 and bars to (-1,-1). */
+    return GetCursorPos(&pt) && InGameArea(pt.x, pt.y) && ShopDescriptionHidden(shop);
+}
+
 static void __fastcall RuntimeShopUpdate(void *object) {
-    static bool escape_held, right_held;
+    static bool escape_held, right_held, right_started_inside;
     bool escape = GetKeyState(VK_ESCAPE) < 0;
     bool pressed = escape && !escape_held;
     escape_held = escape;
+    bool right = GetKeyState(VK_RBUTTON) < 0;
+    bool changed = right != right_held;
+    right_held = right;
 
     /* Let the shop handle item clicks first. Its final animation frame frees the shop. */
     g_original_shop_update(object);
     if (*(void *const *)ORDINARY_MENU_OBJECT_ADDRESS != object || !ShopListActive(object)) {
-        right_held = false;
+        right_started_inside = false;
         return;
     }
 
-    bool right = GetKeyState(VK_RBUTTON) < 0;
-    bool clicked = right_held && !right;
-    right_held = right;
-    if (pressed || (clicked && ShopDescriptionHidden(object))) {
+    if (changed && right) right_started_inside = ShopClickInside(object);
+    if (pressed || (changed && !right && right_started_inside && ShopClickInside(object))) {
         typedef int (__fastcall *ShopExitFn)(void *);
         ((ShopExitFn)SHOP_EXIT_FUNCTION_ADDRESS)(object);
     }
@@ -911,8 +915,7 @@ static bool InstallBattleMenuHooks(bool mod300) {
         CASTLE_HOOK(BATTLE_MENU_UPDATE_ADDRESS, update, RuntimeBattleMenuUpdate, &g_original_battle_menu_update),
         mod300 ? mod : vanilla,
     };
-    if (!ValidateGameHooks(hooks, ARRAYSIZE(hooks)) ||
-        memcmp((const void *)BATTLE_MENU_COMMIT_ADDRESS, commit, sizeof(commit)) ||
+    if (memcmp((const void *)BATTLE_MENU_COMMIT_ADDRESS, commit, sizeof(commit)) ||
         memcmp((const void *)BATTLE_COMMAND_POSITION_ARGS, position, sizeof(position)) ||
         (mod300 ? memcmp((const void *)BATTLE_SWITCH_INPUT_ADDRESS, mod_input, sizeof(mod_input))
                 : memcmp((const void *)BATTLE_SWITCH_COMMAND_ADDRESS, command, sizeof(command))) ||
@@ -946,15 +949,11 @@ static bool InstallFramePacingHooks(void) {
     static const uint8_t logic_expected[] = {
         0x8B, 0x15, 0xD4, 0x40, 0x8C, 0x00, 0x56, 0x33,
     };
-    if (memcmp((const void *)TIMER_SETUP_HOOK_ADDRESS, timer_expected, sizeof(timer_expected)) != 0 ||
-        memcmp((const void *)LOGIC_OBJECT_RESET_HOOK_ADDRESS, logic_expected, sizeof(logic_expected)) != 0) {
-        SetLastError(ERROR_REVISION_MISMATCH);
-        return false;
-    }
-    return InstallGameHook(TIMER_SETUP_HOOK_ADDRESS, timer_expected, sizeof(timer_expected),
-                           HOOK_ADDRESS(FramePacingTimerSetupHook), (LPVOID *)&g_original_timer_setup) &&
-           InstallGameHook(LOGIC_OBJECT_RESET_HOOK_ADDRESS, logic_expected, sizeof(logic_expected),
-                           HOOK_ADDRESS(GameLogicTickHook), (LPVOID *)&g_original_game_logic_tick);
+    const CastleHook hooks[] = {
+        CASTLE_HOOK(TIMER_SETUP_HOOK_ADDRESS, timer_expected, FramePacingTimerSetupHook, &g_original_timer_setup),
+        CASTLE_HOOK(LOGIC_OBJECT_RESET_HOOK_ADDRESS, logic_expected, GameLogicTickHook, &g_original_game_logic_tick),
+    };
+    return InstallGameHooks(hooks, ARRAYSIZE(hooks));
 }
 
 void PrepareFrameTimer(const uint32_t *timer) {
@@ -1389,7 +1388,7 @@ static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
     g_suppress_ui_sprite = visible && menu != 0 &&
         ui == *(const uintptr_t *)(menu + SYSTEM_MENU_RETURN_MASK_OFFSET) &&
         IsGraySystemMenuReturn(menu, renderer, scene);
-    if (visible && !g_suppress_ui_sprite) ClearBattleHold();
+    if (visible && !g_suppress_ui_sprite) MarkNativeDraw();
     /* Keep the menu background while its elements slide outward. Suppress
        only FANIN pixels; switch to the gray map after menu destruction. */
     uint8_t result = g_original_ui_object_draw(object);
@@ -1454,7 +1453,7 @@ static void __cdecl RuntimeFragments(int width, int height, const uint8_t *data,
     uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
     if (!fbx || !fbx[BATTLE_FBX_ENABLED_OFFSET] || !fbx[BATTLE_FBX_PLAYING_OFFSET] ||
         !DrawingBattleFrame(renderer)) {
-        ClearBattleHold();
+        MarkNativeDraw();
         g_original_fragments(width, height, data, snapshot, pitch, rows, target, x, y);
         return;
     }
@@ -1522,7 +1521,7 @@ static uint8_t __fastcall RuntimeUiSpriteBlit(void *resource, void *edx, uintptr
                 return BlitBattleSolid(resource, destination, mode, a, b, c, g_original_ui_sprite_blit);
             if (!g_drawing_battle_ui) x += WIDESCREEN_SIDE_WIDTH;
         } else {
-            ClearBattleHold();
+            MarkNativeDraw();
         }
     }
     return g_original_ui_sprite_blit(resource, edx, destination, x, y, mode, a, b, c);
@@ -1798,7 +1797,7 @@ static bool InstallTransitionHooks(void) {
         CASTLE_HOOK(UI_SPRITE_BLIT_FUNCTION_ADDRESS, ui_blit_expected, RuntimeUiSpriteBlit, &g_original_ui_sprite_blit),
         CASTLE_HOOK(SAVE_LOAD_FUNCTION_ADDRESS, save_load_expected, RuntimeSaveLoad, &g_original_save_load),
     };
-    return ValidateGameHooks(hooks, _countof(hooks)) && InstallGameHooks(hooks, _countof(hooks));
+    return InstallGameHooks(hooks, _countof(hooks));
 }
 
 /* Preserve the native follow range and shift its initial origin as well.
@@ -1943,8 +1942,7 @@ static bool InstallWidescreenHooks(void) {
         CASTLE_HOOK(COLOR_GLYPH_BLIT_HOOK_ADDRESS, color_glyph_expected, ColorGlyphBlitHook, &g_original_color_glyph_blit),
     };
 
-    if (!ValidateGameHooks(hooks, _countof(hooks)) ||
-        memcmp((const void *)MAP_PLAYER_LOOKUP_ADDRESS, player_lookup, sizeof(player_lookup)) != 0 ||
+    if (memcmp((const void *)MAP_PLAYER_LOOKUP_ADDRESS, player_lookup, sizeof(player_lookup)) != 0 ||
         memcmp((const void *)MAP_SPRITE_EXTRA_CALL_ADDRESS, extra_call, sizeof(extra_call)) != 0 ||
         memcmp((const void *)MAP_SPRITE_BODY_CALL_ADDRESS, body_call, sizeof(body_call)) != 0 ||
         memcmp((const void *)SCREENSHOT_SIGNATURE_ADDRESS, signature_expected,
@@ -1982,6 +1980,7 @@ static bool InstallWidescreenHooks(void) {
         }
     }
 
+    if (!InstallGameHooks(hooks, _countof(hooks)) || !InstallTransitionHooks()) return false;
     if (!WriteCode(SCREENSHOT_SIGNATURE_ADDRESS + 5, signature, sizeof(signature)) ||
         !WriteCode(DIALOG_CHOICE_LEFT_ADDRESS + 6, &choice_x1, sizeof(choice_x1)) ||
         !WriteCode(DIALOG_CHOICE_RIGHT_ADDRESS + 6, &choice_x2, sizeof(choice_x2))) {
@@ -1999,7 +1998,7 @@ static bool InstallWidescreenHooks(void) {
         if (!WriteCode(effect_rights[i], effect_right_replacement, sizeof(effect_right_replacement)))
             return false;
     }
-    return InstallGameHooks(hooks, _countof(hooks)) && InstallTransitionHooks();
+    return true;
 }
 
 static bool PatchSurfaceOperand(uintptr_t address, const uint8_t expected[3], uint8_t offset) {
@@ -2216,29 +2215,18 @@ static DWORD InstallEncounterHooks(void) {
         0x74, 0x6E,
     };
 
-    if (memcmp((const void *)ENCOUNTER_INIT_FUNCTION_ADDRESS,
-               init_expected,
-               sizeof(init_expected)) != 0 ||
-        memcmp((const void *)ENCOUNTER_INITIAL_HOOK_ADDRESS,
-               initial_expected,
-               sizeof(initial_expected)) != 0 ||
-        memcmp((const void *)ENCOUNTER_REGENERATION_HOOK_ADDRESS,
-               regeneration_expected,
-               sizeof(regeneration_expected)) != 0) {
+    const CastleHook hooks[] = {
+        CASTLE_HOOK(ENCOUNTER_INITIAL_HOOK_ADDRESS, initial_expected, EncounterInitialHook, &g_original_encounter_initial),
+        CASTLE_HOOK(ENCOUNTER_REGENERATION_HOOK_ADDRESS, regeneration_expected, EncounterRegenerationHook, NULL),
+    };
+    if (memcmp((const void *)ENCOUNTER_INIT_FUNCTION_ADDRESS, init_expected, sizeof(init_expected)) ||
+        !ValidateGameHooks(hooks, ARRAYSIZE(hooks))) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return 231;
     }
 
-    if (!InstallGameHook(ENCOUNTER_INITIAL_HOOK_ADDRESS,
-                         initial_expected,
-                         sizeof(initial_expected),
-                         HOOK_ADDRESS(EncounterInitialHook),
-                         &g_original_encounter_initial)) return 232;
-    if (!InstallGameHook(ENCOUNTER_REGENERATION_HOOK_ADDRESS,
-                         regeneration_expected,
-                         sizeof(regeneration_expected),
-                         HOOK_ADDRESS(EncounterRegenerationHook),
-                         NULL)) return 233;
+    if (!CreateValidatedHook(&hooks[0])) return 232;
+    if (!CreateValidatedHook(&hooks[1])) return 233;
     return 1;
 }
 
@@ -2262,18 +2250,19 @@ static bool InstallModGrowth(void) {
     if (memcmp((void *)MOD300_HP_ROLL_ADDRESS, hp, sizeof(hp)) ||
         memcmp((void *)MOD300_MP_ROLL_ADDRESS, mp, sizeof(mp)) ||
         memcmp((void *)MOD300_CUSTOM_ROLL_ADDRESS, custom, sizeof(custom)) ||
-        memcmp((void *)MOD300_TABLE_ROLL_ADDRESS, table, sizeof(table)) ||
-        !ValidateGameHooks(hooks, _countof(hooks))) return false;
+        memcmp((void *)MOD300_TABLE_ROLL_ADDRESS, table, sizeof(table))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
     return InstallGameHooks(hooks, _countof(hooks));
 }
 
 static bool InstallLootFilter(void) {
     /* Leave unsupported sites alone, as reported by the launcher's group check. */
-    const uint8_t *roll = (const uint8_t *)LOOT_ROLL_ADDRESS;
-    if (memcmp(roll, kLootExpected, sizeof(kLootExpected)) ||
-        memcmp(roll + sizeof(kLootExpected), kLootComparison, sizeof(kLootComparison))) return true;
-    return InstallGameHook(LOOT_ROLL_ADDRESS, kLootExpected, sizeof(kLootExpected),
-                           HOOK_ADDRESS(LootRollHook), &g_original_loot_roll);
+    const CastleHook hook = CASTLE_HOOK(LOOT_ROLL_ADDRESS, kLootExpected, LootRollHook, &g_original_loot_roll);
+    if (!ValidateGameHooks(&hook, 1) ||
+        memcmp((const void *)(hook.address + hook.size), kLootComparison, sizeof(kLootComparison))) return true;
+    return CreateValidatedHook(&hook);
 }
 
 static DWORD InstallSettlementHooks(bool mod300) {
@@ -2284,29 +2273,27 @@ static DWORD InstallSettlementHooks(bool mod300) {
     static const uint8_t money_gain_expected[] = {0x8B, 0x91, 0xD8, 0x5D, 0x00, 0x00, 0x03, 0xD0};
     static const uint8_t money_display_expected[] = {0x8B, 0x08, 0x8B, 0x50, 0x08, 0x51, 0x55, 0x52, 0x8D, 0x84, 0x24, 0xB4, 0x00, 0x00, 0x00};
 
-    const CastleHook experience[] = {
-        CASTLE_HOOK(EXPERIENCE_GAIN_HOOK_ADDRESS, experience_gain_expected, ExperienceGainHook, NULL),
-        CASTLE_HOOK(MOD300_EXPERIENCE_GAIN_ADDRESS, mod_gain, ModExperienceGainHook, &g_original_mod_experience),
-    };
-    const CastleHook *gain = &experience[mod300 ? 1 : 0];
-    if (g_experience_multiplier != 1 &&
-        ((mod300 && memcmp((void *)MOD300_EXPERIENCE_CALL_ADDRESS, mod_limit, sizeof(mod_limit))) ||
-         !ValidateGameHooks(gain, 1) ||
-         memcmp((const void *)EXPERIENCE_DISPLAY_HOOK_ADDRESS, experience_display_expected, sizeof(experience_display_expected)) != 0)) return 211;
-    if (g_money_multiplier != 1 &&
-        (memcmp((const void *)MONEY_GAIN_HOOK_ADDRESS, money_gain_expected, sizeof(money_gain_expected)) != 0 ||
-         memcmp((const void *)MONEY_DISPLAY_HOOK_ADDRESS, money_display_expected, sizeof(money_display_expected)) != 0)) return 221;
-
-    if (g_experience_multiplier != 1 && !InstallGameHooks(gain, 1)) return 212;
-    if (g_experience_multiplier != 1 &&
-        !InstallGameHook(EXPERIENCE_DISPLAY_HOOK_ADDRESS, experience_display_expected,
-                         sizeof(experience_display_expected), HOOK_ADDRESS(ExperienceDisplayHook), NULL)) return 213;
-    if (g_money_multiplier != 1 &&
-        !InstallGameHook(MONEY_GAIN_HOOK_ADDRESS, money_gain_expected,
-                         sizeof(money_gain_expected), HOOK_ADDRESS(MoneyGainHook), NULL)) return 222;
-    if (g_money_multiplier != 1 &&
-        !InstallGameHook(MONEY_DISPLAY_HOOK_ADDRESS, money_display_expected,
-                         sizeof(money_display_expected), HOOK_ADDRESS(MoneyDisplayHook), NULL)) return 223;
+    if (g_experience_multiplier != 1) {
+        const CastleHook original = CASTLE_HOOK(EXPERIENCE_GAIN_HOOK_ADDRESS, experience_gain_expected, ExperienceGainHook, NULL);
+        const CastleHook mod = CASTLE_HOOK(MOD300_EXPERIENCE_GAIN_ADDRESS, mod_gain, ModExperienceGainHook, &g_original_mod_experience);
+        const CastleHook experience[] = {
+            mod300 ? mod : original,
+            CASTLE_HOOK(EXPERIENCE_DISPLAY_HOOK_ADDRESS, experience_display_expected, ExperienceDisplayHook, NULL),
+        };
+        if ((mod300 && memcmp((void *)MOD300_EXPERIENCE_CALL_ADDRESS, mod_limit, sizeof(mod_limit))) ||
+            !ValidateGameHooks(experience, ARRAYSIZE(experience))) return 211;
+        if (!CreateValidatedHook(&experience[0])) return 212;
+        if (!CreateValidatedHook(&experience[1])) return 213;
+    }
+    if (g_money_multiplier != 1) {
+        const CastleHook money[] = {
+            CASTLE_HOOK(MONEY_GAIN_HOOK_ADDRESS, money_gain_expected, MoneyGainHook, NULL),
+            CASTLE_HOOK(MONEY_DISPLAY_HOOK_ADDRESS, money_display_expected, MoneyDisplayHook, NULL),
+        };
+        if (!ValidateGameHooks(money, ARRAYSIZE(money))) return 221;
+        if (!CreateValidatedHook(&money[0])) return 222;
+        if (!CreateValidatedHook(&money[1])) return 223;
+    }
     return 1;
 }
 
@@ -2544,6 +2531,9 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     }
     if (g_fullscreen_vsync && !InstallFullscreenVblankHook()) return 245;
     if (!InstallCreateWindowHook()) return 242;
+    /* The launcher keeps the game suspended throughout initialization. Enable
+       all verified detours in one pass, after every trampoline is ready. */
+    if (MH_EnableHook(MH_ALL_HOOKS) != MH_OK) return 255;
     return 1;
 }
 

@@ -5,7 +5,8 @@
 
 /* Addresses belong to the supported RPG.exe image and must be checked against
    the expected bytes before any write or MinHook installation. */
-#define MOD300_SECTION_ADDRESS ((uintptr_t)0x004002A8u)
+#define CASTLE_IMAGE_BASE 0x00400000u
+#define CASTLE_NT_HEADERS_ADDRESS ((uintptr_t)(CASTLE_IMAGE_BASE + 0x110u))
 #define MOD300_SECTION_RVA 0x00585000u
 #define MOD300_LOAD_STATS_ADDRESS ((uintptr_t)0x0043BBAEu)
 #define MOD300_MONEY_RANGE_ADDRESS ((uintptr_t)0x00443753u)

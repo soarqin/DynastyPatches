@@ -246,8 +246,7 @@ bool InstallBattleStatus(bool mod300, bool original_fixes) {
         CASTLE_HOOK(BATTLE_STATUS_FUNCTION_ADDRESS, status, DrawBattleStatus, &original_status),
         CASTLE_HOOK(BATTLE_STATUS_TICK_ADDRESS, tick, TickBattleStatus, &original_status_tick),
     };
-    if (!ValidateGameHooks(hooks, ARRAYSIZE(hooks)) ||
-        memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
+    if (memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
         memcmp((void *)(mod300 ? MOD300_ATTACK_ADDRESS : BATTLE_ATTACK_ADDRESS),
                mod300 ? mod_attack : attack, sizeof(attack)) ||
         memcmp((void *)(mod300 ? MOD300_DEFENSE_ADDRESS : BATTLE_DEFENSE_ADDRESS),
@@ -484,10 +483,9 @@ bool InstallOriginalFixes(bool mod300) {
         CASTLE_HOOK(SPEAR_RESULT_ADDRESS, spear, SpearResultHook, &g_original_spear_result),
     };
 
-    /* Check the full group before writing any byte or installing any hook. */
+    /* Validate and prepare the full group before changing game code. */
     uintptr_t refresh_address = mod300 ? MOD300_EFFECT_REFRESH_ADDRESS : BATTLE_EFFECT_REFRESH_ADDRESS;
-    if (!ValidateGameHooks(shared, ARRAYSIZE(shared)) ||
-        memcmp((void *)BATTLE_ITEM_SELECTION_ADDRESS, selection, sizeof(selection)) ||
+    if (memcmp((void *)BATTLE_ITEM_SELECTION_ADDRESS, selection, sizeof(selection)) ||
         memcmp((void *)BATTLE_ITEM_LOOKUP_ADDRESS, lookup, sizeof(lookup)) ||
         memcmp((void *)BATTLE_COMMAND_COPY_ADDRESS, copy_command, sizeof(copy_command)) ||
         memcmp((void *)BATTLE_ITEM_DEBIT_ADDRESS, item_debit, sizeof(item_debit)) ||
@@ -500,7 +498,6 @@ bool InstallOriginalFixes(bool mod300) {
 
     if (!ValidateBytePatches(kOfflineFixSites, ARRAYSIZE(kOfflineFixSites)) ||
         !ValidateBytePatches(byte_patches, ARRAYSIZE(byte_patches)) ||
-        !ValidateGameHooks(vanilla, ARRAYSIZE(vanilla)) ||
         memcmp((void *)RESISTANCE_CACHE_ADDRESS, cache, sizeof(cache)) ||
         memcmp((void *)(RESISTANCE_CONFIRM_ADDRESS - sizeof(role_write)), role_write, sizeof(role_write)) ||
         memcmp((void *)EVENT_ITEM_DEBIT_CALL_ADDRESS, event_debit, sizeof(event_debit)) ||
@@ -513,8 +510,8 @@ bool InstallOriginalFixes(bool mod300) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
-    return ApplyBytePatches(kOfflineFixSites, ARRAYSIZE(kOfflineFixSites)) &&
-           ApplyBytePatches(byte_patches, ARRAYSIZE(byte_patches)) &&
-           InstallGameHooks(shared, ARRAYSIZE(shared)) &&
-           InstallGameHooks(vanilla, ARRAYSIZE(vanilla));
+    return InstallGameHooks(shared, ARRAYSIZE(shared)) &&
+           InstallGameHooks(vanilla, ARRAYSIZE(vanilla)) &&
+           ApplyBytePatches(kOfflineFixSites, ARRAYSIZE(kOfflineFixSites)) &&
+           ApplyBytePatches(byte_patches, ARRAYSIZE(byte_patches));
 }

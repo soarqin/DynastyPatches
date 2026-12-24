@@ -99,9 +99,9 @@ call CreateWindowExA
 
 窗口化全屏保留配置文件中的 `Scale2`，启动时忽略该值。运行时使用 `MonitorFromWindow` 和 `GetMonitorInfoW` 取得显示器的完整矩形 `rcMonitor`，包括任务栏区域。在主窗口创建、分辨率变化或窗口恢复时按该矩形调整位置和尺寸。DirectDraw 走窗口分支，不切换显示模式。
 
-全屏缩放保留独占协作级别。游戏绘图与显示器分辨率分开处理，避免在宽屏下按物理分辨率计算游戏缓冲区的行距。通常由 OpenGL 子窗口显示 GLSL 画面，未启用着色器或绘制失败时走原有 DirectDraw 翻页。位点、退回桌面分辨率的规则及实机结果见 [全屏渲染与退出验证](analysis/castle_widescreen_transition.md#全屏渲染与退出验证)。
+全屏缩放保留独占协作级别。游戏绘图与显示器分辨率分开处理，避免在宽屏下按物理分辨率计算游戏缓冲区的行距。通常由 OpenGL 子窗口显示 GLSL 画面，未启用着色器或绘制失败时走原有 DirectDraw 翻页。位点、退回桌面分辨率的规则及实机结果见 [全屏渲染与退出验证](../analysis/castle_widescreen_transition.md#全屏渲染与退出验证)。
 
-Windows 7 默认启用 `GdiScaling`。GLSL 画面从离屏帧缓冲读回，窗口化全屏直接画到客户区，独占全屏画到后备表面后调用原有的 `Flip`。详见 [Windows 7 全屏黑屏排查](analysis/castle_widescreen_transition.md#windows-7-全屏黑屏排查)。
+Windows 7 默认启用 `GdiScaling`。GLSL 画面从离屏帧缓冲读回，窗口化全屏直接画到客户区，独占全屏画到后备表面后调用原有的 `Flip`。详见 [Windows 7 全屏黑屏排查](../analysis/castle_widescreen_transition.md#windows-7-全屏黑屏排查)。
 
 运行时使用 MinHook 按 API 名称挂钩 `GetCursorPos` 和 `SetCursorPos`。在主窗口创建前和销毁期间，保留系统坐标。`GetFrameArea` 为 DirectDraw、GLSL、鼠标坐标换算和鼠标锁定提供相同的显示区域。两种窗口模式用 `ClientToScreen` 将该区域换算为屏幕坐标。未锁定鼠标时，系统光标和热点按实际画面高度缩放，支持超过 3× 的桌面尺寸。
 
@@ -111,11 +111,12 @@ Windows 7 默认启用 `GdiScaling`。GLSL 画面从离屏帧缓冲读回，窗�
 
 2026-10-05 使用 Python `idapro` 重新分析上述基准文件。地图绘制后、转场和对话叠加前，在 `0x0040B07D` 缓存左右各 `112 × 480` 的地图像素；固定界面保持中央 `640 × 480`，两侧使用缓存的灰度和 50% 暗化结果。缓存绑定当前地图对象，在 `0x0040AF10` 的资源释放入口失效。两个钩子均校验原始字节，由 MinHook 生成 trampoline。
 
-详细字段、原始字节、缓存生命周期和验证记录见 [宽屏地图侧边填充分析](analysis/castle_widescreen_backdrop.md)。
+菜单和无法识别背景的战斗使用[地图侧边填充](../analysis/castle_widescreen_backdrop.md)。[常规宽屏战场](../analysis/castle_widescreen_battle.md)使用战场自身的背景。跳过逻辑更新时，只有上一帧的像素仍在原缓冲区内且未被重新绘制，才沿用上一帧的战场布局。
 
 ## 运行时安全措施
 
 - 目标为新建且仍处于挂起状态的游戏进程。
+- 运行时逐组校验并创建钩子，所有初始化步骤成功后由 MinHook 一次启用。启用失败返回状态码 `255`。
 - 启动器按组校验「免 CD」「随时存档」「角色成长」和「战后掉宝」。整组匹配同一已知状态后才切换到所选档位。已符合设置的组无需写入。遇到混合或未知字节时跳过整组，在状态栏列出跳过的选项。
 - 原版及上表三种补丁版关闭「修复原版游戏 Bug」时，启动器按同一规则检查并还原战后绝学与菜单抗性的 7 处位点。开启时，运行时模块将这两项和其余 13 项修复一并校验和安装。[「300 块」MOD](../analysis/castle_mod300.md) 单独识别，始终保留自带修复。
 - 读取或写入进程内存失败、恢复页面保护失败、刷新指令缓存失败，或运行时模块加载、初始化失败时，启动器终止新进程并报告错误。

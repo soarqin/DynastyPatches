@@ -10,7 +10,7 @@ typedef uint8_t (__fastcall *UiSpriteBlitFn)(void *, void *, uintptr_t, int32_t,
 
 void PrepareBattleBackdrop(uintptr_t renderer, bool retain_pixels);
 void HoldBattleEntry(void);
-void ClearBattleHold(void);
+void MarkNativeDraw(void);
 bool DrawingBattleFrame(uintptr_t renderer);
 bool BattleFramePresented(void);
 bool BlitBattleSolid(void *resource, uintptr_t destination, int mode, int a, int b, int c, UiSpriteBlitFn blit);

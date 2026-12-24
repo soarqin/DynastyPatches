@@ -49,12 +49,8 @@ static struct {
 } g_tint;
 
 void InvalidateMapBackdrop(uintptr_t scene) {
-    if (g_backdrop.scene == scene) {
-        g_backdrop.valid = false;
-        g_battle.hold = HOLD_NONE;
-    } else if (!g_backdrop.valid) {
-        g_battle.hold = HOLD_NONE;
-    }
+    if (g_backdrop.scene == scene) g_backdrop.valid = false;
+    if (!g_backdrop.valid) g_battle.hold = HOLD_NONE;
 }
 
 void ResetMapBackdrop(void) {
@@ -153,8 +149,11 @@ void HoldBattleEntry(void) {
     g_battle.hold = HOLD_MAP;
 }
 
-void ClearBattleHold(void) {
+void MarkNativeDraw(void) {
     g_battle.hold = HOLD_NONE;
+    /* A non-wide draw replaces the pixels, even between logic ticks. Keep
+       the presented layout for input until the next upload. */
+    if (!g_battle.drawing) g_battle.pixels = NULL;
 }
 
 /* FLR0020 starts a new frame. Only the fade drawn over an existing
@@ -381,8 +380,7 @@ static bool BackdropMatchesBuffer(uintptr_t renderer, uintptr_t scene, const Cas
 }
 
 static bool GetTransitionBuffer(uintptr_t renderer, uintptr_t scene, CastleMapTarget *buffer) {
-    return g_backdrop.valid && g_backdrop.renderer == renderer && g_backdrop.scene == scene &&
-        GetMapBuffer(renderer, buffer) && BackdropMatchesBuffer(renderer, scene, buffer);
+    return GetMapBuffer(renderer, buffer) && BackdropMatchesBuffer(renderer, scene, buffer);
 }
 
 bool HasTransitionBackdrop(uintptr_t renderer, uintptr_t scene) {
@@ -481,9 +479,10 @@ bool ComposeFixedFrame(uintptr_t renderer, uintptr_t scene, void *destination, i
     if (pitch_bytes < WIDESCREEN_CLIENT_WIDTH * (int64_t)sizeof(uint16_t) ||
         pitch_bytes > PTRDIFF_MAX / (GAME_CLIENT_HEIGHT - 1)) return false;
 
-    bool use_map = GetTransitionBuffer(renderer, scene, &buffer);
+    bool wide = GetMapBuffer(renderer, &buffer);
+    bool use_map = wide && BackdropMatchesBuffer(renderer, scene, &buffer);
     if ((g_battle.hold == HOLD_MAP && use_map) ||
-        (g_battle.hold == HOLD_FADE && BattleTargetMatches(renderer) && GetMapBuffer(renderer, &buffer))) {
+        (g_battle.hold == HOLD_FADE && wide && BattleTargetMatches(renderer))) {
         for (size_t y = 0; y < GAME_CLIENT_HEIGHT; ++y) {
             const uint16_t *row = g_battle.hold == HOLD_MAP ? g_backdrop.pixels[y] : VisibleRow(&buffer, y);
             memcpy((uint8_t *)destination + (ptrdiff_t)y * destination_pitch, row, sizeof(g_backdrop.pixels[y]));
@@ -492,7 +491,7 @@ bool ComposeFixedFrame(uintptr_t renderer, uintptr_t scene, void *destination, i
     }
     if (use_map) {
         PrepareTintedBackdrop();
-    } else if (!GetRendererBuffer(renderer, GAME_CLIENT_WIDTH, false, &buffer)) {
+    } else if (!wide && !GetRendererBuffer(renderer, GAME_CLIENT_WIDTH, false, &buffer)) {
         return false;
     }
 

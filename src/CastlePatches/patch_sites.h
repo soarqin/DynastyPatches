@@ -17,8 +17,8 @@ typedef struct PatchSite {
 #define PATCH_SITE(address, original, patched) \
     {(uint32_t)(address), (original), (patched), (uint32_t)sizeof(original), true}
 
-/* The runtime installs these with the rest of OriginalFixes. The launcher
-   must also be able to undo them when no runtime is needed. */
+/* The runtime installs these with OriginalFixes. The launcher restores
+   the stock bytes on bundled builds when OriginalFixes is disabled. */
 static const uint8_t mingyu_expected[] = {0x83, 0xFE, 0x28};
 static const uint8_t mingyu_replacement[] = {0x83, 0xFE, 0x30};
 static const uint8_t resistance1_expected[] = {0x89, 0x54, 0x39, 0x74};

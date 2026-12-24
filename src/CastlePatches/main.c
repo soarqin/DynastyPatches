@@ -89,11 +89,15 @@ static void FormatScale(uint32_t scale2, wchar_t *text, size_t capacity) {
     swprintf_s(text, capacity, L"%g×（%ld × %ld）", scale4 / 4.0, size.cx, size.cy);
 }
 
-typedef struct PatchGroup {
-    int option;
+typedef struct {
     const PatchSite *sites;
     size_t count;
-    bool opt_in_only; /* No bundled patch to undo when disabled. */
+} PatchSites;
+
+typedef struct {
+    int option;
+    PatchSites standard, mod;
+    enum { SWITCH_PATCH, ENABLE_ONLY, RESTORE_ONLY } policy;
 } PatchGroup;
 
 static const uint8_t kNoCdDriveExpected[] = {0x83, 0xF8, 0x05, 0x75};
@@ -128,6 +132,16 @@ static const PatchSite kGrowthSites[] = {
 };
 
 extern const uint8_t SkipSkillLevelCheck[], SkipLevelRefill[], SkipBattleRevive[];
+/* The replacement preserves flags. Verify every comparison and incoming
+   branch, including the minimum level and the first four attributes. */
+static const uint8_t kSkillPrerequisites[] = {
+    0x8B, 0x47, 0x20, 0x8B, 0x54, 0x0E, 0x04, 0x3B, 0xC2, 0x7C, 0x37,
+    0x8B, 0x57, 0x54, 0x8B, 0x5C, 0x0E, 0x0C, 0x3B, 0xD3, 0x7C, 0x2C,
+    0x8B, 0x57, 0x58, 0x8B, 0x5C, 0x0E, 0x10, 0x3B, 0xD3, 0x7C, 0x21,
+    0x8B, 0x57, 0x5C, 0x8B, 0x5C, 0x0E, 0x14, 0x3B, 0xD3, 0x7C, 0x16,
+    0x8B, 0x57, 0x60, 0x8B, 0x5C, 0x0E, 0x18, 0x3B, 0xD3, 0x7C, 0x0B,
+    0x8B, 0x57, 0x64, 0x8B, 0x5C, 0x0E, 0x1C, 0x3B, 0xD3, 0x7D, 0x06,
+};
 static const uint8_t kSkillLevelExpected[] = {0x3B, 0x44, 0x0E, 0x08};
 static const uint8_t kHpRefillExpected[] = {0x89, 0x46, 0x30};
 static const uint8_t kModHpRefillExpected[] = {0x89, 0x4E, 0x30};
@@ -151,17 +165,6 @@ static const PatchSite kModBattleReviveSites[] = {
     PATCH_SITE(MOD300_BATTLE_REVIVE_ADDRESS, kBattleReviveExpected, SkipBattleRevive),
 };
 
-static const PatchGroup kPatchGroups[] = {
-    {ID_NO_CD, kNoCdSites, _countof(kNoCdSites)},
-    {ID_ANYWHERE_SAVE, kAnywhereSaveSites, _countof(kAnywhereSaveSites)},
-    {ID_ORIGINAL_FIXES, kOfflineFixSites, _countof(kOfflineFixSites)},
-    {ID_GROWTH, kGrowthSites, _countof(kGrowthSites)},
-    {ID_LOOT, kLootSites, _countof(kLootSites)},
-    {ID_NO_LEVEL_SKILLS, kSkillLevelSites, _countof(kSkillLevelSites), .opt_in_only = true},
-    {ID_NO_LEVEL_REFILL, kLevelRefillSites, _countof(kLevelRefillSites), .opt_in_only = true},
-    {ID_NO_BATTLE_REVIVE, kBattleReviveSites, _countof(kBattleReviveSites), .opt_in_only = true},
-};
-
 /* The mod allows saving on zero, but reserves negative values for unsafe maps.
    Change only the boundary test, never replace the mod's whole predicate. */
 static const uint8_t kModSaveRestricted[] = {
@@ -173,15 +176,22 @@ static const uint8_t kModSaveAnywhere[] = {
 static const PatchSite kModSaveSites[] = {
     PATCH_SITE(ANYWHERE_SAVE_ADDRESS, kModSaveRestricted, kModSaveAnywhere),
 };
-static const PatchGroup kModPatchGroups[] = {
+
+/* Empty entries are owned by the mod or the runtime. Only bundled patches
+   need restoring. The runtime enables OriginalFixes as a single group. */
+#define SITES(table) {table, _countof(table)}
+static const PatchGroup kPatchGroups[] = {
     /* The mod already skips the directory check but still requires a CD drive. */
-    {ID_NO_CD, kNoCdSites, 1},
-    {ID_ANYWHERE_SAVE, kModSaveSites, _countof(kModSaveSites)},
-    {ID_LOOT, kLootSites, _countof(kLootSites)},
-    {ID_NO_LEVEL_SKILLS, kSkillLevelSites, _countof(kSkillLevelSites), .opt_in_only = true},
-    {ID_NO_LEVEL_REFILL, kModLevelRefillSites, _countof(kModLevelRefillSites), .opt_in_only = true},
-    {ID_NO_BATTLE_REVIVE, kModBattleReviveSites, _countof(kModBattleReviveSites), .opt_in_only = true},
+    {ID_NO_CD, SITES(kNoCdSites), {kNoCdSites, 1}, SWITCH_PATCH},
+    {ID_ANYWHERE_SAVE, SITES(kAnywhereSaveSites), SITES(kModSaveSites), SWITCH_PATCH},
+    {ID_ORIGINAL_FIXES, SITES(kOfflineFixSites), {0}, RESTORE_ONLY},
+    {ID_GROWTH, SITES(kGrowthSites), {0}, SWITCH_PATCH},
+    {ID_LOOT, SITES(kLootSites), SITES(kLootSites), SWITCH_PATCH},
+    {ID_NO_LEVEL_SKILLS, SITES(kSkillLevelSites), SITES(kSkillLevelSites), ENABLE_ONLY},
+    {ID_NO_LEVEL_REFILL, SITES(kLevelRefillSites), SITES(kModLevelRefillSites), ENABLE_ONLY},
+    {ID_NO_BATTLE_REVIVE, SITES(kBattleReviveSites), SITES(kModBattleReviveSites), ENABLE_ONLY},
 };
+#undef SITES
 
 static bool WriteProtected(HANDLE process, const PatchSite *site, const uint8_t *bytes) {
     void *address = (void *)(uintptr_t)site->address;
@@ -202,36 +212,47 @@ static bool WriteProtected(HANDLE process, const PatchSite *site, const uint8_t 
 
 typedef enum { PATCH_OK, PATCH_SKIPPED, PATCH_FAILED } PatchResult;
 
-static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group, uint32_t value) {
-    if (group->opt_in_only && !value) return PATCH_OK;
-    if (group->option == ID_NO_LEVEL_SKILLS) {
-        /* The last successful prerequisite bypasses the fallback (jge).
-           On failure, jl must still skip the learn call. */
-        uint8_t branches[2 + sizeof(kSkillLevelExpected) + 2];
-        if (!ReadCastleBytes(process, SKILL_LEVEL_FALLBACK_ADDRESS - 2, branches, sizeof(branches)))
+/* Read each site once, including any branches that use its result. */
+static PatchResult ReadPatchSite(HANDLE process, const PatchSite *site, uint8_t *current) {
+    if (site->address == SKILL_LEVEL_FALLBACK_ADDRESS) {
+        struct {
+            uint8_t checks[sizeof(kSkillPrerequisites)], fallback[sizeof(kSkillLevelExpected)], skip[2];
+        } code;
+        if (!ReadCastleBytes(process, SKILL_LEVEL_FALLBACK_ADDRESS - sizeof(code.checks), &code, sizeof(code)))
             return PATCH_FAILED;
-        if (branches[0] != 0x7D || branches[1] != 0x06 ||
-            branches[6] != 0x7C || branches[7] != 0x2E) return PATCH_SKIPPED;
+        if (memcmp(code.checks, kSkillPrerequisites, sizeof(code.checks)) ||
+            code.skip[0] != 0x7C || code.skip[1] != 0x2E) return PATCH_SKIPPED;
+        memcpy(current, code.fallback, sizeof(code.fallback));
+    } else if (site->address == LOOT_ROLL_ADDRESS) {
+        struct {
+            uint8_t roll[sizeof(kLootExpected)], comparison[sizeof(kLootComparison)];
+        } code;
+        if (!ReadCastleBytes(process, site->address, &code, sizeof(code))) return PATCH_FAILED;
+        if (memcmp(code.comparison, kLootComparison, sizeof(code.comparison))) return PATCH_SKIPPED;
+        memcpy(current, code.roll, sizeof(code.roll));
+    } else if (!ReadCastleBytes(process, site->address, current, site->length)) {
+        return PATCH_FAILED;
     }
-    if (group->option == ID_LOOT) {
-        uint8_t comparison[sizeof(kLootComparison)];
-        if (!ReadCastleBytes(process, LOOT_ROLL_ADDRESS + sizeof(kLootExpected), comparison, sizeof(comparison)))
-            return PATCH_FAILED;
-        if (memcmp(comparison, kLootComparison, sizeof(comparison))) return PATCH_SKIPPED;
-        /* Undo five-in-one MaxLoot so exempt items still get the original roll. */
-        if (value == ROLL_MINIMUM) value = ROLL_DEFAULT;
-    }
+    return PATCH_OK;
+}
+
+static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group, bool mod300, uint32_t value) {
+    PatchSites patches = mod300 ? group->mod : group->standard;
+    if (!patches.count || (group->policy == ENABLE_ONLY && !value) ||
+        (group->policy == RESTORE_ONLY && value)) return PATCH_OK;
+    /* Undo five-in-one MaxLoot so exempt items still get the original roll. */
+    if (group->option == ID_LOOT && value == ROLL_MINIMUM) value = ROLL_DEFAULT;
     /* Require every site in a group to match the same known state. */
     bool original = true, patched = true, minimum = true;
-    for (size_t i = 0; i < group->count; ++i) {
-        const PatchSite *site = &group->sites[i];
+    for (size_t i = 0; i < patches.count; ++i) {
+        const PatchSite *site = &patches.sites[i];
         uint8_t current[32];
         if (site->length > sizeof(current) || value > ROLL_MINIMUM || (value == ROLL_MINIMUM && !site->minimum)) {
             SetLastError(ERROR_INVALID_DATA);
             return PATCH_FAILED;
         }
-        if (!ReadCastleBytes(process, site->address, current, site->length))
-            return PATCH_FAILED;
+        PatchResult result = ReadPatchSite(process, site, current);
+        if (result != PATCH_OK) return result;
         original = original && memcmp(current, site->expected, site->length) == 0;
         patched = patched && site->accept_patched && memcmp(current, site->replacement, site->length) == 0;
         minimum = minimum && site->minimum && memcmp(current, site->minimum, site->length) == 0;
@@ -239,8 +260,8 @@ static PatchResult ApplyPatchGroup(HANDLE process, const PatchGroup *group, uint
     }
     if ((value == 0 && original) || (value == 1 && patched) || (value == ROLL_MINIMUM && minimum))
         return PATCH_OK;
-    for (size_t i = 0; i < group->count; ++i) {
-        const PatchSite *site = &group->sites[i];
+    for (size_t i = 0; i < patches.count; ++i) {
+        const PatchSite *site = &patches.sites[i];
         const uint8_t *target = value ? site->replacement : site->expected;
         if (value == ROLL_MINIMUM) target = site->minimum;
         if (!WriteProtected(process, site, target)) return PATCH_FAILED;
@@ -310,8 +331,8 @@ static bool InjectRuntimeDll(HANDLE process, DWORD *start_result) {
         written == sizeof(data) &&
         WriteProcessMemory(process, remote_code, kRuntimeLoaderStub, kRuntimeLoaderStubSize, &written) &&
         written == kRuntimeLoaderStubSize &&
-        VirtualProtectEx(process, remote_code, kRuntimeLoaderStubSize, PAGE_EXECUTE_READ, &old_protection);
-    if (prepared) FlushInstructionCache(process, remote_code, kRuntimeLoaderStubSize);
+        VirtualProtectEx(process, remote_code, kRuntimeLoaderStubSize, PAGE_EXECUTE_READ, &old_protection) &&
+        FlushInstructionCache(process, remote_code, kRuntimeLoaderStubSize);
 
     /* Pass the data block as lpParameter; the stub reads it from [ebp+8]. */
     HANDLE thread = prepared
@@ -379,19 +400,14 @@ static void Launch(HWND owner, const wchar_t *path) {
         goto failed;
     }
     bool mod300 = version != CASTLE_STANDARD;
-    const PatchGroup *groups = mod300 ? kModPatchGroups : kPatchGroups;
-    size_t count = mod300 ? _countof(kModPatchGroups) : _countof(kPatchGroups);
-    for (size_t i = 0; i < count; ++i) {
-        const PatchGroup *group = &groups[i];
+    for (size_t i = 0; i < _countof(kPatchGroups); ++i) {
+        const PatchGroup *group = &kPatchGroups[i];
         const LauncherOption *option = &settings[group->option];
-        /* When enabled, CastleRuntime validates and installs all original fixes together. */
         uint32_t value = LauncherIniValue(option->range, option->value);
-        bool enabled = value != 0;
-        if (group->option == ID_ORIGINAL_FIXES && enabled) continue;
-        PatchResult result = ApplyPatchGroup(process_info.hProcess, group, value);
+        PatchResult result = ApplyPatchGroup(process_info.hProcess, group, mod300, value);
         if (result == PATCH_FAILED) {
             error = GetLastError();
-            swprintf_s(action, _countof(action), L"%ls「%ls」补丁", enabled ? L"应用" : L"还原", option->label);
+            swprintf_s(action, _countof(action), L"%ls「%ls」补丁", value ? L"应用" : L"还原", option->label);
             goto failed;
         }
         if (result == PATCH_SKIPPED) {
