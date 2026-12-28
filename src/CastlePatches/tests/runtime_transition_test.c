@@ -173,6 +173,35 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 #include "../runtime/runtime_dll.c"
 #include "../runtime/battle_skills.c"
 #include "../runtime/original_fixes.c"
+
+static struct {
+    uint32_t index, count, phase;
+    uint8_t change, *script, *messages, *next_script, *next_messages;
+    unsigned prepared, saved, calls;
+} story;
+static void *__cdecl PrepareStoryTest(void);
+static uint8_t __fastcall WriteStoryTest(void *state, void *edx, const char *name);
+#undef SCRIPT_COMMAND_INDEX_ADDRESS
+#undef SCRIPT_COMMAND_COUNT_ADDRESS
+#undef SCRIPT_COMMAND_PHASE_ADDRESS
+#undef SCRIPT_CHANGE_PENDING_ADDRESS
+#undef SCRIPT_BUFFER_ADDRESS
+#undef SCRIPT_MESSAGES_ADDRESS
+#undef SCRIPT_NEXT_BUFFER_ADDRESS
+#undef SCRIPT_NEXT_MESSAGES_ADDRESS
+#undef MAP_PREPARE_SAVE_ADDRESS
+#undef MAP_SAVE_FILE_ADDRESS
+#define SCRIPT_COMMAND_INDEX_ADDRESS ((uintptr_t)&story.index)
+#define SCRIPT_COMMAND_COUNT_ADDRESS ((uintptr_t)&story.count)
+#define SCRIPT_COMMAND_PHASE_ADDRESS ((uintptr_t)&story.phase)
+#define SCRIPT_CHANGE_PENDING_ADDRESS ((uintptr_t)&story.change)
+#define SCRIPT_BUFFER_ADDRESS ((uintptr_t)&story.script)
+#define SCRIPT_MESSAGES_ADDRESS ((uintptr_t)&story.messages)
+#define SCRIPT_NEXT_BUFFER_ADDRESS ((uintptr_t)&story.next_script)
+#define SCRIPT_NEXT_MESSAGES_ADDRESS ((uintptr_t)&story.next_messages)
+#define MAP_PREPARE_SAVE_ADDRESS ((uintptr_t)PrepareStoryTest)
+#define MAP_SAVE_FILE_ADDRESS ((uintptr_t)WriteStoryTest)
+#include "../runtime/extended_save.c"
 #undef DllMain
 #undef ShaderHide
 #undef ShaderPresentSurface
@@ -3348,6 +3377,103 @@ static void TestRevivedTargets(void) {
     REQUIRE(target_queries == 0 && targets[0] == 9);
 }
 
+static StorySave written_story;
+
+static void *__cdecl PrepareStoryTest(void) {
+    ++story.prepared;
+    return NULL;
+}
+
+static uint8_t __fastcall WriteStoryTest(void *state, void *edx, const char *name) {
+    REQUIRE((uintptr_t)state == g_test_globals.state && !edx && !strcmp(name, "Save100"));
+    REQUIRE(story.prepared == story.saved + 1);
+    REQUIRE(!g_test_map_block[LOAD_EVENT_OFFSET] && !g_test_map_block[LOAD_EVENT_OFFSET + 1]);
+    memcpy(&written_story, g_test_map_block + STORY_OFFSET, sizeof(written_story));
+    return ++story.saved == 1; /* Also exercise a failed write. */
+}
+
+static void *__fastcall RunStoryTest(void *command) {
+    ++story.calls;
+    return command;
+}
+
+static void __cdecl StartEventTest(uint32_t event) {
+    g_test_globals.script_event = event;
+    story.index = 0;
+    if (story.change) {
+        story.script = story.next_script;
+        story.messages = story.next_messages;
+        story.next_script = story.next_messages = NULL;
+        story.change = 0;
+    }
+}
+
+static void TestStorySave(void) {
+    uint8_t block[MAP_BLOCK_SIZE] = "MP0610a\\MPMP0610a.SCI";
+    uint8_t scene[0x284] = {0}, original[MAP_BLOCK_SIZE];
+    int32_t layers[] = {4, 3};
+    SetTestPointer(scene, 0x280, layers);
+    g_test_globals.scene = (uintptr_t)scene;
+    g_test_globals.state = (uintptr_t)g_test_state;
+    g_test_globals.script_event = 0;
+    g_test_map_block = block;
+    original_start_event = StartEventTest;
+    original_story_battle = RunStoryTest;
+    StartStoryEvent(11);
+    strcpy_s((char *)block, 50, "mp0601-1\\MPmp0601-1.SCI");
+    block[LOAD_EVENT_OFFSET] = 20;
+    block[MAP_LAYER_TAG_OFFSET] = 42;
+    memcpy(original, block, sizeof(block));
+    uint32_t record[] = {0x37, 116, 0, 230};
+    uintptr_t command[] = {0, (uintptr_t)record, 0};
+    story.count = 713;
+    story.index = 229;
+    REQUIRE(StoryBattle(command) == command && story.saved == 1);
+    REQUIRE(!memcmp(block, original, sizeof(block)));
+    REQUIRE(written_story.event == 11 && written_story.index == 229 && written_story.battle == 116);
+    REQUIRE(!strcmp(written_story.map, "MP0610a") && written_story.load_event == 20);
+    REQUIRE(written_story.layers == 4 && written_story.layer == 3);
+    story.phase = 2;
+    StoryBattle(command);
+    story.phase = 0;
+    record[0] = 0x35;
+    StoryBattle(command);
+    REQUIRE(story.saved == 1 && story.calls == 3);
+    record[0] = 0x37;
+    record[1] = 117;
+    StoryBattle(command);
+    REQUIRE(story.saved == 2 && written_story.battle == 117 && !memcmp(block, original, sizeof(block)));
+
+    uint8_t destination[2], source[2];
+    for (uint32_t advance = 0; advance <= 2; ++advance) {
+        pending_story = written_story;
+        pending_files = (StoryFiles){source, source + 1};
+        story.change = advance != 0;
+        story.script = story.next_script = destination;
+        story.messages = story.next_messages = destination + 1;
+        block[LOAD_EVENT_OFFSET] = 1;
+        layers[1] = 0;
+        ResumeStory(block, advance);
+        REQUIRE(story.script == source && story.messages == source + 1);
+        REQUIRE(story.change && story.next_script == destination && story.next_messages == destination + 1);
+        REQUIRE(!pending_files.script && !pending_files.messages && layers[1] == 3);
+        REQUIRE(story.index + advance == 229 && g_test_globals.script_event == 11);
+        REQUIRE(!memcmp(block, original, sizeof(block)));
+    }
+    uint32_t script[] = {1, 24, 24, 2, 0, 32, 32, 40, 1, 5, 0x37, 116, 0, 230};
+    StorySave tag = {.event = 1, .index = 1, .battle = 116};
+    REQUIRE(MatchesStory(&tag, (uint8_t *)script, sizeof(script)));
+    REQUIRE(!MatchesStory(&tag, (uint8_t *)script, sizeof(script) - 1));
+    script[11] = 115;
+    REQUIRE(!MatchesStory(&tag, (uint8_t *)script, sizeof(script)));
+    script[7] = UINT32_MAX;
+    REQUIRE(!MatchesStory(&tag, (uint8_t *)script, sizeof(script)));
+    REQUIRE(!ValidMapStem("mp..\\x") && !ValidMapStem("mp0000/other") && ValidMapStem("mp0601-1"));
+    g_test_map_block = NULL;
+    g_test_globals.scene = g_test_globals.script_event = 0;
+    memset(&story, 0, sizeof(story));
+}
+
 static SavedLayer saved_layer;
 
 static uint8_t __fastcall CaptureLayer(void *state, void *edx, const char *name) {
@@ -3691,6 +3817,7 @@ int main(void) {
     TestRealtimeBattle();
     TestBattleItemCommand();
     TestMapLayerSave();
+    TestStorySave();
     TestBattleBackdrop();
     TestSystemMenuReturn(true, false);
     TestSystemMenuReturn(true, true);

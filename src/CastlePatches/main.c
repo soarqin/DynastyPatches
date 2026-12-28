@@ -19,7 +19,7 @@
 
 enum { BASIC, RULES, DISPLAY };
 enum {
-    ID_NO_CD, ID_ANYWHERE_SAVE, ID_ORIGINAL_FIXES, ID_BATTLE_SPEED_FIX,
+    ID_NO_CD, ID_ANYWHERE_SAVE, ID_EXTENDED_SAVE, ID_ORIGINAL_FIXES, ID_BATTLE_SPEED_FIX,
     ID_SUMMON_PROFICIENCY, ID_SUMMON_HEAL,
     ID_GROWTH, ID_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE, ID_GAME_SPEED,
     ID_FULL_REALTIME_BATTLE, ID_NO_LEVEL_SKILLS, ID_NO_LEVEL_REFILL, ID_NO_BATTLE_REVIVE,
@@ -27,7 +27,7 @@ enum {
 };
 
 static const LauncherPage pages[] = {
-    {L"基础补丁", L"补丁只影响本次游戏。「300 块」MOD 自带的修复始终保留。"},
+    {L"基础补丁", L"补丁只影响本次游戏。「300 块」MOD 自带的修复始终保留。\r\n开启自动存档后，剧情战斗前会直接覆盖第 100 个存档位。"},
     {L"功能性补丁", L"动态遇敌率热键\r\nCtrl+F10 恢复 100%\r\nCtrl+F11 降低\r\nCtrl+F12 提高"},
     {L"画面设置", L"窗口化全屏使用屏幕分辨率，画面等比居中，空白处补黑边。"},
 };
@@ -38,6 +38,8 @@ static const wchar_t *const display_modes[] = {
     [CASTLE_BORDERLESS] = L"窗口化全屏",
 };
 static const LauncherRange display_range = {CASTLE_FULLSCREEN, CASTLE_BORDERLESS, display_modes};
+static const wchar_t *const save_modes[] = {L"关闭", L"100 个存档位", L"100 个存档位＋剧情战斗自动存档"};
+static const LauncherRange save_range = {0, _countof(save_modes) - 1, save_modes};
 static void FormatScale(uint32_t scale2, wchar_t *text, size_t capacity);
 static const uint32_t scale_ini_values[] = {2, 3, 4, CASTLE_SCALE2_225, 5, 6};
 static const LauncherRange scale_range = {
@@ -54,6 +56,7 @@ static const LauncherRange loot_range = {CHOICE_LOW, CHOICE_HIGH, loot_labels, r
 static LauncherOption settings[] = {
     [ID_NO_CD] = {BASIC, L"免 CD", L"Patches", L"NoCd", 1},
     [ID_ANYWHERE_SAVE] = {BASIC, L"随时存档", L"Patches", L"AnywhereSave", 1},
+    [ID_EXTENDED_SAVE] = {BASIC, L"扩展存档功能", L"Patches", L"ExtendedSave", 0, &save_range, .runtime_ini = true},
     [ID_ORIGINAL_FIXES] = {BASIC, L"修复原版游戏 Bug", L"Patches", L"OriginalFixes", 1, .runtime_ini = true,
                            .details_label = L"修复清单", .show_details = ShowFixList},
     [ID_BATTLE_SPEED_FIX] = {BASIC, L"战斗行动速度按当前迅捷计算（降低难度）", L"Patches", L"BattleSpeedFix", .runtime_ini = true},

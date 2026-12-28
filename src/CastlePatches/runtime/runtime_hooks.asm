@@ -475,3 +475,17 @@ _GameLogicTickHook:
 .game_logic_tick_skip:
     popad
     ret
+
+; Static replacements for the save/load menu. Four rows per page.
+section .rdata
+global _SavePageInput, _SavePageButton, _SaveSlotX, _SaveSlotDigits
+_SavePageInput:
+    mov ecx, 25
+    nop
+_SavePageButton:
+    mov edx, 25
+    nop
+_SaveSlotX:
+    push dword 540 - 17         ; room for one more numeral inside the frame
+_SaveSlotDigits:
+    mov dword [eax+0x38], 3

@@ -693,6 +693,31 @@ static bool ApplyCodePatch(uintptr_t address,
     return WriteCode(address, replacement, length);
 }
 
+bool ValidateBytePatches(const PatchSite *patches, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        const void *target = (const void *)patches[i].address;
+        bool matches_expected = memcmp(target, patches[i].expected, patches[i].length) == 0;
+        bool matches_patched = patches[i].accept_patched &&
+                               memcmp(target, patches[i].replacement, patches[i].length) == 0;
+        if (!matches_expected && !matches_patched) {
+            SetLastError(ERROR_REVISION_MISMATCH);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ApplyBytePatches(const PatchSite *patches, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (patches[i].accept_patched &&
+            memcmp((const void *)patches[i].address, patches[i].replacement, patches[i].length) == 0) {
+            continue;
+        }
+        if (!WriteCode(patches[i].address, patches[i].replacement, patches[i].length)) return false;
+    }
+    return true;
+}
+
 static bool ValidateGameHooks(const CastleHook *hooks, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         if (memcmp((const void *)hooks[i].address, hooks[i].expected, hooks[i].size) != 0) {
@@ -2502,6 +2527,8 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     g_full_realtime_battle = LoadIniBool(ini, L"Patches", L"FullRealtimeBattle", false);
     if (!InstallBattleMenuHooks(mod300) || !InstallUiObjectDrawHook()) return 238;
     if (!InstallBattleSkills(mod300)) return 236;
+    UINT save_mode = *ini ? GetPrivateProfileIntW(L"Patches", L"ExtendedSave", 0, ini) : 0;
+    if ((save_mode == 1 || save_mode == 2) && !InstallExtendedSave(save_mode == 2)) return 235;
     bool original_fixes = LoadIniBool(ini, L"Patches", L"OriginalFixes", true);
     if (!InstallBattleStatus(mod300, original_fixes)) return 237;
     if (original_fixes && !InstallOriginalFixes(mod300)) return 248;

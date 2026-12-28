@@ -308,6 +308,10 @@ int main(void) {
     for (size_t i = 0; i < _countof(settings); ++i) settings[i].value = settings[i].default_value;
     /* Fresh installs and Reset must load the runtime without any balance opt-ins. */
     CHECK(settings[ID_ORIGINAL_FIXES].value == 1);
+    const LauncherOption *save = &settings[ID_EXTENDED_SAVE];
+    CHECK(save->page == BASIC && !save->value && save->runtime_ini && !save->depends_on);
+    CHECK(!wcscmp(save->section, L"Patches") && !wcscmp(save->key, L"ExtendedSave"));
+    CHECK(save->range && save->range->first == 0 && save->range->last == 2 && save->range->labels);
     CheckRollOptions();
     CheckLaunch(0, WRONG_MACHINE, ERROR_REVISION_MISMATCH, 0);
     CheckLaunch(0, UNKNOWN_SECTION, ERROR_REVISION_MISMATCH, 0);

@@ -1,5 +1,4 @@
 #include "runtime_patch.h"
-#include "../patch_sites.h"
 
 #include <intrin.h>
 #include <string.h>
@@ -58,11 +57,6 @@ static int __cdecl SetMapName(const char *name) {
     if (name && (uintptr_t)_ReturnAddress() == MAP_LAYER_NAME_CALL_ADDRESS + 5 && IsUnnamedLayer(name))
         return 0;
     return original_set_name(name);
-}
-
-static int32_t *MapLayers(void) {
-    uint8_t *scene = *(uint8_t **)CURRENT_MAP_SCENE_ADDRESS;
-    return scene ? *(int32_t **)(scene + 0x280) : NULL;
 }
 
 /* The native 10200-byte map block stores the path and player at 0..65 and
@@ -389,31 +383,6 @@ static uint8_t __fastcall CheckBattleAction(void *actor) {
     /* The original check may replace the skill if all its old targets have died. */
     RefreshEnemyTargets(actor);
     return original_action_check(actor);
-}
-
-static bool ValidateBytePatches(const PatchSite *patches, size_t count) {
-    for (size_t i = 0; i < count; ++i) {
-        const void *target = (const void *)patches[i].address;
-        bool matches_expected = memcmp(target, patches[i].expected, patches[i].length) == 0;
-        bool matches_patched = patches[i].accept_patched &&
-                               memcmp(target, patches[i].replacement, patches[i].length) == 0;
-        if (!matches_expected && !matches_patched) {
-            SetLastError(ERROR_REVISION_MISMATCH);
-            return false;
-        }
-    }
-    return true;
-}
-
-static bool ApplyBytePatches(const PatchSite *patches, size_t count) {
-    for (size_t i = 0; i < count; ++i) {
-        if (patches[i].accept_patched &&
-            memcmp((const void *)patches[i].address, patches[i].replacement, patches[i].length) == 0) {
-            continue;
-        }
-        if (!WriteCode(patches[i].address, patches[i].replacement, patches[i].length)) return false;
-    }
-    return true;
 }
 
 bool InstallOriginalFixes(bool mod300) {
