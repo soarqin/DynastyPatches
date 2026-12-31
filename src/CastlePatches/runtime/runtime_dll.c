@@ -137,7 +137,7 @@ static UiHitTestFn g_original_ui_hit_test;
 static UiSetPositionFn g_original_ui_set_position;
 static UiReadEventFn g_original_ui_read_event;
 typedef enum {
-    BATTLE_CENTER, BATTLE_COMMAND, SETTLEMENT_CENTER, SETTLEMENT_WINDOW
+    BATTLE_CENTER, BATTLE_RIGHT, SETTLEMENT_CENTER, SETTLEMENT_WINDOW
 } BattleHitArea;
 static __declspec(thread) BattleHitArea g_battle_hit_area;
 static uintptr_t g_pending_command_menu;
@@ -442,15 +442,20 @@ static bool IsBattleScreenMask(const uint8_t *button) {
            *(const int32_t *)(button + UI_BUTTON_HEIGHT_OFFSET) == GAME_CLIENT_HEIGHT;
 }
 
-static bool IsBattleCommandButton(const void *button) {
+static bool IsBattleMenuButton(const uint8_t *button) {
     const uint8_t *menu = *(const uint8_t *const *)BATTLE_MENU_ADDRESS;
-    if (!menu) return false;
-    const uint8_t *commands = *(const uint8_t *const *)(menu + BATTLE_COMMAND_MENU_OFFSET);
-    if (!commands || *(const uintptr_t *)commands != BATTLE_COMMAND_VTABLE) return false;
-    const void *const *buttons = (const void *const *)(commands + BATTLE_COMMAND_BUTTONS_OFFSET);
-    for (int i = 0; i < 6; ++i)
-        if (buttons[i] == button) return true;
-    return false;
+    if (!menu || *(const uintptr_t *)menu != BATTLE_DIAL_VTABLE) return false;
+    /* Native buttons share their panel's X pointer, including rows, arrows and tabs. */
+    uintptr_t parent_x = *(const uintptr_t *)(button + UI_BUTTON_PARENT_X_OFFSET);
+    if (parent_x <= UI_OBJECT_X_OFFSET) return false;
+    uintptr_t panel = parent_x - UI_OBJECT_X_OFFSET;
+    if (panel == *(const uintptr_t *)(menu + BATTLE_COMMAND_MENU_OFFSET)) return true;
+    const uint8_t *items = *(const uint8_t *const *)(menu + BATTLE_ITEMS_MENU_OFFSET);
+    const uint8_t *skills = *(const uint8_t *const *)(menu + BATTLE_SKILLS_MENU_OFFSET);
+    return (items && (panel == *(const uintptr_t *)(items + BATTLE_ITEM_LIST_OFFSET) ||
+                      panel == *(const uintptr_t *)(items + BATTLE_ITEM_TABS_OFFSET))) ||
+           (skills && (panel == *(const uintptr_t *)(skills + BATTLE_SKILL_LIST_OFFSET) ||
+                       panel == *(const uintptr_t *)(skills + BATTLE_SKILL_TABS_OFFSET)));
 }
 
 static LONG BattleCursorX(RECT viewport, LONG x) {
@@ -480,7 +485,7 @@ static BOOL WINAPI RuntimeGetCursorPos(LPPOINT point) {
         point->x = BattleCursorX(viewport, point->x);
         point->y = (LONG)((int64_t)(point->y - viewport.top) * GAME_CLIENT_HEIGHT /
                           (viewport.bottom - viewport.top));
-        if (g_battle_hit_area == BATTLE_COMMAND) point->x -= WIDESCREEN_SIDE_WIDTH;
+        if (g_battle_hit_area == BATTLE_RIGHT) point->x -= WIDESCREEN_SIDE_WIDTH;
         return TRUE;
     }
     bool fixed_ui = wide && (uintptr_t)_ReturnAddress() != CURSOR_UPDATE_GET_CURSOR_RETURN_ADDRESS &&
@@ -518,9 +523,9 @@ static uint8_t __fastcall RuntimeUiHitTest(void *button, void *unused_edx) {
                pt.x >= -WIDESCREEN_SIDE_WIDTH && pt.x < GAME_CLIENT_WIDTH + WIDESCREEN_SIDE_WIDTH &&
                pt.y >= 0 && pt.y < GAME_CLIENT_HEIGHT;
     }
-    if (!IsBattleCommandButton(button)) return g_original_ui_hit_test(button);
+    if (!IsBattleMenuButton(button)) return g_original_ui_hit_test(button);
     BattleHitArea previous = g_battle_hit_area;
-    g_battle_hit_area = BATTLE_COMMAND;
+    g_battle_hit_area = BATTLE_RIGHT;
     uint8_t result = g_original_ui_hit_test(button);
     g_battle_hit_area = previous;
     return result;
@@ -585,6 +590,8 @@ static uint8_t SetBattleCommandPosition(int x, int y) {
 static uint8_t SetUiPosition(uintptr_t caller, int x, int y) {
     if (caller == BATTLE_COMMAND_POSITION_CALL + 5) return SetBattleCommandPosition(x, y);
     g_pending_command_menu = 0;
+    if ((caller == BATTLE_ITEM_POSITION_CALL + 5 || caller == BATTLE_SKILL_POSITION_CALL + 5) &&
+        BattleFramePresented()) x += WIDESCREEN_SIDE_WIDTH;
     return g_original_ui_set_position(x, y);
 }
 
@@ -1445,22 +1452,32 @@ static void __fastcall RuntimeSystemMenuRelease(void *menu, void *unused_edx) {
 }
 
 static int BattleUiOffset(uintptr_t vtable, int x) {
+    int offset = WIDESCREEN_SIDE_WIDTH;
     switch (vtable) {
     case BATTLE_INSPECT_VTABLE:
         return 0;
     case BATTLE_DIAL_VTABLE:
     case BATTLE_COMMAND_VTABLE:
         return 2 * WIDESCREEN_SIDE_WIDTH;
-    default:
-        /* Map off-screen start and parked positions smoothly onto the wider
-           edges so parked modal children stay hidden and slides never jump. */
-        if (x <= -300) return 0;
-        if (x < 0) return (x + 300) * WIDESCREEN_SIDE_WIDTH / 300;
-        if (x >= 700) return 2 * WIDESCREEN_SIDE_WIDTH;
-        if (x > GAME_CLIENT_WIDTH)
-            return WIDESCREEN_SIDE_WIDTH + (x - GAME_CLIENT_WIDTH) * WIDESCREEN_SIDE_WIDTH / 60;
-        return WIDESCREEN_SIDE_WIDTH;
+    case BATTLE_ITEM_LIST_VTABLE:
+    case BATTLE_ITEM_TABS_VTABLE:
+    case BATTLE_ITEM_DESCRIPTION_VTABLE:
+    case BATTLE_ITEM_IMAGE_VTABLE:
+    case BATTLE_SKILL_LIST_VTABLE:
+    case BATTLE_SKILL_TABS_VTABLE:
+    case BATTLE_SKILL_DESCRIPTION_VTABLE:
+    case BATTLE_STATUS_LEFT_VTABLE:
+    case BATTLE_STATUS_RIGHT_VTABLE:
+        offset = 2 * WIDESCREEN_SIDE_WIDTH;
+        break;
     }
+    /* Keep parked panels outside the viewport throughout the slide. */
+    if (x <= -300) return 0;
+    if (x < 0) return (x + 300) * offset / 300;
+    if (x >= 700) return 2 * WIDESCREEN_SIDE_WIDTH;
+    if (x > GAME_CLIENT_WIDTH)
+        return offset + (x - GAME_CLIENT_WIDTH) * (2 * WIDESCREEN_SIDE_WIDTH - offset) / 60;
+    return offset;
 }
 
 static bool BattleSkillOrItemPlaying(void) {
@@ -1894,7 +1911,11 @@ static bool InstallTransitionHooks(void) {
     static const uint8_t set_position[] = {0x8B, 0x44, 0x24, 0x08, 0x8B, 0x4C, 0x24, 0x04, 0x50, 0x51};
     static const uint8_t read_event[] = {0x8B, 0x81, 0x44, 0x02, 0x00, 0x00, 0x33, 0xD2};
     static const uint8_t target_call[] = {0xE8, 0xB6, 0x7D, 0xFF, 0xFF};
-    if (memcmp((const void *)BATTLE_TARGET_EVENT_CALL, target_call, sizeof(target_call))) {
+    static const uint8_t item_position[] = {0xE8, 0x5C, 0x56, 0x02, 0x00};
+    static const uint8_t skill_position[] = {0xE8, 0xD0, 0x38, 0x02, 0x00};
+    if (memcmp((const void *)BATTLE_TARGET_EVENT_CALL, target_call, sizeof(target_call)) ||
+        memcmp((const void *)BATTLE_ITEM_POSITION_CALL, item_position, sizeof(item_position)) ||
+        memcmp((const void *)BATTLE_SKILL_POSITION_CALL, skill_position, sizeof(skill_position))) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }

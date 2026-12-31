@@ -1828,7 +1828,7 @@ static void TestBattleUi(void *sf2) {
     SetTestPointer(panel, BATTLE_COMMAND_MENU_OFFSET, commands);
     *(uintptr_t *)commands = BATTLE_COMMAND_VTABLE;
     for (int i = 0; i < 6; ++i) {
-        SetTestPointer(commands, BATTLE_COMMAND_BUTTONS_OFFSET + i * 4, buttons[i]);
+        SetTestPointer(buttons[i], UI_BUTTON_PARENT_X_OFFSET, commands + UI_OBJECT_X_OFFSET);
         *(int *)(buttons[i] + 56) = 125 + 31 * i;
     }
     *(int *)(mask + UI_BUTTON_WIDTH_OFFSET) = 640;
@@ -1862,6 +1862,17 @@ static void TestBattleUi(void *sf2) {
     CheckPanel(panel, 0, 260, 372);
     CheckPanel(panel, 0, -300, -300);
     CheckPanel(panel, 0, 700, 924);
+    CheckPanel(panel, BATTLE_ITEM_LIST_VTABLE, -300, -300);
+    CheckPanel(panel, BATTLE_ITEM_LIST_VTABLE, 292, 516);
+    CheckPanel(panel, BATTLE_ITEM_TABS_VTABLE, 520, 744);
+    CheckPanel(panel, BATTLE_ITEM_DESCRIPTION_VTABLE, 15, 239);
+    CheckPanel(panel, BATTLE_ITEM_IMAGE_VTABLE, 98, 322);
+    CheckPanel(panel, BATTLE_SKILL_DESCRIPTION_VTABLE, 30, 254);
+    CheckPanel(panel, BATTLE_SKILL_LIST_VTABLE, 260, 484);
+    CheckPanel(panel, BATTLE_SKILL_TABS_VTABLE, 520, 744);
+    CheckPanel(panel, BATTLE_STATUS_LEFT_VTABLE, 26, 250);
+    CheckPanel(panel, BATTLE_STATUS_RIGHT_VTABLE, 283, 507);
+    *(uintptr_t *)panel = BATTLE_DIAL_VTABLE;
     /* Off-screen slide interpolation must be strictly monotonic with no jump. */
     int prev = -501;
     for (int sx = -500; sx <= 800; ++sx) {
@@ -1904,6 +1915,27 @@ static void TestBattleUi(void *sf2) {
             REQUIRE(RuntimeUiHitTest(buttons[j], NULL) == (i == j));
         POINT point;
         REQUIRE(RuntimeGetCursorPos(&point) && point.x == 585 + SIDE);
+    }
+    uint8_t submenu[0x784] = {0}, child[0x580] = {0}, button[0x48] = {0};
+    SetTestPointer(button, UI_BUTTON_PARENT_X_OFFSET, child + UI_OBJECT_X_OFFSET);
+    *(int *)(button + 56) = 125;
+    for (int skill = 0; skill <= 1; ++skill) {
+        size_t owner = skill ? BATTLE_SKILLS_MENU_OFFSET : BATTLE_ITEMS_MENU_OFFSET;
+        SetTestPointer(panel, owner, submenu);
+        for (int tab = 0; tab <= 1; ++tab) {
+            size_t slot = skill ? (tab ? BATTLE_SKILL_TABS_OFFSET : BATTLE_SKILL_LIST_OFFSET)
+                                : (tab ? BATTLE_ITEM_TABS_OFFSET : BATTLE_ITEM_LIST_OFFSET);
+            SetTestPointer(submenu, slot, child);
+            REQUIRE(RuntimeSetCursorPos(585, 140) && !RuntimeUiHitTest(button, NULL));
+            REQUIRE(RuntimeSetCursorPos(585 + SIDE, 140) && RuntimeUiHitTest(button, NULL));
+            SetTestPointer(submenu, slot, NULL);
+            REQUIRE(!RuntimeUiHitTest(button, NULL));
+        }
+        int x = skill ? 430 : 462;
+        REQUIRE(SetUiPosition((skill ? BATTLE_SKILL_POSITION_CALL : BATTLE_ITEM_POSITION_CALL) + 5, x, 184));
+        POINT point;
+        REQUIRE(RuntimeGetCursorPos(&point) && point.x == x + SIDE && point.y == 184);
+        SetTestPointer(panel, owner, NULL);
     }
     REQUIRE(RuntimeSetCursorPos(-110, 0) && RuntimeUiHitTest(mask, NULL));
     /* Settlement uses the same 640x480 mask as cancel controls, but only
