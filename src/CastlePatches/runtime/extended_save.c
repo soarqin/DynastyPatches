@@ -16,8 +16,19 @@ typedef struct {
     int16_t load_event;
     uint8_t layers, layer;
 } StorySave;
-_Static_assert(STORY_OFFSET + sizeof(StorySave) <= 192, "Keep the layer tag intact");
+_Static_assert(sizeof(StorySave) == 40 && STORY_OFFSET + sizeof(StorySave) <= 192,
+               "Keep the layer tag intact");
 static const char story_magic[8] = {'C', 'P', 'B', 'A', 'T', 'T', 'L', 1};
+
+static const struct {
+    uintptr_t call;
+    uint32_t advance;
+} load_calls[] = {
+    {LOAD_TITLE_EVENT_CALL_ADDRESS, 0},
+    {LOAD_MENU_EVENT_CALL_ADDRESS, 1},
+    {LOAD_SYSTEM_EVENT_CALL_ADDRESS, 1},
+    {LOAD_INN_EVENT_CALL_ADDRESS, 2},
+};
 
 typedef struct {
     uint8_t *script, *messages;
@@ -162,9 +173,15 @@ static void ResumeStory(uint8_t *block, uint32_t advance) {
     pending_files = (StoryFiles){0};
     memcpy(block + LOAD_EVENT_OFFSET, &pending_story.load_event, sizeof(pending_story.load_event));
     original_start_event(pending_story.event);
+    bool started = !*change && *(uint32_t *)SCRIPT_EVENT_ADDRESS == pending_story.event;
+    if (!started && *change) {
+        pending_files = (StoryFiles){*script, *messages};
+        ReleaseStoryFiles();
+    }
     *script = destination.script;
     *messages = destination.messages;
-    *change = destination.script != NULL;
+    *change = destination.script != NULL || destination.messages != NULL;
+    if (!started) return;
     memcpy(event_map, pending_story.map, sizeof(event_map));
     /* The inn and menu commands advance the new event before dispatching. */
     *(uint32_t *)SCRIPT_COMMAND_INDEX_ADDRESS = pending_story.index - advance;
@@ -177,23 +194,28 @@ static void __cdecl StartStoryEvent(uint32_t event) {
     uint8_t *block = *(uint8_t **)MAP_SAVE_BUFFER_ADDRESS;
     uintptr_t caller = (uintptr_t)_ReturnAddress();
     if (block && pending_files.script && event == 1) {
-        if (caller == LOAD_TITLE_EVENT_CALL_ADDRESS + 5) {
-            ResumeStory(block, 0);
-            return;
-        }
-        if (caller == LOAD_MENU_EVENT_CALL_ADDRESS + 5 || caller == LOAD_SYSTEM_EVENT_CALL_ADDRESS + 5 ||
-            caller == LOAD_INN_EVENT_CALL_ADDRESS + 5) {
-            ResumeStory(block, caller == LOAD_INN_EVENT_CALL_ADDRESS + 5 ? 2 : 1);
-            return;
+        for (size_t i = 0; i < ARRAYSIZE(load_calls); ++i) {
+            if (caller == load_calls[i].call + 5) {
+                ResumeStory(block, load_calls[i].advance);
+                return;
+            }
         }
     }
     bool idle = !*(uint32_t *)SCRIPT_EVENT_ADDRESS;
     original_start_event(event);
     if (idle && event && event == *(uint32_t *)SCRIPT_EVENT_ADDRESS) {
+        ReleaseStoryFiles();
         memset(event_map, 0, sizeof(event_map));
         const uint8_t *end = block ? memchr(block, '\\', sizeof(event_map)) : NULL;
-        if (end) memcpy(event_map, block, end - block);
+        if (end && !memchr(block, 0, (size_t)(end - block)))
+            memcpy(event_map, block, (size_t)(end - block));
     }
+}
+
+static bool CallsStartEvent(uintptr_t call) {
+    int32_t relative;
+    memcpy(&relative, (const void *)(call + 1), sizeof(relative));
+    return *(const uint8_t *)call == 0xE8 && call + 5 + (uintptr_t)relative == SCRIPT_START_FUNCTION_ADDRESS;
 }
 
 bool InstallExtendedSave(bool autosave) {
@@ -220,21 +242,19 @@ bool InstallExtendedSave(bool autosave) {
     static const uint8_t archive[] = {0xA0, 0xFA, 0xF5, 0x46, 0, 0x83, 0xEC, 0x0C};
     static const uint8_t resource[] = {0x8B, 0x44, 0x24, 0x0C, 0x81, 0xEC, 0x84, 1, 0, 0};
     static const uint8_t release[] = {0xFF, 0x74, 0x24, 4, 0xE8, 0x18, 0x0C, 0, 0};
-    static const uint8_t title[] = {0xE8, 0x12, 0xC4, 0xFF, 0xFF};
-    static const uint8_t menu[] = {0xE8, 0x17, 0xE4, 0xFF, 0xFF};
-    static const uint8_t inn[] = {0xE8, 0xA8, 0xDC, 0xFF, 0xFF};
-    static const uint8_t system[] = {0xE8, 0x40, 0xD6, 0xFF, 0xFF};
     if (memcmp((void *)MAP_OPEN_ARCHIVE_ADDRESS, archive, sizeof(archive)) ||
         memcmp((void *)MAP_READ_RESOURCE_ADDRESS, resource, sizeof(resource)) ||
         memcmp((void *)GAME_DELETE_ADDRESS, release, sizeof(release)) ||
-        memcmp((void *)LOAD_TITLE_EVENT_CALL_ADDRESS, title, sizeof(title)) ||
-        memcmp((void *)LOAD_MENU_EVENT_CALL_ADDRESS, menu, sizeof(menu)) ||
-        memcmp((void *)LOAD_INN_EVENT_CALL_ADDRESS, inn, sizeof(inn)) ||
-        memcmp((void *)LOAD_SYSTEM_EVENT_CALL_ADDRESS, system, sizeof(system)) ||
         (autosave && (memcmp((void *)MAP_PREPARE_SAVE_ADDRESS, prepare, sizeof(prepare)) ||
                       memcmp((void *)MAP_SAVE_FILE_ADDRESS, save, sizeof(save))))) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
+    }
+    for (size_t i = 0; i < ARRAYSIZE(load_calls); ++i) {
+        if (!CallsStartEvent(load_calls[i].call)) {
+            SetLastError(ERROR_REVISION_MISMATCH);
+            return false;
+        }
     }
     if (!ValidateBytePatches(sites, ARRAYSIZE(sites)) ||
         !InstallGameHooks(hooks, autosave ? ARRAYSIZE(hooks) : 2)) return false;

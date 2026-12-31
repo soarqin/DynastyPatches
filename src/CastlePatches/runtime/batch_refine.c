@@ -21,6 +21,7 @@ typedef struct {
     const uint8_t *prompt;
     Recipe recipe;
     int quantity, held, ticks;
+    bool down;
     uint32_t arrows[0x364 / 4];
     void *digits;
 } RefineSelector;
@@ -79,13 +80,20 @@ static bool CanRefine(const Recipe *selected, const Recipe *current, int count, 
 }
 
 static void RefineInput(RefineSelector *s, int direction, bool down) {
-    if (down && direction) {
-        if (direction != s->held) s->ticks = 0;
-        s->held = direction;
+    bool pressed = down && !s->down;
+    s->down = down;
+    if (down) {
+        if (pressed) {
+            s->held = direction;
+            s->ticks = 0;
+        } else if (direction != s->held) {
+            s->held = s->ticks = 0;
+        }
+        if (!s->held) return;
         if (s->ticks < 21) ++s->ticks;
         if (s->ticks <= 20) return;
     } else {
-        bool click = !down && direction && s->held == direction && s->ticks <= 20;
+        bool click = direction && s->held == direction && s->ticks <= 20;
         s->held = s->ticks = 0;
         if (!click) return;
     }
@@ -99,11 +107,14 @@ static void OpenSelector(const uint8_t *menu, const uint8_t *prompt, const Recip
     selector.prompt = prompt;
     selector.quantity = 1;
     selector.recipe = *recipe;
+    selector.down = GetKeyState(VK_LBUTTON) < 0;
     selector.digits = number ? *(void *const *)(number + 0x1C) : NULL;
     ((SpriteFn)UI_SPRITE_INIT_ADDRESS)(selector.arrows);
     if (!selector.digits || !((LoadSpriteFn)UI_SPRITE_LOAD_ADDRESS)(selector.arrows, NULL, "Menus\\MEN9206.SF2") ||
-        selector.arrows[6] < 4)
+        selector.arrows[6] < 4) {
+        ((SpriteFn)UI_SPRITE_DESTROY_ADDRESS)(selector.arrows);
         selector.digits = NULL;
+    }
     ((uint8_t *)selector.arrows)[9] = 1;
 }
 
@@ -132,7 +143,10 @@ int __cdecl HandleRefineAnswer(uint8_t *menu) {
         CloseSelector();
         return 0;
     }
-    if (*answer < 0 && motion) return 0;
+    if (*answer < 0 && motion) {
+        CloseSelector();
+        return 0;
+    }
     const uint8_t *state = *(const uint8_t *const *)GAME_STATE_OBJECT_ADDRESS;
     RefineBag *bags = state ? *(RefineBag *const *)(state + 0x90) : NULL;
     Recipe recipe;
@@ -182,17 +196,15 @@ void DrawRefineQuantity(const void *object) {
     const uint8_t *prompt = object;
     int x = *(const int32_t *)(prompt + UI_OBJECT_X_OFFSET);
     int y = *(const int32_t *)(prompt + UI_OBJECT_Y_OFFSET);
+    CastleSpriteTarget target;
     if (!prompt[UI_OBJECT_VISIBLE_OFFSET] || !prompt[UI_OBJECT_ENABLED_OFFSET] ||
-        x < 0 || x > GAME_CLIENT_WIDTH - 140 || y < 18 || y > GAME_CLIENT_HEIGHT - 111) return;
-    const uintptr_t *target = (const uintptr_t *)BATTLE_SPRITE_TARGET_ADDRESS;
-    size_t pitch = target[2], rows = target[3];
-    if (!target[4] || pitch < GAME_CLIENT_WIDTH || rows < GAME_CLIENT_HEIGHT ||
-        target[0] > pitch - GAME_CLIENT_WIDTH || target[1] > rows - GAME_CLIENT_HEIGHT ||
-        pitch > SIZE_MAX / sizeof(uint16_t) / rows || (target[5] != 15 && target[5] != 16)) return;
+        x < 0 || x > GAME_CLIENT_WIDTH - 140 || y < 18 || y > GAME_CLIENT_HEIGHT - 111 ||
+        !GetSpriteTarget(GAME_CLIENT_WIDTH, &target)) return;
+    size_t pitch = target.pitch;
 
     /* Extend MEN8006's blank header upward. Its buttons and native cursor
        destination stay at the original coordinates. */
-    uint16_t *top = (uint16_t *)target[4] + (target[1] + y - 18) * pitch + target[0] + x;
+    uint16_t *top = target.origin + (y - 18) * pitch + x;
     for (int i = 0; i < 18; ++i)
         memcpy(top + i * pitch, top + (i + 18) * pitch, 140 * sizeof(uint16_t));
     for (int i = 0; i < 18; ++i) {
@@ -221,6 +233,7 @@ void DrawRefineQuantity(const void *object) {
 
 bool InstallBatchRefine(void) {
     static const uint8_t query[] = {0xE8, 0x13, 0x7C, 1, 0, 0x83, 0xF8, 1, 0x0F, 0x85, 0x97, 6, 0, 0};
+    static const uint8_t answer[] = {0x8B, 0x81, 0x90, 5, 0, 0, 0xC7, 0x81, 0x90, 5, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF};
     static const uint8_t movie[] = {0xA1, 0x90, 0xF3, 0x46, 0, 0x85, 0xC0};
     static const uint8_t init[] = {0x8B, 0xC1, 0x56, 0x33, 0xC9, 0xBE, 0x10, 0, 0, 0};
     static const uint8_t load[] = {0x6A, 0xFF, 0x68, 0x7B, 0xF6, 0x45, 0};
@@ -229,6 +242,7 @@ bool InstallBatchRefine(void) {
     static const uint8_t debit[] = {0x51, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x18, 0x8B, 0xF1};
     static const uint8_t add[] = {0x53, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x10, 0x85, 0xFF};
     if (((const uintptr_t *)REFINE_PROMPT_VTABLE)[1] != UI_OBJECT_DRAW_FUNCTION_ADDRESS ||
+        memcmp((void *)CONFIRM_RESULT_ADDRESS, answer, sizeof(answer)) ||
         memcmp((void *)REFINE_ANIMATION_ADDRESS, movie, sizeof(movie)) ||
         memcmp((void *)UI_SPRITE_INIT_ADDRESS, init, sizeof(init)) ||
         memcmp((void *)UI_SPRITE_LOAD_ADDRESS, load, sizeof(load)) ||

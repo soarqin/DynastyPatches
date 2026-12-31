@@ -101,7 +101,6 @@ void *g_original_switch_input;
 const uintptr_t g_battle_switch_command = BATTLE_SWITCH_COMMAND_ADDRESS;
 static const uint8_t *g_switch_key_menu;
 static bool g_full_realtime_battle;
-static bool g_battle_status_icons;
 static bool g_attack_pauses;
 static uint32_t g_scale4 = 4;
 uint32_t g_experience_multiplier = 1;
@@ -1385,7 +1384,7 @@ static bool BattleSkillOrItemPlaying(void) {
 static uint8_t DrawUiWithOverlays(void *object, uintptr_t vtable, bool wide_battle) {
     uint8_t result = g_original_ui_object_draw(object);
     if (vtable == REFINE_PROMPT_VTABLE) DrawRefineQuantity(object);
-    if (g_battle_status_icons && (vtable == BATTLE_PARTY_PANEL_VTABLE || vtable == BATTLE_INSPECT_VTABLE))
+    if (vtable == BATTLE_PARTY_PANEL_VTABLE || vtable == BATTLE_INSPECT_VTABLE)
         DrawBattleIcons(object, wide_battle);
     return result;
 }
@@ -2534,11 +2533,10 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     if (!InstallMapMoveKeyHook()) return 240;
     if (!InstallShopExitHook()) return 239;
     g_full_realtime_battle = LoadIniBool(ini, L"Patches", L"FullRealtimeBattle", false);
-    g_battle_status_icons = LoadIniBool(ini, L"Patches", L"BattleStatusIcons", false);
-    if (g_battle_status_icons && !InitBattleIcons(mod300)) return 238;
+    if (LoadIniBool(ini, L"Patches", L"BattleStatusIcons", false) && !InitBattleIcons(mod300)) return 229;
     if (!InstallBattleMenuHooks(mod300) || !InstallUiObjectDrawHook()) return 238;
     if (!InstallBattleSkills(mod300)) return 236;
-    if (LoadIniBool(ini, L"Patches", L"BatchRefine", false) && !InstallBatchRefine()) return 233;
+    if (LoadIniBool(ini, L"Patches", L"BatchRefine", false) && !InstallBatchRefine()) return 230;
     UINT save_mode = *ini ? GetPrivateProfileIntW(L"Patches", L"ExtendedSave", 0, ini) : 0;
     if ((save_mode == 1 || save_mode == 2) && !InstallExtendedSave(save_mode == 2)) return 235;
     bool original_fixes = LoadIniBool(ini, L"Patches", L"OriginalFixes", true);

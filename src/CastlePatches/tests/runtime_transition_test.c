@@ -179,10 +179,12 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 static struct {
     uint32_t index, count, phase;
     uint8_t change, *script, *messages, *next_script, *next_messages;
-    unsigned prepared, saved, calls;
+    unsigned prepared, saved, calls, releases;
+    bool block_start;
 } story;
 static void *__cdecl PrepareStoryTest(void);
 static uint8_t __fastcall WriteStoryTest(void *state, void *edx, const char *name);
+static void __cdecl ReleaseStoryTest(void *p);
 #undef SCRIPT_COMMAND_INDEX_ADDRESS
 #undef SCRIPT_COMMAND_COUNT_ADDRESS
 #undef SCRIPT_COMMAND_PHASE_ADDRESS
@@ -193,6 +195,7 @@ static uint8_t __fastcall WriteStoryTest(void *state, void *edx, const char *nam
 #undef SCRIPT_NEXT_MESSAGES_ADDRESS
 #undef MAP_PREPARE_SAVE_ADDRESS
 #undef MAP_SAVE_FILE_ADDRESS
+#undef GAME_DELETE_ADDRESS
 #define SCRIPT_COMMAND_INDEX_ADDRESS ((uintptr_t)&story.index)
 #define SCRIPT_COMMAND_COUNT_ADDRESS ((uintptr_t)&story.count)
 #define SCRIPT_COMMAND_PHASE_ADDRESS ((uintptr_t)&story.phase)
@@ -203,6 +206,7 @@ static uint8_t __fastcall WriteStoryTest(void *state, void *edx, const char *nam
 #define SCRIPT_NEXT_MESSAGES_ADDRESS ((uintptr_t)&story.next_messages)
 #define MAP_PREPARE_SAVE_ADDRESS ((uintptr_t)PrepareStoryTest)
 #define MAP_SAVE_FILE_ADDRESS ((uintptr_t)WriteStoryTest)
+#define GAME_DELETE_ADDRESS ((uintptr_t)ReleaseStoryTest)
 #include "../runtime/extended_save.c"
 #undef DllMain
 #undef ShaderHide
@@ -1484,11 +1488,11 @@ static void TestBattleIcons(uint8_t *menu) {
     for (int i = 122; i <= 148; ++i) role[i] = 1;
     static const uint8_t full[] = {1, 2, 7, 17, 14, 10, 5, 18, 8, 20, 21, 9, 16, 22};
     REQUIRE(ActiveBattleIcons(role, frames) == STATUS_SLOTS && !memcmp(frames, full, sizeof(full)));
-    icons_mod300 = true;
+    icons_mode = ICONS_MOD300;
     role[136] = role[124] = 0;
     REQUIRE(ActiveBattleIcons(role, frames) == STATUS_SLOTS);
     REQUIRE(frames[7] == 21 && frames[10] == 15 && frames[11] == 24 && frames[13] == 23);
-    icons_mod300 = false;
+    icons_mode = ICONS_OFF;
     memset(role + 122, 0, 27 * sizeof(*role));
     role[136] = enemy[136] = 1;
     g_test_party[3] = role;
@@ -1529,7 +1533,7 @@ static void TestBattleIcons(uint8_t *menu) {
         face[1] = face[41] = *right = 0x5678;
         CheckPanel(party, BATTLE_PARTY_PANEL_VTABLE, 14, x);
         REQUIRE(face[1] == 0x5678);
-        g_battle_status_icons = true;
+        icons_mode = ICONS_STANDARD;
         CheckPanel(party, BATTLE_PARTY_PANEL_VTABLE, 14, x);
         REQUIRE(face[1] == 0x1234 && face[41] == 0x5678);
         face[1] = 0x5678;
@@ -1561,7 +1565,7 @@ static void TestBattleIcons(uint8_t *menu) {
         REQUIRE(*right == 0x5678);
         enemy[12] = 1;
         SetTestPointer(inspect, BATTLE_INSPECT_ROLE_OFFSET, NULL);
-        g_battle_status_icons = false;
+        icons_mode = ICONS_OFF;
     }
     g_test_party[3] = NULL;
     *(uintptr_t *)menu = 0;
@@ -3003,6 +3007,19 @@ static void TestBatchRefine(void) {
     RefineInput(&s, -1, true);
     RefineInput(&s, 0, false);
     REQUIRE(s.quantity == 4);
+    /* Dragging into an arrow from outside or the other arrow must not fire. */
+    RefineInput(&s, 0, true);
+    for (int i = 0; i < 25; ++i) RefineInput(&s, -1, true);
+    RefineInput(&s, -1, false);
+    REQUIRE(s.quantity == 4);
+    RefineInput(&s, 1, true);
+    RefineInput(&s, -1, true);
+    RefineInput(&s, -1, false);
+    REQUIRE(s.quantity == 4);
+    s.down = true;
+    RefineInput(&s, -1, true);
+    RefineInput(&s, -1, false);
+    REQUIRE(s.quantity == 4);
     Recipe current;
     REQUIRE(ReadRecipe(menu, bags, &current) && CanRefine(&s.recipe, &current, 4, &bags[4]));
     bags[5].counts[11] = 1;
@@ -3544,7 +3561,13 @@ static void *__fastcall RunStoryTest(void *command) {
     return command;
 }
 
+static void __cdecl ReleaseStoryTest(void *p) {
+    REQUIRE(p != NULL);
+    ++story.releases;
+}
+
 static void __cdecl StartEventTest(uint32_t event) {
+    if (story.block_start) return;
     g_test_globals.script_event = event;
     story.index = 0;
     if (story.change) {
@@ -3607,6 +3630,23 @@ static void TestStorySave(void) {
         REQUIRE(story.index + advance == 229 && g_test_globals.script_event == 11);
         REQUIRE(!memcmp(block, original, sizeof(block)));
     }
+    /* Failed start must free pending files and preserve the destination queue. */
+    story.block_start = true;
+    story.index = 7;
+    g_test_globals.script_event = 0;
+    pending_story = written_story;
+    pending_files = (StoryFiles){source, source + 1};
+    story.change = 0;
+    story.script = NULL;
+    story.messages = destination + 1;
+    ResumeStory(block, 1);
+    REQUIRE(story.releases == 2 && story.change && !story.next_script && story.next_messages == destination + 1);
+    REQUIRE(story.index == 7 && !pending_files.script && !pending_files.messages);
+    story.block_start = false;
+    pending_files = (StoryFiles){source, source + 1};
+    memcpy(block, "mp01\0\\bad", 9);
+    StartStoryEvent(3);
+    REQUIRE(story.releases == 4 && !event_map[0] && !pending_files.script && !pending_files.messages);
     uint32_t script[] = {1, 24, 24, 2, 0, 32, 32, 40, 1, 5, 0x37, 116, 0, 230};
     StorySave tag = {.event = 1, .index = 1, .battle = 116};
     REQUIRE(MatchesStory(&tag, (uint8_t *)script, sizeof(script)));

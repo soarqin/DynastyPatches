@@ -151,6 +151,7 @@
 #define SHOP_CONFIRM_CALL_ADDRESS ((uintptr_t)0x00414632u)
 
 /* Refinement uses the ordinary confirmation dialog, not the shop transaction. */
+#define CONFIRM_RESULT_ADDRESS ((uintptr_t)0x00427880u)
 #define REFINE_ANSWER_CALL ((uintptr_t)0x0040FC68u)
 #define REFINE_ANIMATION_ADDRESS ((uintptr_t)0x0040FD63u)
 #define REFINE_PROMPT_VTABLE ((uintptr_t)0x00460C28u)

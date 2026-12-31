@@ -25,6 +25,25 @@ static inline int32_t *MapLayers(void) {
     return scene ? *(int32_t **)(scene + 0x280) : NULL;
 }
 
+typedef struct {
+    uint16_t *origin;
+    size_t pitch;
+    bool rgb565;
+} CastleSpriteTarget;
+
+static inline bool GetSpriteTarget(int width, CastleSpriteTarget *out) {
+    const uintptr_t *target = (const uintptr_t *)BATTLE_SPRITE_TARGET_ADDRESS;
+    size_t pitch = target[2], rows = target[3];
+    if (!out || width <= 0 || !target[4] || pitch < (size_t)width || rows < GAME_CLIENT_HEIGHT ||
+        target[0] > pitch - (size_t)width || target[1] > rows - GAME_CLIENT_HEIGHT ||
+        pitch > SIZE_MAX / sizeof(uint16_t) / rows || (target[5] != 15 && target[5] != 16))
+        return false;
+    out->origin = (uint16_t *)target[4] + target[1] * pitch + target[0];
+    out->pitch = pitch;
+    out->rgb565 = target[5] == 16;
+    return true;
+}
+
 bool InstallGameHook(uintptr_t address, const uint8_t *expected, size_t expected_length,
                      LPVOID detour, LPVOID *original);
 /* Validate and create disabled hooks. CastleRuntimeStart enables them together. */

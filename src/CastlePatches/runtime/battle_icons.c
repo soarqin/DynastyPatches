@@ -3,7 +3,7 @@
 #include <string.h>
 
 enum { ICON_SIZE = 25, STATUS_SLOTS = 14 };
-static bool icons_mod300;
+static enum { ICONS_OFF, ICONS_STANDARD, ICONS_MOD300 } icons_mode;
 
 bool InitBattleIcons(bool mod300) {
     static const uint8_t index[] = {0x8B, 0x86, 0xBC, 5, 0, 0};
@@ -14,12 +14,13 @@ bool InitBattleIcons(bool mod300) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
-    icons_mod300 = mod300;
+    icons_mode = mod300 ? ICONS_MOD300 : ICONS_STANDARD;
     return true;
 }
 
 static int ActiveBattleIcons(const int32_t *role, uint8_t frames[STATUS_SLOTS]) {
     if (!role || role[12] <= 0) return 0;
+    bool mod300 = icons_mode == ICONS_MOD300;
     /* Same slot order and precedence as sub_41CA30, including the MOD's extra frames. */
     const uint8_t slots[STATUS_SLOTS] = {
         role[122] > 0 ? 1 : role[143] > 0 ? 12 : 0,
@@ -29,13 +30,13 @@ static int ActiveBattleIcons(const int32_t *role, uint8_t frames[STATUS_SLOTS]) 
         role[128] > 0 ? 14 : role[147] > 0 ? 13 : 0,
         role[129] > 0 ? 10 : role[148] > 0 ? 11 : 0,
         role[123] > 0 ? 5 : 0,
-        role[124] > 0 ? 18 : icons_mod300 && role[135] > 0 ? 21 : 0,
+        role[124] > 0 ? 18 : mod300 && role[135] > 0 ? 21 : 0,
         role[137] > 0 ? 8 : role[132] > 0 ? 19 : 0,
         role[133] > 0 ? 20 : 0,
-        icons_mod300 ? (role[141] > 0 ? 15 : 0) : (role[135] > 0 ? 21 : 0),
-        role[136] > 0 ? 9 : icons_mod300 && role[139] > 0 ? 24 : 0,
+        mod300 ? (role[141] > 0 ? 15 : 0) : (role[135] > 0 ? 21 : 0),
+        role[136] > 0 ? 9 : mod300 && role[139] > 0 ? 24 : 0,
         role[138] > 0 ? 16 : 0,
-        icons_mod300 && role[130] > 0 ? 23 : role[131] > 0 ? 22 : 0,
+        mod300 && role[130] > 0 ? 23 : role[131] > 0 ? 22 : 0,
     };
     int count = 0;
     for (int i = 0; i < STATUS_SLOTS; ++i)
@@ -107,11 +108,14 @@ static uint16_t AverageIconColor(uint16_t a, uint16_t b, unsigned mask) {
 static void DrawIconCell(uint16_t *dst, size_t pitch, uint16_t icon[ICON_SIZE][ICON_SIZE],
                          int step, bool rgb565) {
     /* Sample each quarter-cell center to retain thin strokes in the smaller icons. */
-    int low[ICON_SIZE], high[ICON_SIZE];
     int side = step - 1;
-    for (int i = 0; i < side; ++i) {
-        low[i] = (4 * i + 1) * ICON_SIZE / (4 * side);
-        high[i] = (4 * i + 3) * ICON_SIZE / (4 * side);
+    if (side < 1 || side > ICON_SIZE) return;
+    int low[ICON_SIZE], high[ICON_SIZE];
+    if (side != ICON_SIZE) {
+        for (int i = 0; i < side; ++i) {
+            low[i] = (4 * i + 1) * ICON_SIZE / (4 * side);
+            high[i] = (4 * i + 3) * ICON_SIZE / (4 * side);
+        }
     }
     unsigned mask = rgb565 ? 0xF7DEu : 0x7BDEu;
     memset(dst, 0, (step + 1) * sizeof(*dst));
@@ -133,7 +137,7 @@ static void DrawIconCell(uint16_t *dst, size_t pitch, uint16_t icon[ICON_SIZE][I
 }
 
 void DrawBattleIcons(const uint8_t *panel, bool wide) {
-    if (!panel[UI_OBJECT_ENABLED_OFFSET] || !panel[UI_OBJECT_VISIBLE_OFFSET]) return;
+    if (!icons_mode || !panel[UI_OBJECT_ENABLED_OFFSET] || !panel[UI_OBJECT_VISIBLE_OFFSET]) return;
     const uint8_t *menu = *(const uint8_t *const *)BATTLE_MENU_ADDRESS;
     if (!menu || *(const uintptr_t *)menu != BATTLE_DIAL_VTABLE) return;
     bool party = *(const uintptr_t *)panel == BATTLE_PARTY_PANEL_VTABLE;
@@ -179,17 +183,13 @@ void DrawBattleIcons(const uint8_t *panel, bool wide) {
             y += 6;
         }
     }
-    const uintptr_t *target = (const uintptr_t *)BATTLE_SPRITE_TARGET_ADDRESS;
-    size_t pitch = target[2], rows = target[3];
-    if (!target[4] || pitch < (size_t)width || rows < GAME_CLIENT_HEIGHT ||
-        target[0] > pitch - width || target[1] > rows - GAME_CLIENT_HEIGHT ||
-        pitch > SIZE_MAX / sizeof(uint16_t) / rows || (target[5] != 15 && target[5] != 16)) return;
-    uint16_t *origin = (uint16_t *)target[4] + target[1] * pitch + target[0];
+    CastleSpriteTarget target;
+    if (!GetSpriteTarget(width, &target)) return;
     uint16_t icon[ICON_SIZE][ICON_SIZE];
     for (int i = 0; i < count; ++i) {
         int left = x + (i % columns) * step, top = y + (i / columns) * step;
-        if (left + step >= width || top + step >= GAME_CLIENT_HEIGHT ||
+        if (left < 0 || top < 0 || left + step >= width || top + step >= GAME_CLIENT_HEIGHT ||
             !ReadBattleIcon(data, size, frames[i], icon)) continue;
-        DrawIconCell(origin + top * pitch + left, pitch, icon, step, target[5] == 16);
+        DrawIconCell(target.origin + top * target.pitch + left, target.pitch, icon, step, target.rgb565);
     }
 }
