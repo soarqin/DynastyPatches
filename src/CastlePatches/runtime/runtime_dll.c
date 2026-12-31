@@ -991,6 +991,21 @@ static bool InstallRealtimeDispatch(void) {
            ApplyBytePatches(pauses, ARRAYSIZE(pauses));
 }
 
+static bool PatchSubstituteIcon(uintptr_t address) {
+    /* Vanilla slot 11: change only the timer displacement and frame operand. */
+    static const uint8_t expected[] = {
+        0x8B, 0x86, 0x1C, 2, 0, 0, 0x85, 0xC0, 0x7E, 0x13, 0x8B, 0x87, 0xC0, 5, 0, 0,
+        0x6A, 21, 0x8B, 0x88, 0xC0, 5, 0, 0, 0x8B, 0x49, 0x1C
+    };
+    if (memcmp((const void *)address, expected, sizeof(expected))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    const uint32_t offset = BATTLE_SUBSTITUTE_TIMER * sizeof(int32_t);
+    const uint8_t frame = BATTLE_SUBSTITUTE_FRAME;
+    return WriteCode(address + 2, &offset, sizeof(offset)) && WriteCode(address + 17, &frame, sizeof(frame));
+}
+
 static bool InstallBattleMenuHooks(bool mod300) {
     static const uint8_t update[] = {
         0x83, 0xEC, 0x18, 0x53, 0x55, 0x56, 0x57, 0x83, 0xCF, 0xFF, 0x8B, 0xF1,
@@ -2633,7 +2648,8 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     if (!InstallUiClickHook() ||
         !InstallMenuInput(mod300 || extended_save, LoadIniBool(ini, L"Patches", L"SkipUseConfirm", false))) return 234;
     bool original_fixes = LoadIniBool(ini, L"Patches", L"OriginalFixes", true);
-    if (!InstallBattleStatus(mod300, original_fixes)) return 237;
+    if ((!mod300 && !PatchSubstituteIcon(BATTLE_STATUS_SLOT11_ADDRESS)) ||
+        !InstallBattleStatus(mod300, original_fixes)) return 237;
     if (original_fixes && !InstallOriginalFixes(mod300)) return 248;
     if (*ini && GetPrivateProfileIntW(L"Patches", L"MaxLoot", ROLL_DEFAULT, ini) == ROLL_MINIMUM &&
         !InstallLootFilter()) return 254;

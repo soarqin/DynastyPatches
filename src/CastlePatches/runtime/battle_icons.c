@@ -33,7 +33,7 @@ static int ActiveBattleIcons(const int32_t *role, uint8_t frames[STATUS_SLOTS]) 
         role[124] > 0 ? 18 : mod300 && role[135] > 0 ? 21 : 0,
         role[137] > 0 ? 8 : role[132] > 0 ? 19 : 0,
         role[133] > 0 ? 20 : 0,
-        mod300 ? (role[141] > 0 ? 15 : 0) : (role[135] > 0 ? 21 : 0),
+        role[BATTLE_SUBSTITUTE_TIMER] > 0 ? BATTLE_SUBSTITUTE_FRAME : 0,
         role[136] > 0 ? 9 : mod300 && role[139] > 0 ? 24 : 0,
         role[138] > 0 ? 16 : 0,
         mod300 && role[130] > 0 ? 23 : role[131] > 0 ? 22 : 0,

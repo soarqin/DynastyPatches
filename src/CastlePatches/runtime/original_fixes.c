@@ -204,13 +204,14 @@ static int __fastcall DrawBattleStatus(void *object) {
 }
 
 static uint8_t __fastcall TickBattleStatus(void *object) {
-    /* Native ticks only update HP and MP. Refresh the numbers when a timer
-       changes sign, without enabling the optional icon fixes. */
+    /* Vanilla slot 11 also refreshes with the optional icon fixes off. */
     if (((uint8_t *)object)[UI_OBJECT_VISIBLE_OFFSET]) {
         const int32_t *role = StatusRole(object);
         uint32_t effects = role ? RoleEffects(role) : 0;
         if (role && effects != displayed_effects) {
-            if (fix_status_icons) DrawBattleStatus(object);
+            const uint32_t substitute = 1u << (BATTLE_SUBSTITUTE_TIMER - 122);
+            if (fix_status_icons || (!mod_status && ((effects ^ displayed_effects) & substitute)))
+                DrawBattleStatus(object);
             else {
                 displayed_effects = effects;
                 UpdateBattleStats(object, role);
