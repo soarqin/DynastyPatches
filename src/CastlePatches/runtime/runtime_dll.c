@@ -856,10 +856,9 @@ static uint8_t UpdateRealtimeBattleMenu(void *object) {
         if (!menu[BATTLE_DIAL_PLAYING_OFFSET]) {
             /* A real action pause ended inside the submenu. Mirror the native
                resume once, never restart the animation on every menu tick. */
-            typedef uint8_t (__fastcall *PlayFn)(void *, void *, int);
             const uint8_t *dial = *(const uint8_t **)(menu + BATTLE_DIAL_CONTROL_OFFSET);
             void *sprite = *(void *const *)(dial + UI_CONTROL_SPRITE_OFFSET);
-            ((PlayFn)BATTLE_DIAL_PLAY_FUNCTION_ADDRESS)(sprite, NULL, 0);
+            PlayUiSprite(sprite);
         }
         menu[BATTLE_DIAL_PLAYING_OFFSET] = 0;
         *running = 0;
@@ -1022,7 +1021,6 @@ static bool InstallBattleMenuHooks(bool mod300) {
         0x38, 0x9E, 0xB1, 0x05, 0, 0, 0x75, 0x35, 0x8B, 0x86, 0xF8, 0x05, 0, 0,
         0x53, 0x8B, 0x48, 0x1C, 0xE8, 0xD8, 0x2E, 0x02, 0, 0xC6, 0x86, 0xB1, 0x05, 0, 0, 1,
     };
-    static const uint8_t play[] = {0x56, 0x8B, 0xF1, 0x8A, 0x46, 0x08, 0x84, 0xC0, 0x74, 0x1C};
     static const uint8_t input[] = {
         0x83, 0xF8, 1, 0x75, 0x46, 0x8B, 0x8E, 0xE8, 5, 0, 0, 0xE8, 0x34, 7, 0, 0, 0x84, 0xC0, 0x75, 0x37,
     };
@@ -1044,8 +1042,7 @@ static bool InstallBattleMenuHooks(bool mod300) {
                 : memcmp((const void *)BATTLE_SWITCH_COMMAND_ADDRESS, command, sizeof(command))) ||
         (g_full_realtime_battle &&
          (memcmp((const void *)BATTLE_MENU_PAUSE_ADDRESS, mod300 ? mod_pause : pause, sizeof(pause)) ||
-          memcmp((const void *)BATTLE_DIAL_RESUME_ADDRESS, resume, sizeof(resume)) ||
-          memcmp((const void *)BATTLE_DIAL_PLAY_FUNCTION_ADDRESS, play, sizeof(play))))) {
+          memcmp((const void *)BATTLE_DIAL_RESUME_ADDRESS, resume, sizeof(resume))))) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }

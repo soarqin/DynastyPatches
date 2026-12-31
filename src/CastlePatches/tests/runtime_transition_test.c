@@ -42,9 +42,9 @@ static int __cdecl TestEncounterInit(int enabled) {
 #define BATTLE_ACTOR_TABLE_ADDRESS ((uintptr_t)g_test_globals.battle_actors)
 #undef BATTLE_RUNNING_ADDRESS
 #define BATTLE_RUNNING_ADDRESS ((uintptr_t)&g_test_globals.battle_running)
-static uint8_t __fastcall TestPlayDial(void *sprite, void *edx, int frame);
-#undef BATTLE_DIAL_PLAY_FUNCTION_ADDRESS
-#define BATTLE_DIAL_PLAY_FUNCTION_ADDRESS ((uintptr_t)TestPlayDial)
+static uint8_t __fastcall TestPlayUiSprite(void *sprite, void *edx, int frame);
+#undef UI_SPRITE_PLAY_ADDRESS
+#define UI_SPRITE_PLAY_ADDRESS ((uintptr_t)TestPlayUiSprite)
 static int __fastcall TestGaugeTick(void *gauge);
 static int __fastcall TestReadyEffect(void *actor, void *edx, int value);
 static int __fastcall TestQueuePush(void *queue, void *edx, int slot);
@@ -3310,10 +3310,17 @@ static uint8_t menu_input_clock, menu_output_clock;
 static int32_t next_submenu;
 static unsigned dial_starts, dial_stops;
 
-static uint8_t __fastcall TestPlayDial(void *sprite, void *edx, int frame) {
+static int32_t arrow_sprite[16];
+static uint8_t __fastcall TestPlayUiSprite(void *sprite, void *edx, int frame) {
     (void)edx;
-    REQUIRE(sprite == &dial_starts && frame == 0);
-    ++dial_starts;
+    REQUIRE(frame == 0);
+    if (sprite == arrow_sprite) {
+        REQUIRE(arrow_sprite[7] == 3);
+        arrow_sprite[7] = 5;
+    } else {
+        REQUIRE(sprite == &dial_starts);
+        ++dial_starts;
+    }
     return 1;
 }
 
@@ -3668,16 +3675,16 @@ static void TestMenuInput(void) {
     SetTestPointer(menu, 0x5E4, tabs);
     RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_TAB, 0);
     BeginMenuInput();
-    REQUIRE(!ListShortcut(menu, &second_button, BATTLE_SKILL_TAB_INPUT));
+    REQUIRE(!TabShortcut(menu, &second_button, BATTLE_SKILL_TAB_INPUT));
     SetTestPointer(menu, 0x780, tabs);
-    REQUIRE(!ListShortcut(menu, &first_button, BATTLE_SKILL_TAB_INPUT));
+    REQUIRE(!TabShortcut(menu, &first_button, BATTLE_SKILL_TAB_INPUT));
     REQUIRE(ApplyMenuShortcut(BATTLE_SKILL_TAB_INPUT, &second_button, menu, 0) == 2);
     REQUIRE(ApplyMenuShortcut(BATTLE_SKILL_TAB_INPUT, &second_button, menu, 0) == 0);
     QueueMenuKey(VK_TAB);
     BeginMenuInput();
     *(uint32_t *)(tabs + 0x584) = 1;
-    REQUIRE(ListShortcut(menu, &first_button, FIELD_SKILL_TAB_INPUT));
-    REQUIRE(!ListShortcut(menu, &second_button, FIELD_SKILL_TAB_INPUT));
+    REQUIRE(TabShortcut(menu, &first_button, FIELD_SKILL_TAB_INPUT));
+    REQUIRE(!TabShortcut(menu, &second_button, FIELD_SKILL_TAB_INPUT));
     REQUIRE(ApplyMenuShortcut(FIELD_SKILL_TAB_INPUT, &first_button, menu, 1) == 1 && !menu_key);
     RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_TAB, 1u << 30);
     BeginMenuInput();
@@ -3687,11 +3694,13 @@ static void TestMenuInput(void) {
     BeginMenuInput();
     REQUIRE(!menu_key);
 
+    uint8_t arrow[0x48] = {0};
+    SetTestPointer(arrow, 0x30, arrow_sprite);
     for (size_t i = 0; i < ARRAYSIZE(lists); ++i) {
         const PageButtons *list = &lists[i];
         memset(menu, 0, sizeof(menu));
         if (list->prev == CRAFT_FIRST_PREV || list->prev == CRAFT_SECOND_PREV)
-            REQUIRE(!ActiveList(list, menu));
+            REQUIRE(!ActiveList(list, menu, false));
         SetTestPointer(menu, REFINE_SECOND_LIST_OFFSET, second);
         second[UI_OBJECT_VISIBLE_OFFSET] = list->prev == CRAFT_SECOND_PREV;
         g_test_screen_cursor.x = list->prev == SHOP_SELL_PREV ? 500 : 50;
@@ -3702,22 +3711,31 @@ static void TestMenuInput(void) {
         int32_t *page = (int32_t *)(menu + list->page);
         for (int direction = -1; direction <= 1; direction += 2) {
             for (int start = 0; start < count; ++start) {
-                *page = start * step;
-                QueueMenuKey(direction < 0 ? 'Z' : 'X');
-                BeginMenuInput();
-                /* Disabled edge arrows may never be queried. */
-                if (start && ApplyMenuShortcut(list->prev, NULL, menu, 0) == 2) *page -= step;
-                if (*page + step < count * step && ApplyMenuShortcut(list->next, NULL, menu, 0) == 2) *page += step;
-                REQUIRE(*page == ((start + count + direction) % count) * step);
-                REQUIRE(!menu_key);
+                for (int mouse = 0; mouse <= 1; ++mouse) {
+                    *page = start * step;
+                    arrow_sprite[7] = (start + direction < 0 || start + direction == count) ? 3 : 5;
+                    QueueMenuKey(mouse ? 0 : direction < 0 ? 'Z' : 'X');
+                    BeginMenuInput();
+                    if (ApplyMenuShortcut(list->prev, arrow, menu, mouse && direction < 0 ? 2 : 0) == 2)
+                        *page -= step;
+                    if (ApplyMenuShortcut(list->next, arrow, menu, mouse && direction > 0 ? 2 : 0) == 2)
+                        *page += step;
+                    REQUIRE(*page == ((start + count + direction) % count) * step);
+                    REQUIRE(!menu_key && arrow_sprite[7] == 5);
+                    REQUIRE(!ApplyMenuShortcut(list->next, arrow, menu, 2));
+                }
             }
         }
-        if (list->count) {
-            *(int32_t *)(menu + list->count) = 1;
+        for (int pages = 0; list->count && pages <= 1; ++pages) {
+            *(int32_t *)(menu + list->count) = pages;
             *page = 0;
+            arrow_sprite[7] = 3;
             QueueMenuKey('X');
             BeginMenuInput();
-            REQUIRE(!ListShortcut(menu, NULL, list->next) && !ListShortcut(menu, NULL, list->prev));
+            REQUIRE(!ApplyMenuShortcut(list->next, arrow, menu, 0));
+            REQUIRE(!ApplyMenuShortcut(list->prev, arrow, menu, 2));
+            REQUIRE(!ApplyMenuShortcut(list->next, arrow, menu, 2));
+            REQUIRE(*page == 0 && arrow_sprite[7] == 3);
             BeginMenuInput();
             REQUIRE(!menu_key);
         }
@@ -3729,6 +3747,16 @@ static void TestMenuInput(void) {
     const int32_t *info[] = {NULL, (int32_t *)data};
     test_misc_info = info;
     REQUIRE(SavePageCount() == 4);
+    BeginMenuInput();
+    int32_t *save_offset = (int32_t *)(menu + 0x598);
+    *save_offset = 0;
+    REQUIRE(ApplyMenuShortcut(SAVE_LIST_PREV, arrow, menu, 2) == 2 && *save_offset - 4 == 12);
+    BeginMenuInput();
+    *save_offset = 12;
+    REQUIRE(ApplyMenuShortcut(SAVE_LIST_NEXT, arrow, menu, 2) == 2 && *save_offset + 4 == 0);
+    BeginMenuInput();
+    *save_offset = 3;
+    REQUIRE(!ApplyMenuShortcut(SAVE_LIST_PREV, arrow, menu, 2) && *save_offset == 3);
     test_misc_info = NULL;
     QueueMenuKey(0);
     original_prompt = OrdinaryPrompt;

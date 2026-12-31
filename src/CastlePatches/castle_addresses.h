@@ -230,7 +230,8 @@
 #define BATTLE_MENU_ADDRESS ((uintptr_t)0x0089FD74u)
 #define BATTLE_MENU_UPDATE_ADDRESS ((uintptr_t)0x0041B700u)
 #define BATTLE_DIAL_RESUME_ADDRESS ((uintptr_t)0x0041B7B1u)
-#define BATTLE_DIAL_PLAY_FUNCTION_ADDRESS ((uintptr_t)0x0043E6A0u)
+#define UI_SPRITE_PLAY_ADDRESS ((uintptr_t)0x0043E6A0u)
+#define UI_SPRITE_PLAY_MODE_OFFSET 0x1Cu
 #define BATTLE_MENU_PAUSE_ADDRESS ((uintptr_t)0x0041BC86u)
 #define BATTLE_MENU_COMMIT_ADDRESS ((uintptr_t)0x0041BD4Bu)
 #define BATTLE_SWITCH_INPUT_ADDRESS ((uintptr_t)0x0041BDCCu)
@@ -284,6 +285,7 @@
 #define UI_BUTTON_WIDTH_OFFSET 0x3Cu
 #define UI_BUTTON_HEIGHT_OFFSET 0x40u
 #define UI_BUTTON_DISABLED_OFFSET 0x04u
+#define UI_BUTTON_SPRITE_OFFSET 0x30u
 #define UI_BUTTON_ENABLED_OFFSET 0x45u
 #define UI_HIT_TEST_ADDRESS ((uintptr_t)0x00431310u)
 #define UI_SET_POSITION_ADDRESS ((uintptr_t)0x0043DF30u)
@@ -433,6 +435,7 @@ typedef struct {
 #define UI_OBJECT_VISIBLE_OFFSET 0x579u
 
 /* The button reader's callers keep the list owner in ESI. */
+#define PAGE_BUTTON_GUARD_DISTANCE 14u
 #define BATTLE_SKILL_TAB_INPUT ((uintptr_t)0x00419CA6u)
 #define FIELD_SKILL_TAB_INPUT ((uintptr_t)0x0043C363u)
 #define BATTLE_SKILL_PREV ((uintptr_t)0x00419FB2u)

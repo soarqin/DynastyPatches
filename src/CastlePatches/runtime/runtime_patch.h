@@ -27,6 +27,11 @@ bool CallsFunction(uintptr_t call, uintptr_t function);
 bool ValidateBytePatches(const PatchSite *patches, size_t count);
 bool ApplyBytePatches(const PatchSite *patches, size_t count);
 
+static inline void PlayUiSprite(void *sprite) {
+    typedef uint8_t (__fastcall *PlayFn)(void *, void *, int);
+    ((PlayFn)UI_SPRITE_PLAY_ADDRESS)(sprite, NULL, 0);
+}
+
 enum { BATTLE_SUBSTITUTE_TIMER = 141, BATTLE_SUBSTITUTE_FRAME = 15 };
 enum { MAP_LAYER_TAG_OFFSET = 192, MAP_BLOCK_SIZE = 10200 };
 

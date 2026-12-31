@@ -505,6 +505,11 @@ _GameLogicTickHook:
     ret
 
 section .rdata
+; Let the list read both arrows before the shared button hook checks the page.
+global _PollPageArrow
+_PollPageArrow:
+    times 2 nop
+
 ; Only these two writes stop the clock when a spell or item starts.
 global _KeepBattleClock
 _KeepBattleClock:
