@@ -102,13 +102,6 @@ static bool ReadBattleIcon(const uint8_t *data, size_t size, unsigned frame,
     return true;
 }
 
-static bool BattleListVisible(const uint8_t *menu, const uint8_t *status) {
-    const uint8_t *skills = *(const uint8_t *const *)(menu + BATTLE_SKILLS_MENU_OFFSET);
-    const uint8_t *items = *(const uint8_t *const *)(menu + BATTLE_ITEMS_MENU_OFFSET);
-    return (items && items[UI_OBJECT_VISIBLE_OFFSET]) || (skills && skills[UI_OBJECT_VISIBLE_OFFSET]) ||
-           (status && status[UI_OBJECT_VISIBLE_OFFSET]);
-}
-
 static uint16_t AverageIconColor(uint16_t a, uint16_t b, unsigned mask) {
     return (uint16_t)((a & b) + (((a ^ b) & mask) >> 1));
 }
@@ -164,24 +157,18 @@ void DrawBattleIcons(const uint8_t *panel, bool wide) {
     int y = *(const int32_t *)(panel + UI_OBJECT_Y_OFFSET);
     int width = wide ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
     if (x < 0 || x >= width || y < 0 || y >= GAME_CLIENT_HEIGHT) return;
-    int columns, step;
+    int line_length, step;
     if (party) {
         /* HP/MP start at x+41, the action gauge at y+66. Share one border between cells. */
-        columns = count <= 6 ? 2 : 3;
+        line_length = count <= 6 ? 2 : 3;
         step = count == 1 ? 26 : count <= 6 ? 20 : count <= 12 ? 13 : 12;
-        y += 61 - ((count + columns - 1) / columns) * step;
+        y += 61 - ((count + line_length - 1) / line_length) * step;
     } else {
-        /* The status menu ends at y=452. The dial starts at x=527 in 4:3. */
+        /* Four full-size icons fit beside the inspected enemy's panel. */
+        line_length = 4;
+        step = ICON_SIZE + 1;
         x += 253;
-        if (BattleListVisible(menu, status)) {
-            columns = STATUS_SLOTS;
-            step = count <= 11 ? 23 : 266 / count;
-            y += 99;
-        } else {
-            columns = 5;
-            step = count <= 10 ? 26 : 22;
-            y += 6;
-        }
+        y += 6;
     }
     CastleSpriteTarget target;
     int side = step - 1, samples[2 * ICON_SIZE];
@@ -191,7 +178,9 @@ void DrawBattleIcons(const uint8_t *panel, bool wide) {
         for (int i = 0; i < 2 * side; ++i) samples[i] = (2 * i + 1) * ICON_SIZE / (4 * side);
     uint16_t icon[ICON_SIZE][ICON_SIZE];
     for (int i = 0; i < count; ++i) {
-        int left = x + (i % columns) * step, top = y + (i / columns) * step;
+        int cell = i % line_length, line = i / line_length;
+        int left = x + (party ? cell : line) * step;
+        int top = y + (party ? line : cell) * step;
         if (left < 0 || top < 0 || left + step >= width || top + step >= GAME_CLIENT_HEIGHT ||
             !ReadBattleIcon(data, size, frames[i], icon)) continue;
         DrawIconCell(target.origin + top * target.pitch + left, target.pitch, icon, step, samples, target.rgb565);
