@@ -171,6 +171,7 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 #define ShaderHide TestShaderHide
 #define DllMain CastleTestDllMain
 #include "../runtime/runtime_dll.c"
+#include "../runtime/battle_icons.c"
 #include "../runtime/battle_skills.c"
 #include "../runtime/original_fixes.c"
 
@@ -1473,6 +1474,99 @@ static void CheckPanel(uint8_t *panel, uintptr_t vtable, int x, int expected) {
     REQUIRE(g_drawn_panel_x == expected && *(int32_t *)(panel + UI_OBJECT_X_OFFSET) == x);
 }
 
+static void TestBattleIcons(uint8_t *menu) {
+    uint8_t party[0x5C0] = {0}, inspect[0x580] = {0}, status[0x5C4] = {0}, left[0x59C] = {0};
+    uint8_t control[32] = {0}, sprite[0x360] = {0}, resource[0x134] = {0}, data[512] = "SF2";
+    int32_t role[149] = {0}, enemy[149] = {0};
+    uint8_t frames[STATUS_SLOTS];
+    role[12] = enemy[12] = 1;
+    for (int i = 122; i <= 148; ++i) role[i] = 1;
+    static const uint8_t full[] = {1, 2, 7, 17, 14, 10, 5, 18, 8, 20, 21, 9, 16, 22};
+    REQUIRE(ActiveBattleIcons(role, frames) == STATUS_SLOTS && !memcmp(frames, full, sizeof(full)));
+    icons_mod300 = true;
+    role[136] = role[124] = 0;
+    REQUIRE(ActiveBattleIcons(role, frames) == STATUS_SLOTS);
+    REQUIRE(frames[7] == 21 && frames[10] == 15 && frames[11] == 24 && frames[13] == 23);
+    icons_mod300 = false;
+    memset(role + 122, 0, 27 * sizeof(*role));
+    role[136] = enemy[136] = 1;
+    g_test_party[3] = role;
+    *(uintptr_t *)menu = BATTLE_DIAL_VTABLE;
+    *(uintptr_t *)status = BATTLE_STATUS_VTABLE;
+    *(uintptr_t *)left = BATTLE_STATUS_LEFT_VTABLE;
+    SetTestPointer(menu, BATTLE_STATUS_MENU_OFFSET, status);
+    SetTestPointer(status, BATTLE_STATUS_LEFT_OFFSET, left);
+    SetTestPointer(left, BATTLE_STATUS_FIRST_ICON_OFFSET, control);
+    SetTestPointer(control, 0x1C, sprite);
+    SetTestPointer(sprite, BATTLE_SPRITE_RESOURCE_OFFSET, resource);
+    SetTestPointer(resource, BATTLE_SF2_HEADER_OFFSET, data);
+    sprite[8] = resource[BATTLE_SF2_LOADED_OFFSET] = 1;
+    *(uint32_t *)(resource + BATTLE_SF2_SIZE_OFFSET) = sizeof(data);
+    data[7] = 64; data[9] = 48;
+    /* All frames reference a single 25x25 image in a 64x48 tile. */
+    data[20] = 25; data[22] = 64;
+    for (int i = 0; i < 25; ++i) data[64 + i * 4] = 164;
+    data[164 + 84] = 1;
+    data[30] = 1; data[32] = 48; *(uint32_t *)(data + 48) = 260;
+    data[260] = data[262] = 1; data[264] = data[268] = ICON_SIZE;
+    data[40] = 1; data[42] = 52; *(uint32_t *)(data + 52) = 288;
+    for (int i = 0; i < ICON_SIZE; ++i) {
+        data[288 + 3 * i] = 0xFF;
+        data[289 + 3 * i] = 0x34;
+        data[290 + 3 * i] = 0x12;
+    }
+    party[UI_OBJECT_ENABLED_OFFSET] = party[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    inspect[UI_OBJECT_ENABLED_OFFSET] = inspect[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    *(int32_t *)(party + BATTLE_PARTY_PANEL_INDEX_OFFSET) = 3;
+    *(int32_t *)(party + UI_OBJECT_Y_OFFSET) = 18;
+    *(int32_t *)(inspect + UI_OBJECT_Y_OFFSET) = 355;
+    for (int wide = 0; wide <= 1; ++wide) {
+        g_widescreen = wide != 0;
+        int x = 14 + (wide ? SIDE : 0);
+        uint16_t *face = &g_test_map[BORDER_Y + 60][BORDER_X + x];
+        uint16_t *right = &g_test_map[BORDER_Y + 362][BORDER_X + 259];
+        face[1] = face[41] = *right = 0x5678;
+        CheckPanel(party, BATTLE_PARTY_PANEL_VTABLE, 14, x);
+        REQUIRE(face[1] == 0x5678);
+        g_battle_status_icons = true;
+        CheckPanel(party, BATTLE_PARTY_PANEL_VTABLE, 14, x);
+        REQUIRE(face[1] == 0x1234 && face[41] == 0x5678);
+        face[1] = 0x5678;
+        role[136] = 0;
+        CheckPanel(party, BATTLE_PARTY_PANEL_VTABLE, 14, x);
+        REQUIRE(face[1] == 0x5678);
+        role[136] = 1;
+        CheckPanel(inspect, BATTLE_INSPECT_VTABLE, 5, 5);
+        REQUIRE(*right == 0x5678);
+        SetTestPointer(inspect, BATTLE_INSPECT_ROLE_OFFSET, enemy);
+        CheckPanel(inspect, BATTLE_INSPECT_VTABLE, 5, 5);
+        REQUIRE(*right == 0x1234);
+        status[UI_OBJECT_VISIBLE_OFFSET] = 1;
+        *right = 0x5678;
+        CheckPanel(inspect, BATTLE_INSPECT_VTABLE, 5, 5);
+        REQUIRE(*right == 0x5678 && right[94 * PITCH] == 0x1234);
+        for (int i = 122; i <= 148; ++i) role[i] = enemy[i] = 1;
+        face[24 * PITCH + 1] = right[94 * PITCH + 268] = 0x5678;
+        CheckPanel(party, BATTLE_PARTY_PANEL_VTABLE, 14, x);
+        CheckPanel(inspect, BATTLE_INSPECT_VTABLE, 5, 5);
+        REQUIRE(face[13] == 0x1234 && face[41] == 0x5678 && face[24 * PITCH + 1] == 0x5678);
+        REQUIRE(right[94 * PITCH + 247] == 0x1234 && right[94 * PITCH + 268] == 0x5678);
+        memset(role + 122, 0, 27 * sizeof(*role));
+        memset(enemy + 122, 0, 27 * sizeof(*enemy));
+        role[136] = enemy[136] = 1;
+        enemy[12] = 0;
+        status[UI_OBJECT_VISIBLE_OFFSET] = 0;
+        CheckPanel(inspect, BATTLE_INSPECT_VTABLE, 5, 5);
+        REQUIRE(*right == 0x5678);
+        enemy[12] = 1;
+        SetTestPointer(inspect, BATTLE_INSPECT_ROLE_OFFSET, NULL);
+        g_battle_status_icons = false;
+    }
+    g_test_party[3] = NULL;
+    *(uintptr_t *)menu = 0;
+    SetTestPointer(menu, BATTLE_STATUS_MENU_OFFSET, NULL);
+}
+
 static void TestBattleInspectPanel(void) {
     uint8_t panel[0x580] = {0}, other[0x580] = {0};
     int32_t actor[0xDE4 / 4] = {0};
@@ -1672,6 +1766,7 @@ static void TestBattleUi(void *sf2) {
 
     RuntimeUiSpriteBlit(sf2, NULL, BATTLE_SPRITE_TARGET_ADDRESS, -80, -60, 0, 0, 0, 0);
     TestBattleInspectPanel();
+    TestBattleIcons(panel);
     CheckPanel(panel, BATTLE_DIAL_VTABLE, 0, 224);
     CheckPanel(panel, BATTLE_COMMAND_VTABLE, 0, 224);
     CheckPanel(panel, 0, 5, SIDE + 5);

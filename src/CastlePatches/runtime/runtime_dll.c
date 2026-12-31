@@ -101,6 +101,7 @@ void *g_original_switch_input;
 const uintptr_t g_battle_switch_command = BATTLE_SWITCH_COMMAND_ADDRESS;
 static const uint8_t *g_switch_key_menu;
 static bool g_full_realtime_battle;
+static bool g_battle_status_icons;
 static bool g_attack_pauses;
 static uint32_t g_scale4 = 4;
 uint32_t g_experience_multiplier = 1;
@@ -1381,6 +1382,13 @@ static bool BattleSkillOrItemPlaying(void) {
     return false;
 }
 
+static uint8_t DrawBattleUiObject(void *object, uintptr_t vtable, bool wide) {
+    uint8_t result = g_original_ui_object_draw(object);
+    if (g_battle_status_icons && (vtable == BATTLE_PARTY_PANEL_VTABLE || vtable == BATTLE_INSPECT_VTABLE))
+        DrawBattleIcons(object, wide);
+    return result;
+}
+
 static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
     (void)unused_edx;
     uintptr_t ui = (uintptr_t)object;
@@ -1389,7 +1397,7 @@ static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
        dismisses a defeated target, even while the animation is playing. */
     if (vtable == BATTLE_INSPECT_VTABLE && *(const uint8_t *)(ui + UI_OBJECT_VISIBLE_OFFSET) &&
         BattleSkillOrItemPlaying()) return 0;
-    if (!g_widescreen) return g_original_ui_object_draw(object);
+    if (!g_widescreen) return DrawBattleUiObject(object, vtable, false);
 
     uintptr_t menu = *(const uintptr_t *)SYSTEM_MENU_OBJECT_ADDRESS;
     uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
@@ -1402,7 +1410,7 @@ static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
         *x += BattleUiOffset(vtable, original);
         bool previous = g_drawing_battle_ui;
         g_drawing_battle_ui = true;
-        uint8_t result = g_original_ui_object_draw(object);
+        uint8_t result = DrawBattleUiObject(object, vtable, true);
         g_drawing_battle_ui = previous;
         *x = original;
         return result;
@@ -2525,6 +2533,8 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     if (!InstallMapMoveKeyHook()) return 240;
     if (!InstallShopExitHook()) return 239;
     g_full_realtime_battle = LoadIniBool(ini, L"Patches", L"FullRealtimeBattle", false);
+    g_battle_status_icons = LoadIniBool(ini, L"Patches", L"BattleStatusIcons", false);
+    if (g_battle_status_icons && !InitBattleIcons(mod300)) return 238;
     if (!InstallBattleMenuHooks(mod300) || !InstallUiObjectDrawHook()) return 238;
     if (!InstallBattleSkills(mod300)) return 236;
     UINT save_mode = *ini ? GetPrivateProfileIntW(L"Patches", L"ExtendedSave", 0, ini) : 0;

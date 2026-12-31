@@ -308,6 +308,9 @@ int main(void) {
     for (size_t i = 0; i < _countof(settings); ++i) settings[i].value = settings[i].default_value;
     /* Fresh installs and Reset must load the runtime without any balance opt-ins. */
     CHECK(settings[ID_ORIGINAL_FIXES].value == 1);
+    const LauncherOption *icons = &settings[ID_BATTLE_STATUS_ICONS];
+    CHECK(icons->page == DISPLAY && !icons->value && icons->runtime_ini && !icons->depends_on);
+    CHECK(!wcscmp(icons->section, L"Patches") && !wcscmp(icons->key, L"BattleStatusIcons"));
     const LauncherOption *save = &settings[ID_EXTENDED_SAVE];
     CHECK(save->page == BASIC && !save->value && save->runtime_ini && !save->depends_on);
     CHECK(!wcscmp(save->section, L"Patches") && !wcscmp(save->key, L"ExtendedSave"));

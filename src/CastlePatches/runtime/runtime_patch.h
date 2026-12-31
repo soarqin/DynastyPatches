@@ -30,6 +30,8 @@ bool InstallGameHook(uintptr_t address, const uint8_t *expected, size_t expected
 /* Validate and create disabled hooks. CastleRuntimeStart enables them together. */
 bool InstallGameHooks(const CastleHook *hooks, size_t count);
 bool InstallBattleStatus(bool mod300, bool original_fixes);
+bool InitBattleIcons(bool mod300);
+void DrawBattleIcons(const uint8_t *panel, bool wide);
 bool InstallBattleSkills(bool mod300);
 bool InstallExtendedSave(bool autosave);
 bool InstallOriginalFixes(bool mod300);
