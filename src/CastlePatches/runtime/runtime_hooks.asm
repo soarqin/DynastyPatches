@@ -86,6 +86,24 @@ global _BattleDamageTextHook
 
 section .text
 
+; At 40FC68 ESI is the refinement menu and ECX is its visible prompt.
+; A completed batch rejoins at the single movie and list refresh.
+global _RefineAnswerHook
+extern _HandleRefineAnswer
+extern _g_original_refine_answer
+extern _g_refine_animation
+_RefineAnswerHook:
+    push ecx
+    push esi
+    call _HandleRefineAnswer
+    add esp, 4
+    pop ecx
+    test eax, eax
+    jnz .done
+    jmp [_g_original_refine_answer]
+.done:
+    jmp [_g_refine_animation]
+
 ; ESI owns the filtered IDs. Reorder before the game reads any row for
 ; pagination, rendering, hit testing or target selection.
 _BattleSkillListHook:

@@ -1382,10 +1382,11 @@ static bool BattleSkillOrItemPlaying(void) {
     return false;
 }
 
-static uint8_t DrawBattleUiObject(void *object, uintptr_t vtable, bool wide) {
+static uint8_t DrawUiWithOverlays(void *object, uintptr_t vtable, bool wide_battle) {
     uint8_t result = g_original_ui_object_draw(object);
+    if (vtable == REFINE_PROMPT_VTABLE) DrawRefineQuantity(object);
     if (g_battle_status_icons && (vtable == BATTLE_PARTY_PANEL_VTABLE || vtable == BATTLE_INSPECT_VTABLE))
-        DrawBattleIcons(object, wide);
+        DrawBattleIcons(object, wide_battle);
     return result;
 }
 
@@ -1397,7 +1398,7 @@ static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
        dismisses a defeated target, even while the animation is playing. */
     if (vtable == BATTLE_INSPECT_VTABLE && *(const uint8_t *)(ui + UI_OBJECT_VISIBLE_OFFSET) &&
         BattleSkillOrItemPlaying()) return 0;
-    if (!g_widescreen) return DrawBattleUiObject(object, vtable, false);
+    if (!g_widescreen) return DrawUiWithOverlays(object, vtable, false);
 
     uintptr_t menu = *(const uintptr_t *)SYSTEM_MENU_OBJECT_ADDRESS;
     uintptr_t renderer = *(const uintptr_t *)RENDERER_GLOBAL_ADDRESS;
@@ -1410,7 +1411,7 @@ static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
         *x += BattleUiOffset(vtable, original);
         bool previous = g_drawing_battle_ui;
         g_drawing_battle_ui = true;
-        uint8_t result = DrawBattleUiObject(object, vtable, true);
+        uint8_t result = DrawUiWithOverlays(object, vtable, true);
         g_drawing_battle_ui = previous;
         *x = original;
         return result;
@@ -1424,7 +1425,7 @@ static uint8_t __fastcall RuntimeUiObjectDraw(void *object, void *unused_edx) {
     if (visible && !g_suppress_ui_sprite) MarkNativeDraw();
     /* Keep the menu background while its elements slide outward. Suppress
        only FANIN pixels; switch to the gray map after menu destruction. */
-    uint8_t result = g_original_ui_object_draw(object);
+    uint8_t result = DrawUiWithOverlays(object, vtable, false);
     g_suppress_ui_sprite = previous;
     return result;
 }
@@ -2537,6 +2538,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     if (g_battle_status_icons && !InitBattleIcons(mod300)) return 238;
     if (!InstallBattleMenuHooks(mod300) || !InstallUiObjectDrawHook()) return 238;
     if (!InstallBattleSkills(mod300)) return 236;
+    if (LoadIniBool(ini, L"Patches", L"BatchRefine", false) && !InstallBatchRefine()) return 233;
     UINT save_mode = *ini ? GetPrivateProfileIntW(L"Patches", L"ExtendedSave", 0, ini) : 0;
     if ((save_mode == 1 || save_mode == 2) && !InstallExtendedSave(save_mode == 2)) return 235;
     bool original_fixes = LoadIniBool(ini, L"Patches", L"OriginalFixes", true);

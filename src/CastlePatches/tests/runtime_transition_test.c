@@ -172,6 +172,7 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 #define DllMain CastleTestDllMain
 #include "../runtime/runtime_dll.c"
 #include "../runtime/battle_icons.c"
+#include "../runtime/batch_refine.c"
 #include "../runtime/battle_skills.c"
 #include "../runtime/original_fixes.c"
 
@@ -2967,6 +2968,57 @@ static void TestShopShortcuts(void) {
     RuntimeShopUpdate(shop);
 }
 
+static void TestBatchRefine(void) {
+    RefineBag bags[6] = {0};
+    uint8_t menu[0x5F0] = {0};
+    int32_t *first = (int32_t *)(menu + REFINE_FIRST_SELECTION_OFFSET);
+    int32_t *second = (int32_t *)(menu + REFINE_SECOND_SELECTION_OFFSET);
+    int32_t *products = (int32_t *)(menu + REFINE_RESULTS_OFFSET);
+    first[0] = 4;
+    first[1] = 2;
+    first[3] = 1;
+    second[1] = 1;
+    products[1] = 286;
+    bags[5].used = 12;
+    bags[5].ids[11] = 308;
+    bags[5].counts[11] = 7;
+    bags[0].used = 2;
+    bags[0].ids[1] = 310;
+    bags[0].counts[1] = 4;
+    bags[4].used = 1;
+    bags[4].ids[0] = 310;
+    bags[4].counts[0] = 20;
+    RefineSelector s = {.quantity = 1};
+    REQUIRE(ReadRecipe(menu, bags, &s.recipe) && s.recipe.limit == 4);
+    REQUIRE(s.recipe.first.category == 1 && s.recipe.second.category == 5 && s.recipe.product == 286);
+    RefineInput(&s, -1, true);
+    RefineInput(&s, -1, false);
+    REQUIRE(s.quantity == 1);
+    RefineInput(&s, 1, true);
+    RefineInput(&s, 1, false);
+    REQUIRE(s.quantity == 2);
+    for (int i = 0; i < 30; ++i) RefineInput(&s, 1, true);
+    RefineInput(&s, 1, false);
+    REQUIRE(s.quantity == 4);
+    RefineInput(&s, -1, true);
+    RefineInput(&s, 0, false);
+    REQUIRE(s.quantity == 4);
+    Recipe current;
+    REQUIRE(ReadRecipe(menu, bags, &current) && CanRefine(&s.recipe, &current, 4, &bags[4]));
+    bags[5].counts[11] = 1;
+    REQUIRE(ReadRecipe(menu, bags, &current) && current.limit == 1);
+    REQUIRE(!CanRefine(&s.recipe, &current, 4, &bags[4]));
+    bags[4].used = 500;
+    REQUIRE(!CanRefine(&s.recipe, &current, 1, &bags[4]));
+    bags[4].ids[1] = 286;
+    bags[4].counts[1] = INT32_MAX;
+    REQUIRE(!CanRefine(&s.recipe, &current, 1, &bags[4]));
+    bags[4].counts[1] = 8;
+    REQUIRE(CanRefine(&s.recipe, &current, 1, &bags[4]));
+    second[1] = 9;
+    REQUIRE(!ReadRecipe(menu, bags, &current));
+}
+
 static void TestShopConfirmation(void) {
     int32_t dialog[0x5E0 / 4] = {0}, quantity[0x48 / 4] = {0}, bag[0x5DE8 / 4] = {0};
     uint8_t state[0x180] = {0};
@@ -3900,6 +3952,7 @@ int main(void) {
     TestLootFilter();
     TestModAndOriginalFixes();
     TestShopConfirmation();
+    TestBatchRefine();
     TestShopShortcuts();
     TestFieldSpell();
     TestPartyFixes();

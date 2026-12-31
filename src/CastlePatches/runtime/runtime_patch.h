@@ -33,6 +33,8 @@ bool InstallBattleStatus(bool mod300, bool original_fixes);
 bool InitBattleIcons(bool mod300);
 void DrawBattleIcons(const uint8_t *panel, bool wide);
 bool InstallBattleSkills(bool mod300);
+bool InstallBatchRefine(void);
+void DrawRefineQuantity(const void *object);
 bool InstallExtendedSave(bool autosave);
 bool InstallOriginalFixes(bool mod300);
 bool InstallBattleSpeedFix(void);

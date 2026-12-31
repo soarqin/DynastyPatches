@@ -39,6 +39,7 @@ add_executable(CastlePatches WIN32
 dynasty_add_x86_runtime(CastleRuntime CastleRuntime.dll runtime_x86 RUNTIME_X86_DLL
     runtime/runtime_dll.c
     runtime/battle_icons.c
+    runtime/batch_refine.c
     runtime/battle_skills.c
     runtime/extended_save.c
     runtime/original_fixes.c
