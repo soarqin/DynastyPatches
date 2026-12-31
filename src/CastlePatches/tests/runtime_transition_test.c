@@ -1502,23 +1502,25 @@ static void TestBattleIcons(uint8_t *menu) {
     SetTestPointer(menu, BATTLE_STATUS_MENU_OFFSET, status);
     SetTestPointer(status, BATTLE_STATUS_LEFT_OFFSET, left);
     SetTestPointer(left, BATTLE_STATUS_FIRST_ICON_OFFSET, control);
-    SetTestPointer(control, 0x1C, sprite);
+    SetTestPointer(control, UI_CONTROL_SPRITE_OFFSET, sprite);
     SetTestPointer(sprite, BATTLE_SPRITE_RESOURCE_OFFSET, resource);
     SetTestPointer(resource, BATTLE_SF2_HEADER_OFFSET, data);
     sprite[8] = resource[BATTLE_SF2_LOADED_OFFSET] = 1;
     *(uint32_t *)(resource + BATTLE_SF2_SIZE_OFFSET) = sizeof(data);
     data[7] = 64; data[9] = 48;
     /* All frames reference a single 25x25 image in a 64x48 tile. */
-    data[20] = 25; data[22] = 64;
+    data[20] = 25; data[22] = 64; data[26] = 196;
     for (int i = 0; i < 25; ++i) data[64 + i * 4] = 164;
     data[164 + 84] = 1;
-    data[30] = 1; data[32] = 48; *(uint32_t *)(data + 48) = 260;
-    data[260] = data[262] = 1; data[264] = data[268] = ICON_SIZE;
-    data[40] = 1; data[42] = 52; *(uint32_t *)(data + 52) = 288;
+    data[30] = 1; *(uint32_t *)(data + 32) = 260; data[36] = 30;
+    *(uint32_t *)(data + 260) = 264;
+    data[264] = data[266] = 1; data[268] = data[272] = ICON_SIZE;
+    data[40] = 2; *(uint32_t *)(data + 42) = 292; data[46] = 84;
+    *(uint32_t *)(data + 292) = 300;
     for (int i = 0; i < ICON_SIZE; ++i) {
-        data[288 + 3 * i] = 0xFF;
-        data[289 + 3 * i] = 0x34;
-        data[290 + 3 * i] = 0x12;
+        data[300 + 3 * i] = 0xFF;
+        data[301 + 3 * i] = 0x34;
+        data[302 + 3 * i] = 0x12;
     }
     party[UI_OBJECT_ENABLED_OFFSET] = party[UI_OBJECT_VISIBLE_OFFSET] = 1;
     inspect[UI_OBJECT_ENABLED_OFFSET] = inspect[UI_OBJECT_VISIBLE_OFFSET] = 1;
@@ -1534,6 +1536,10 @@ static void TestBattleIcons(uint8_t *menu) {
         CheckPanel(party, BATTLE_PARTY_PANEL_VTABLE, 14, x);
         REQUIRE(face[1] == 0x5678);
         icons_mode = ICONS_STANDARD;
+        *(uint32_t *)(data + 296) = 374; /* Truncated last row must not borrow the next tile. */
+        CheckPanel(party, BATTLE_PARTY_PANEL_VTABLE, 14, x);
+        REQUIRE(face[1] == 0x5678);
+        *(uint32_t *)(data + 296) = 375;
         CheckPanel(party, BATTLE_PARTY_PANEL_VTABLE, 14, x);
         REQUIRE(face[1] == 0x1234 && face[41] == 0x5678);
         face[1] = 0x5678;
@@ -3052,6 +3058,11 @@ static void TestBatchRefine(void) {
     s.recipe.limit = 4;
     Recipe current;
     REQUIRE(ReadRecipe(menu, bags, &current) && CanRefine(&s.recipe, &current, 4, &bags[4]));
+    bags[5].used = 13;
+    bags[5].ids[12] = 308;
+    bags[5].counts[12] = 1;
+    REQUIRE(!ReadRecipe(menu, bags, &current));
+    bags[5].used = 12;
     bags[5].counts[11] = 1;
     REQUIRE(ReadRecipe(menu, bags, &current) && current.limit == 1);
     REQUIRE(!CanRefine(&s.recipe, &current, 4, &bags[4]));
@@ -3062,6 +3073,13 @@ static void TestBatchRefine(void) {
     REQUIRE(!CanRefine(&s.recipe, &current, 1, &bags[4]));
     bags[4].counts[1] = 8;
     REQUIRE(CanRefine(&s.recipe, &current, 1, &bags[4]));
+    bags[4].ids[2] = 286;
+    bags[4].counts[2] = INT32_MAX;
+    REQUIRE(!CanRefine(&s.recipe, &current, 1, &bags[4]));
+    first[0] = 5;
+    first[3] = 0;
+    REQUIRE(ReadRecipe(menu, bags, &current) && current.first.id == current.product);
+    REQUIRE(CanRefine(&current, &current, 1, &bags[4])); /* Debit precedes credit. */
     second[1] = 9;
     REQUIRE(!ReadRecipe(menu, bags, &current));
 }
@@ -3439,7 +3457,7 @@ static void TestBattleSwitch(void) {
 static void TestRealtimeBattle(void) {
     uint8_t menu[0x600] = {0}, dial[0x2C] = {0};
     SetTestPointer(menu, BATTLE_DIAL_CONTROL_OFFSET, dial);
-    SetTestPointer(dial, BATTLE_DIAL_SPRITE_OFFSET, &dial_starts);
+    SetTestPointer(dial, UI_CONTROL_SPRITE_OFFSET, &dial_starts);
     menu[BATTLE_DIAL_PLAYING_OFFSET] = 1;
     g_original_battle_menu_update = TestMenuUpdate;
     g_full_realtime_battle = false;
@@ -3646,6 +3664,7 @@ static void TestStorySave(void) {
 
     uint8_t destination[2], source[2];
     for (uint32_t advance = 0; advance <= 2; ++advance) {
+        g_test_globals.script_event = 0;
         pending_story = written_story;
         pending_files = (StoryFiles){source, source + 1};
         story.change = advance != 0;
@@ -3660,29 +3679,45 @@ static void TestStorySave(void) {
         REQUIRE(story.index + advance == 229 && g_test_globals.script_event == 11);
         REQUIRE(!memcmp(block, original, sizeof(block)));
     }
-    /* Failed start must free pending files and preserve the destination queue. */
+    /* Rejected starts must leave the destination in its original slot. */
     story.block_start = true;
     story.index = 7;
     g_test_globals.script_event = 0;
     pending_story = written_story;
-    pending_files = (StoryFiles){source, source + 1};
-    story.change = 0;
-    story.script = NULL;
-    story.messages = destination + 1;
-    ResumeStory(block, 1);
-    REQUIRE(story.releases == 2 && story.change && !story.next_script && story.next_messages == destination + 1);
-    REQUIRE(story.index == 7 && !pending_files.script && !pending_files.messages);
+    for (uint8_t pending = 0; pending <= 1; ++pending) {
+        pending_files = (StoryFiles){source, source + 1};
+        story.change = pending;
+        story.script = story.next_script = NULL;
+        story.messages = pending ? NULL : destination + 1;
+        story.next_messages = pending ? destination + 1 : NULL;
+        ResumeStory(block, 1);
+        REQUIRE(story.change == pending && !story.script && !story.next_script);
+        REQUIRE(story.messages == (pending ? NULL : destination + 1));
+        REQUIRE(story.next_messages == (pending ? destination + 1 : NULL));
+        REQUIRE(story.index == 7 && !pending_files.script && !pending_files.messages);
+    }
+    REQUIRE(story.releases == 4);
     story.block_start = false;
     pending_files = (StoryFiles){source, source + 1};
     memcpy(block, "mp01\0\\bad", 9);
     StartStoryEvent(3);
-    REQUIRE(story.releases == 4 && !event_map[0] && !pending_files.script && !pending_files.messages);
-    uint32_t script[] = {1, 24, 24, 2, 0, 32, 32, 40, 1, 5, 0x37, 116, 0, 230};
+    REQUIRE(story.releases == 6 && !event_map[0] && !pending_files.script && !pending_files.messages);
+    uint32_t script[] = {1, 24, 24, 3, 0, 40, 36, 44, 60, 1, 5, 0x37, 116, 0, 2, 1};
     StorySave tag = {.event = 1, .index = 1, .battle = 116};
     REQUIRE(MatchesStory(&tag, (uint8_t *)script, sizeof(script)));
     REQUIRE(!MatchesStory(&tag, (uint8_t *)script, sizeof(script) - 1));
-    script[11] = 115;
+    script[6] = UINT32_MAX;
     REQUIRE(!MatchesStory(&tag, (uint8_t *)script, sizeof(script)));
+    script[6] = 36;
+    script[8] = 56;
+    REQUIRE(!MatchesStory(&tag, (uint8_t *)script, sizeof(script)));
+    script[8] = 60;
+    script[14] = 3;
+    REQUIRE(!MatchesStory(&tag, (uint8_t *)script, sizeof(script)));
+    script[14] = 2;
+    script[12] = 115;
+    REQUIRE(!MatchesStory(&tag, (uint8_t *)script, sizeof(script)));
+    script[12] = 116;
     script[7] = UINT32_MAX;
     REQUIRE(!MatchesStory(&tag, (uint8_t *)script, sizeof(script)));
     REQUIRE(!ValidMapStem("mp..\\x") && !ValidMapStem("mp0000/other") && ValidMapStem("mp0601-1"));

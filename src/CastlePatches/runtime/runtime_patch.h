@@ -17,12 +17,31 @@ typedef struct {
 #define CASTLE_HOOK(address, bytes, detour, original) \
     {(address), (bytes), sizeof(bytes), (LPVOID)(uintptr_t)(detour), (LPVOID *)(original)}
 
-bool WriteCode(uintptr_t address, const void *data, size_t length);
+static const uint8_t kMapSaveFileEntry[] = {0x6A, 0xFF, 0x64, 0xA1, 0, 0, 0, 0, 0x68, 0xB9, 0xF3, 0x45, 0};
+static const uint8_t kInventoryDebitEntry[] = {0x51, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x18, 0x8B, 0xF1, 0x57};
+
 bool ValidateBytePatches(const PatchSite *patches, size_t count);
 bool ApplyBytePatches(const PatchSite *patches, size_t count);
+
+enum { MAP_LAYER_TAG_OFFSET = 192, MAP_BLOCK_SIZE = 10200 };
+
 static inline int32_t *MapLayers(void) {
     uint8_t *scene = *(uint8_t **)CURRENT_MAP_SCENE_ADDRESS;
     return scene ? *(int32_t **)(scene + 0x280) : NULL;
+}
+
+static inline bool ReadMapLayer(uint8_t *count, uint8_t *index) {
+    const int32_t *layers = MapLayers();
+    if (!layers || layers[0] < 2 || layers[0] > UINT8_MAX || (unsigned)layers[1] >= (unsigned)layers[0])
+        return false;
+    *count = (uint8_t)layers[0];
+    *index = (uint8_t)layers[1];
+    return true;
+}
+
+static inline void ApplyMapLayer(uint8_t count, uint8_t index) {
+    int32_t *layers = MapLayers();
+    if (layers && count == layers[0] && index < count) layers[1] = index;
 }
 
 typedef struct {

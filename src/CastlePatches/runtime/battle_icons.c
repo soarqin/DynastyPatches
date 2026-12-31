@@ -50,32 +50,40 @@ static const uint8_t *IconResource(const uint8_t *status) {
     if (!left || *(const uintptr_t *)left != BATTLE_STATUS_LEFT_VTABLE) return NULL;
     const uint8_t *control = *(const uint8_t *const *)(left + BATTLE_STATUS_FIRST_ICON_OFFSET);
     if (!control) return NULL;
-    const uint8_t *sprite = *(const uint8_t *const *)(control + 0x1C);
+    const uint8_t *sprite = *(const uint8_t *const *)(control + UI_CONTROL_SPRITE_OFFSET);
     if (!sprite || !sprite[8]) return NULL;
     return *(const uint8_t *const *)(sprite + BATTLE_SPRITE_RESOURCE_OFFSET);
 }
 
 static const uint8_t *IconEntry(const uint8_t *data, size_t size, unsigned table, unsigned index,
-                                size_t required) {
-    if (index >= *(const uint16_t *)(data + table - 2)) return NULL;
-    uint32_t offset = *(const uint32_t *)(data + table);
-    if (offset > size || index >= (size - offset) / 4) return NULL;
-    offset = *(const uint32_t *)(data + offset + index * 4);
-    return offset <= size && required <= size - offset ? data + offset : NULL;
+                                size_t required, const uint8_t **end) {
+    unsigned count = *(const uint16_t *)(data + table - 2);
+    uint32_t base = *(const uint32_t *)(data + table);
+    uint32_t length = *(const uint32_t *)(data + table + 4);
+    if (index >= count || base < 50 || base > size || length > size - base || count * 4 > length) return NULL;
+    const uint32_t *entries = (const uint32_t *)(data + base);
+    uint32_t offset = entries[index], limit = base + length;
+    if (end && index + 1 < count) {
+        if (entries[index + 1] > limit) return NULL;
+        limit = entries[index + 1];
+    }
+    if (offset < base + count * 4 || offset > limit || required > limit - offset) return NULL;
+    if (end) *end = data + limit;
+    return data + offset;
 }
 
 /* Read the already color-converted ITF0052 tile without changing the live sprite's frame. */
 static bool ReadBattleIcon(const uint8_t *data, size_t size, unsigned frame,
                            uint16_t pixels[ICON_SIZE][ICON_SIZE]) {
-    const uint8_t *part = IconEntry(data, size, 22, frame, 96);
+    const uint8_t *part = IconEntry(data, size, 22, frame, 96, NULL);
     if (!part || *(const uint16_t *)(part + 84) != 1) return false;
-    const uint8_t *layer = IconEntry(data, size, 32, *(const uint16_t *)(part + 94), 26);
+    const uint8_t *layer = IconEntry(data, size, 32, *(const uint16_t *)(part + 94), 26, NULL);
     if (!layer || *(const uint16_t *)layer != 1 || *(const uint16_t *)(layer + 2) != 1 ||
         *(const uint32_t *)(layer + 4) != ICON_SIZE || *(const uint32_t *)(layer + 8) != ICON_SIZE ||
         *(const uint32_t *)(layer + 12) != 0) return false;
-    const uint8_t *run = IconEntry(data, size, 42, *(const uint16_t *)(layer + 24), 1);
+    const uint8_t *end;
+    const uint8_t *run = IconEntry(data, size, 42, *(const uint16_t *)(layer + 24), 1, &end);
     if (!run) return false;
-    const uint8_t *end = data + size;
     for (int y = 0; y < ICON_SIZE; ++y) {
         for (int x = 0; x < 64;) {
             if (run == end) return false;
@@ -106,17 +114,8 @@ static uint16_t AverageIconColor(uint16_t a, uint16_t b, unsigned mask) {
 }
 
 static void DrawIconCell(uint16_t *dst, size_t pitch, uint16_t icon[ICON_SIZE][ICON_SIZE],
-                         int step, bool rgb565) {
-    /* Sample each quarter-cell center to retain thin strokes in the smaller icons. */
+                         int step, const int *samples, bool rgb565) {
     int side = step - 1;
-    if (side < 1 || side > ICON_SIZE) return;
-    int low[ICON_SIZE], high[ICON_SIZE];
-    if (side != ICON_SIZE) {
-        for (int i = 0; i < side; ++i) {
-            low[i] = (4 * i + 1) * ICON_SIZE / (4 * side);
-            high[i] = (4 * i + 3) * ICON_SIZE / (4 * side);
-        }
-    }
     unsigned mask = rgb565 ? 0xF7DEu : 0x7BDEu;
     memset(dst, 0, (step + 1) * sizeof(*dst));
     memset(dst + step * pitch, 0, (step + 1) * sizeof(*dst));
@@ -127,10 +126,11 @@ static void DrawIconCell(uint16_t *dst, size_t pitch, uint16_t icon[ICON_SIZE][I
             memcpy(dst + 1, icon[y], sizeof(icon[y]));
             continue;
         }
-        const uint16_t *a = icon[low[y]], *b = icon[high[y]];
+        const uint16_t *a = icon[samples[2 * y]], *b = icon[samples[2 * y + 1]];
         for (int x = 0; x < side; ++x) {
-            uint16_t top = AverageIconColor(a[low[x]], a[high[x]], mask);
-            uint16_t bottom = AverageIconColor(b[low[x]], b[high[x]], mask);
+            int left = samples[2 * x], right = samples[2 * x + 1];
+            uint16_t top = AverageIconColor(a[left], a[right], mask);
+            uint16_t bottom = AverageIconColor(b[left], b[right], mask);
             dst[x + 1] = AverageIconColor(top, bottom, mask);
         }
     }
@@ -157,7 +157,7 @@ void DrawBattleIcons(const uint8_t *panel, bool wide) {
     if (!resource || !resource[BATTLE_SF2_LOADED_OFFSET]) return;
     const uint8_t *data = *(const uint8_t *const *)(resource + BATTLE_SF2_HEADER_OFFSET);
     size_t size = *(const uint32_t *)(resource + BATTLE_SF2_SIZE_OFFSET);
-    if (!data || size < 46 || size > 1024 * 1024 || memcmp(data, "SF2", 3) ||
+    if (!data || size < 50 || size > 1024 * 1024 || memcmp(data, "SF2", 3) ||
         *(const uint16_t *)(data + 7) != 64 || *(const uint16_t *)(data + 9) != 48 || data[11]) return;
 
     int x = *(const int32_t *)(panel + UI_OBJECT_X_OFFSET);
@@ -184,12 +184,16 @@ void DrawBattleIcons(const uint8_t *panel, bool wide) {
         }
     }
     CastleSpriteTarget target;
-    if (!GetSpriteTarget(width, &target)) return;
+    int side = step - 1, samples[2 * ICON_SIZE];
+    if (side < 1 || side > ICON_SIZE || !GetSpriteTarget(width, &target)) return;
+    /* All cells in a panel sample the same two quarter-pixel centers per axis. */
+    if (side != ICON_SIZE)
+        for (int i = 0; i < 2 * side; ++i) samples[i] = (2 * i + 1) * ICON_SIZE / (4 * side);
     uint16_t icon[ICON_SIZE][ICON_SIZE];
     for (int i = 0; i < count; ++i) {
         int left = x + (i % columns) * step, top = y + (i / columns) * step;
         if (left < 0 || top < 0 || left + step >= width || top + step >= GAME_CLIENT_HEIGHT ||
             !ReadBattleIcon(data, size, frames[i], icon)) continue;
-        DrawIconCell(target.origin + top * target.pitch + left, target.pitch, icon, step, target.rgb565);
+        DrawIconCell(target.origin + top * target.pitch + left, target.pitch, icon, step, samples, target.rgb565);
     }
 }

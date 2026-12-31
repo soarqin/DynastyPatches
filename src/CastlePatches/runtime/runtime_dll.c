@@ -673,7 +673,7 @@ static bool InstallCreateWindowHook(void) {
                             (LPVOID *)&g_original_create_window_ex_a) == MH_OK;
 }
 
-bool WriteCode(uintptr_t address, const void *data, size_t length) {
+static bool WriteCode(uintptr_t address, const void *data, size_t length) {
     DWORD old_protection = 0;
     if (!VirtualProtect((LPVOID)address, length, PAGE_EXECUTE_READWRITE, &old_protection)) return false;
     memcpy((void *)address, data, length);
@@ -849,7 +849,7 @@ static uint8_t UpdateRealtimeBattleMenu(void *object) {
                resume once, never restart the animation on every menu tick. */
             typedef uint8_t (__fastcall *PlayFn)(void *, void *, int);
             const uint8_t *dial = *(const uint8_t **)(menu + BATTLE_DIAL_CONTROL_OFFSET);
-            void *sprite = *(void *const *)(dial + BATTLE_DIAL_SPRITE_OFFSET);
+            void *sprite = *(void *const *)(dial + UI_CONTROL_SPRITE_OFFSET);
             ((PlayFn)BATTLE_DIAL_PLAY_FUNCTION_ADDRESS)(sprite, NULL, 0);
         }
         menu[BATTLE_DIAL_PLAYING_OFFSET] = 0;

@@ -62,7 +62,6 @@ static int __cdecl SetMapName(const char *name) {
 /* The native 10200-byte map block stores the path and player at 0..65 and
    script variables from 200. Use only the final eight zero bytes of the gap.
    Never repurpose variable 998: it dispatches a script after loading. */
-enum { MAP_LAYER_TAG_OFFSET = 192, MAP_BLOCK_SIZE = 10200 };
 typedef struct {
     char magic[6];
     uint8_t count, index;
@@ -73,17 +72,14 @@ _Static_assert(MAP_LAYER_TAG_OFFSET + sizeof(SavedLayer) == 200, "Keep script va
 static uint8_t __fastcall SaveMapLayer(void *object, void *edx, const char *name) {
     uint8_t *state = object;
     uint8_t *block = *(uint8_t **)(state + 0x140);
-    int32_t *layers = MapLayers();
     static const SavedLayer empty = {0};
+    SavedLayer tag;
     if (!block || *(int32_t *)(state + 0x13C) != MAP_BLOCK_SIZE ||
-        !layers || layers[0] < 2 || layers[0] > UINT8_MAX || layers[1] < 0 || layers[1] >= layers[0] ||
+        !ReadMapLayer(&tag.count, &tag.index) ||
         memcmp(block + MAP_LAYER_TAG_OFFSET, &empty, sizeof(empty)))
         return original_save_file(object, edx, name);
 
-    SavedLayer tag;
     memcpy(tag.magic, layer_magic, sizeof(layer_magic));
-    tag.count = (uint8_t)layers[0];
-    tag.index = (uint8_t)layers[1];
     memcpy(block + MAP_LAYER_TAG_OFFSET, &tag, sizeof(tag));
     uint8_t result = original_save_file(object, edx, name);
     memset(block + MAP_LAYER_TAG_OFFSET, 0, sizeof(tag));
@@ -99,9 +95,7 @@ static int __cdecl RestoreMapLayer(void) {
 
     memset(block + MAP_LAYER_TAG_OFFSET, 0, sizeof(tag));
     int result = original_restore_map();
-    int32_t *layers = MapLayers();
-    if (layers && tag.count == layers[0] && tag.index < tag.count)
-        layers[1] = tag.index;
+    ApplyMapLayer(tag.count, tag.index);
     return result;
 }
 
@@ -402,7 +396,6 @@ bool InstallOriginalFixes(bool mod300) {
                                          0x8B, 0x8A, 0x90, 0, 0, 0, 0xE8, 0x4F, 0x90, 1, 0};
     static const uint8_t set_name[] = {0x56, 0x57, 0x8B, 0x3D, 0xBC, 0xF3, 0x46, 0};
     static const uint8_t layer_name[] = {0xE8, 0x51, 0x8D, 0xFF, 0xFF};
-    static const uint8_t save_file[] = {0x6A, 0xFF, 0x64, 0xA1, 0, 0, 0, 0, 0x68, 0xB9, 0xF3, 0x45, 0};
     static const uint8_t restore_map[] = {0x6A, 0xFF, 0x68, 0x7B, 0xFF, 0x45, 0};
     static const uint8_t close[] = {0x88, 0x9E, 0x79, 0x05, 0, 0};
     static const uint8_t confirm_call[] = {0xE8, 0xC9, 0x3B, 0x01, 0, 0x83, 0xF8, 1};
@@ -423,7 +416,6 @@ bool InstallOriginalFixes(bool mod300) {
     static const uint8_t event_debit[] = {0xE8, 0xDD, 0xAC, 2, 0, 0x8B, 0x4E, 8};
     static const uint8_t remove_item[] = {0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x6A, 5, 0x6A, 1, 0x8B, 0xF1, 0x57};
     static const uint8_t find_stack[] = {0x8B, 0x44, 0x24, 0x10, 0x53, 0x56, 0x8B, 0xF1, 0x50, 0x32, 0xDB};
-    static const uint8_t debit_stack[] = {0x51, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x18, 0x8B, 0xF1, 0x57};
 
     static const PatchSite byte_patches[] = {
         PATCH_SITE(SAVE_ROLE_LIMIT_ADDRESS, load_expected, load_replacement),
@@ -431,7 +423,7 @@ bool InstallOriginalFixes(bool mod300) {
     };
     const CastleHook shared[] = {
         CASTLE_HOOK(MAP_SET_NAME_ADDRESS, set_name, SetMapName, &original_set_name),
-        CASTLE_HOOK(MAP_SAVE_FILE_ADDRESS, save_file, SaveMapLayer, &original_save_file),
+        CASTLE_HOOK(MAP_SAVE_FILE_ADDRESS, kMapSaveFileEntry, SaveMapLayer, &original_save_file),
         CASTLE_HOOK(MAP_RESTORE_ADDRESS, restore_map, RestoreMapLayer, &original_restore_map),
         CASTLE_HOOK(FIELD_SPELL_FUNCTION_ADDRESS, spell, CastFieldSpell, &original_field_spell),
         CASTLE_HOOK(BATTLE_ACTOR_TICK_ADDRESS, actor_tick, TickBattleActor, &original_actor_tick),
@@ -471,7 +463,7 @@ bool InstallOriginalFixes(bool mod300) {
         memcmp((void *)(RESISTANCE_CONFIRM_ADDRESS - sizeof(role_write)), role_write, sizeof(role_write)) ||
         memcmp((void *)EVENT_ITEM_DEBIT_CALL_ADDRESS, event_debit, sizeof(event_debit)) ||
         memcmp((void *)INVENTORY_FIND_ADDRESS, find_stack, sizeof(find_stack)) ||
-        memcmp((void *)INVENTORY_DEBIT_ADDRESS, debit_stack, sizeof(debit_stack)) ||
+        memcmp((void *)INVENTORY_DEBIT_ADDRESS, kInventoryDebitEntry, sizeof(kInventoryDebitEntry)) ||
         memcmp((void *)INN_CLOSE_ADDRESS, close, sizeof(close)) ||
         memcmp((void *)SHOP_CONFIRM_CALL_ADDRESS, confirm_call, sizeof(confirm_call)) ||
         memcmp((void *)BATTLE_COLLECT_TARGETS_ADDRESS, collect, sizeof(collect)) ||

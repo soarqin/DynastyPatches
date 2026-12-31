@@ -3,7 +3,8 @@
 #include <string.h>
 
 enum { REFINE_ROWS = 9, BAG_SLOTS = 500, ARROW_X = 16, ARROW_RIGHT = 108, ARROW_Y = -11 };
-enum { REFINE_LESS = -1, REFINE_MORE = 1, REFINE_NUMBER = 2, REFINE_DOUBLE_CLICK_FRAMES = 20 };
+enum { REFINE_LESS = -1, REFINE_MORE = 1, REFINE_NUMBER = 2 };
+enum { REFINE_REPEAT_DELAY = 20, REFINE_DOUBLE_CLICK_FRAMES = 20 };
 
 typedef struct {
     int32_t counts[BAG_SLOTS], ids[BAG_SLOTS], used;
@@ -47,6 +48,9 @@ static bool ReadMaterial(const RefineBag *bags, const int32_t *selection, Materi
     int index = page * REFINE_ROWS + row;
     if ((unsigned)bag->used > BAG_SLOTS || index >= bag->used ||
         bag->ids[index] <= 0 || bag->counts[index] <= 0) return false;
+    /* The native lookup debits the last matching ID, even if an earlier row was selected. */
+    for (int i = index + 1; i < bag->used; ++i)
+        if (bag->ids[i] == bag->ids[index]) return false;
     *out = (Material){bag->ids[index], 5 - tab, bag->counts[index]};
     return true;
 }
@@ -69,15 +73,15 @@ static bool CanRefine(const Recipe *selected, const Recipe *current, int count, 
         selected->first.category != current->first.category ||
         selected->second.category != current->second.category || selected->product != current->product ||
         (unsigned)output->used > BAG_SLOTS) return false;
-    bool room = output->used < BAG_SLOTS;
-    const Material *materials[] = {&current->first, &current->second};
-    for (int i = 0; i < 2; ++i)
-        if (materials[i]->category == 0 && materials[i]->available == count) room = true;
-    for (int i = 0; i < output->used; ++i) {
-        if (output->ids[i] == current->product)
-            return output->counts[i] >= 0 && output->counts[i] <= INT32_MAX - count;
+    for (int i = output->used - 1; i >= 0; --i) {
+        if (output->ids[i] != current->product) continue;
+        if ((current->first.category == 0 && current->first.id == current->product) ||
+            (current->second.category == 0 && current->second.id == current->product)) return true;
+        return output->counts[i] >= 0 && output->counts[i] <= INT32_MAX - count;
     }
-    return room;
+    return output->used < BAG_SLOTS ||
+           (current->first.category == 0 && current->first.available == count) ||
+           (current->second.category == 0 && current->second.available == count);
 }
 
 static int RefineButtons(void) {
@@ -112,9 +116,9 @@ static void RefineInput(RefineSelector *s, int target, int buttons) {
         return;
     }
     if (buttons) {
-        if (s->ticks < 21) ++s->ticks;
-        if (s->ticks <= 20) return;
-    } else if (s->ticks > 20) return;
+        if (s->ticks <= REFINE_REPEAT_DELAY) ++s->ticks;
+        if (s->ticks <= REFINE_REPEAT_DELAY) return;
+    } else if (s->ticks > REFINE_REPEAT_DELAY) return;
     if (target == REFINE_LESS && s->quantity > 1) --s->quantity;
     if (target == REFINE_MORE && s->quantity < s->recipe.limit) ++s->quantity;
 }
@@ -126,18 +130,18 @@ static void OpenSelector(const uint8_t *menu, const uint8_t *prompt, const Recip
     selector.quantity = 1;
     selector.recipe = *recipe;
     selector.buttons = RefineButtons();
-    selector.digits = number ? *(void *const *)(number + 0x1C) : NULL;
+    uint32_t *digits = number ? *(uint32_t *const *)(number + UI_CONTROL_SPRITE_OFFSET) : NULL;
     ((SpriteFn)UI_SPRITE_INIT_ADDRESS)(selector.arrows);
-    if (!selector.digits || !((LoadSpriteFn)UI_SPRITE_LOAD_ADDRESS)(selector.arrows, NULL, "Menus\\MEN9206.SF2") ||
-        selector.arrows[6] < 4) {
-        ((SpriteFn)UI_SPRITE_DESTROY_ADDRESS)(selector.arrows);
-        selector.digits = NULL;
-    }
+    if (!digits || !((const uint8_t *)digits)[8] || digits[6] < 10 ||
+        !((LoadSpriteFn)UI_SPRITE_LOAD_ADDRESS)(selector.arrows, NULL, "Menus\\MEN9206.SF2") ||
+        selector.arrows[6] < 4) return;
+    selector.digits = digits;
     ((uint8_t *)selector.arrows)[9] = 1;
 }
 
 static void CloseSelector(void) {
-    if (selector.prompt) ((SpriteFn)UI_SPRITE_DESTROY_ADDRESS)(selector.arrows);
+    if (!selector.prompt) return;
+    ((SpriteFn)UI_SPRITE_DESTROY_ADDRESS)(selector.arrows);
     memset(&selector, 0, sizeof(selector));
 }
 
@@ -157,22 +161,17 @@ int __cdecl HandleRefineAnswer(uint8_t *menu) {
     uint8_t *prompt = *(uint8_t **)(menu + REFINE_PROMPT_OFFSET);
     int32_t *answer = (int32_t *)(prompt + 0x590);
     int motion = *(const int32_t *)(prompt + 0x57C);
-    if (selector.prompt && selector.prompt != prompt) CloseSelector();
-    if (*answer >= 0 && *answer != 1) {
+    if (*answer != 1 && (*answer >= 0 || motion)) {
         CloseSelector();
         return 0;
     }
-    if (*answer < 0 && motion) {
-        CloseSelector();
-        return 0;
-    }
+    if (selector.prompt != prompt) CloseSelector();
     const uint8_t *state = *(const uint8_t *const *)GAME_STATE_OBJECT_ADDRESS;
     RefineBag *bags = state ? *(RefineBag *const *)(state + 0x90) : NULL;
     Recipe recipe;
     if (*answer < 0) {
         if (!selector.prompt && ReadRecipe(menu, bags, &recipe)) OpenSelector(menu, prompt, &recipe);
-        if (selector.prompt == prompt && selector.digits)
-            RefineInput(&selector, RefineTarget(prompt), RefineButtons());
+        if (selector.digits) RefineInput(&selector, RefineTarget(prompt), RefineButtons());
         return 0;
     }
 
@@ -259,7 +258,6 @@ bool InstallBatchRefine(void) {
     static const uint8_t load[] = {0x6A, 0xFF, 0x68, 0x7B, 0xF6, 0x45, 0};
     static const uint8_t destroy[] = {0x53, 0x56, 0x57, 0x8B, 0xF1, 0xE8, 0x96, 1, 0, 0};
     static const uint8_t draw[] = {0x56, 0x8B, 0xF1, 0x8A, 0x46, 8, 0x84, 0xC0, 0x74, 0x52};
-    static const uint8_t debit[] = {0x51, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x18, 0x8B, 0xF1};
     static const uint8_t add[] = {0x53, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x10, 0x85, 0xFF};
     if (((const uintptr_t *)REFINE_PROMPT_VTABLE)[1] != UI_OBJECT_DRAW_FUNCTION_ADDRESS ||
         memcmp((void *)CONFIRM_RESULT_ADDRESS, answer, sizeof(answer)) ||
@@ -268,7 +266,7 @@ bool InstallBatchRefine(void) {
         memcmp((void *)UI_SPRITE_LOAD_ADDRESS, load, sizeof(load)) ||
         memcmp((void *)UI_SPRITE_DESTROY_ADDRESS, destroy, sizeof(destroy)) ||
         memcmp((void *)UI_SPRITE_DRAW_FRAME_ADDRESS, draw, sizeof(draw)) ||
-        memcmp((void *)INVENTORY_DEBIT_ADDRESS, debit, sizeof(debit)) ||
+        memcmp((void *)INVENTORY_DEBIT_ADDRESS, kInventoryDebitEntry, sizeof(kInventoryDebitEntry)) ||
         memcmp((void *)INVENTORY_ADD_ADDRESS, add, sizeof(add))) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
