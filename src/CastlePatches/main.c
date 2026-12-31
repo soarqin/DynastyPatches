@@ -69,7 +69,7 @@ static LauncherOption settings[] = {
     [ID_EXP_MULTIPLIER] = {RULES, L"经验倍率", L"Patches", L"ExperienceMultiplier", 1, &multiplier_range, .runtime_ini = true},
     [ID_MONEY_MULTIPLIER] = {RULES, L"金钱倍率", L"Patches", L"MoneyMultiplier", 1, &multiplier_range, .runtime_ini = true},
     [ID_DYNAMIC_ENCOUNTER_RATE] = {RULES, L"动态调整遇敌率", L"Patches", L"DynamicEncounterRate", .runtime_ini = true},
-    [ID_GAME_SPEED] = {RULES, L"动态调整游戏速度（Ctrl+F9，0.5× 至 3×）", L"Patches", L"DynamicGameSpeed", .runtime_ini = true},
+    [ID_GAME_SPEED] = {RULES, L"动态调整游戏速度（Ctrl+F9，每档 0.25×）", L"Patches", L"DynamicGameSpeed", .runtime_ini = true},
     [ID_FULL_REALTIME_BATTLE] = {RULES, L"全即时战斗（打开子菜单时战斗继续）", L"Patches", L"FullRealtimeBattle", .runtime_ini = true},
     [ID_NO_LEVEL_SKILLS] = {RULES, L"不按最高等级习得绝学", L"Patches", L"NoLevelSkills"},
     [ID_NO_LEVEL_REFILL] = {RULES, L"升级后不回复命和气", L"Patches", L"NoLevelRefill"},

@@ -185,9 +185,8 @@ static bool g_shader_enabled;
 static bool g_widescreen;
 static bool g_frame_pacing;
 static bool g_dynamic_game_speed;
-static const uint32_t kGameSpeedsX2[] = {1, 2, 3, 4, 6};
-enum { DEFAULT_GAME_SPEED_INDEX = 1 };
-static size_t g_game_speed_index = DEFAULT_GAME_SPEED_INDEX;
+enum { MIN_SPEED_X4 = 2, NORMAL_SPEED_X4 = 4, MAX_SPEED_X4 = 12 };
+static uint32_t g_game_speed_x4 = NORMAL_SPEED_X4;
 static bool g_has_frame_clock;
 static int64_t g_native_timer_ticks;
 static int64_t g_render_timer_ticks;
@@ -1019,10 +1018,10 @@ int ShouldRunGameLogic(void) {
     } else {
         g_has_frame_clock = false;
     }
-    /* Accumulate half-ticks so fractional speeds and mid-frame changes keep
+    /* Accumulate quarter-ticks so fractional speeds and mid-frame changes keep
        their remainder even when a logic period is not an integer tick count. */
-    uint32_t speed = kGameSpeedsX2[g_game_speed_index];
-    int64_t period = g_native_timer_ticks * divisor * 2;
+    uint32_t speed = g_game_speed_x4;
+    int64_t period = g_native_timer_ticks * divisor * NORMAL_SPEED_X4;
     int64_t slack = g_render_timer_ticks * divisor / 4;
     g_logic_progress += elapsed * speed;
     g_logic_updated = g_logic_progress + slack * speed >= period;
@@ -2383,9 +2382,9 @@ static void ShowHotkeyFeedback(const wchar_t *title) {
 }
 
 static void CycleGameSpeed(void) {
-    g_game_speed_index = (g_game_speed_index + 1) % _countof(kGameSpeedsX2);
+    if (++g_game_speed_x4 > MAX_SPEED_X4) g_game_speed_x4 = MIN_SPEED_X4;
     wchar_t title[32];
-    swprintf_s(title, _countof(title), L"游戏速度：%g×", kGameSpeedsX2[g_game_speed_index] / 2.0);
+    swprintf_s(title, _countof(title), L"游戏速度：%g×", (double)g_game_speed_x4 / NORMAL_SPEED_X4);
     ShowHotkeyFeedback(title);
 }
 

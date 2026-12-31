@@ -1417,7 +1417,7 @@ static void __cdecl CountLogicTick(void) { ++g_test_logic_calls; }
 
 static void TestGameSpeed(void) {
     const uint32_t stopped = 0, running = 1;
-    const int rates[] = {20, 30, 40, 60, 10};
+    const int rates[] = {20, 25, 30, 35, 40, 45, 50, 55, 60, 10, 15};
     g_display_mode = CASTLE_WINDOWED;
     g_dynamic_game_speed = true;
     g_test_keys[VK_CONTROL] = INT16_MIN;
@@ -1442,7 +1442,7 @@ static void TestGameSpeed(void) {
             REQUIRE(RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F9, 0) == 0);
             REQUIRE(RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_F9, 1u << 30) == 0);
         }
-        REQUIRE(g_game_speed_index == DEFAULT_GAME_SPEED_INDEX);
+        REQUIRE(g_game_speed_x4 == NORMAL_SPEED_X4);
     }
     g_original_game_logic_tick = NULL;
     g_test_counter_unavailable = false;
@@ -2743,18 +2743,18 @@ static void TestWindowHotkeys(void) {
     g_test_keys[VK_CONTROL] = 0;
     g_dynamic_game_speed = true;
     REQUIRE(RuntimeWindowProcedure(window, WM_KEYDOWN, VK_F9, 0) == 42);
-    REQUIRE(g_game_speed_index == DEFAULT_GAME_SPEED_INDEX && !g_title_restore_due);
+    REQUIRE(g_game_speed_x4 == NORMAL_SPEED_X4 && !g_title_restore_due);
     REQUIRE(SetWindowTextW(window, L"Updated"));
     ShowEncounterRateFeedback(150);
     g_test_tick += 1000;
     g_test_keys[VK_CONTROL] = INT16_MIN;
     g_dynamic_encounter_rate = true;
     REQUIRE(RuntimeWindowProcedure(window, WM_SYSKEYDOWN, VK_F9, 0) == 0);
-    REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"游戏速度：1.5×") == 0);
+    REQUIRE(GetWindowTextW(window, title, (int)_countof(title)) > 0 && wcscmp(title, L"游戏速度：1.25×") == 0);
     REQUIRE(GetEncounterRate() == 100);
     g_test_keys[VK_CONTROL] = 0;
     g_dynamic_game_speed = g_dynamic_encounter_rate = false;
-    g_game_speed_index = DEFAULT_GAME_SPEED_INDEX;
+    g_game_speed_x4 = NORMAL_SPEED_X4;
     ShowEncounterRateFeedback(200);
     g_test_tick += 500;
     RuntimeWindowProcedure(window, WM_TIMER, HOTKEY_FEEDBACK_TIMER_ID, 0);
