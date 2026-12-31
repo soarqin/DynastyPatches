@@ -37,6 +37,7 @@ Keep each game's launcher and injected runtime under its own directory below `sr
 
 ## File hygiene
 
+- Keep all temporary files inside the repository, including files created by tools. Use `.work/` at the repository root for intermediate files that will not be committed and are not part of a build or release. Set tool-specific temporary paths there when needed.
 - Do not commit build directories, generated binaries, PDB files, IDE metadata, dumps, or local configuration files.
 - Keep temporary reverse-engineering outputs out of the tracked source tree unless they are useful evidence.
 - Use `apply_patch` for source edits where practical.
