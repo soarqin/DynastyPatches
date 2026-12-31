@@ -365,7 +365,10 @@ static void SetFonts(void) {
 }
 
 static void Place(int id, int x, int y, int w, int h) {
-    MoveWindow(Child(id), Px(x), Px(y), Px(x + w) - Px(x), Px(y + h) - Px(y), TRUE);
+    UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    /* Wrapped text must reflow without retaining lines drawn at the old width. */
+    if (id == HINT || id == STATUS) flags |= SWP_NOCOPYBITS;
+    SetWindowPos(Child(id), NULL, Px(x), Px(y), Px(x + w) - Px(x), Px(y + h) - Px(y), flags);
 }
 
 static void Layout(void) {
