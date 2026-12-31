@@ -45,6 +45,15 @@ static int __cdecl TestEncounterInit(int enabled) {
 static uint8_t __fastcall TestPlayDial(void *sprite, void *edx, int frame);
 #undef BATTLE_DIAL_PLAY_FUNCTION_ADDRESS
 #define BATTLE_DIAL_PLAY_FUNCTION_ADDRESS ((uintptr_t)TestPlayDial)
+static int __fastcall TestGaugeTick(void *gauge);
+static int __fastcall TestReadyEffect(void *actor, void *edx, int value);
+static int __fastcall TestQueuePush(void *queue, void *edx, int slot);
+#undef BATTLE_GAUGE_TICK_ADDRESS
+#undef BATTLE_READY_EFFECT_ADDRESS
+#undef BATTLE_QUEUE_PUSH_ADDRESS
+#define BATTLE_GAUGE_TICK_ADDRESS ((uintptr_t)TestGaugeTick)
+#define BATTLE_READY_EFFECT_ADDRESS ((uintptr_t)TestReadyEffect)
+#define BATTLE_QUEUE_PUSH_ADDRESS ((uintptr_t)TestQueuePush)
 #undef BATTLE_FBX_ADDRESS
 #undef BATTLE_CAMERA_ADDRESS
 #undef BATTLE_SPRITE_TARGET_ADDRESS
@@ -3454,6 +3463,71 @@ static void TestBattleSwitch(void) {
     g_original_switch_input = NULL;
 }
 
+static uint8_t battle_state[0xE57C], gauge_actors[4][0xDE4];
+static int gauge_ticks, ready_effects, queued, selected_slot;
+
+static int __fastcall TestGaugeTick(void *gauge) {
+    REQUIRE(gauge == gauge_actors[1] + BATTLE_GAUGE_OFFSET);
+    return ++gauge_ticks == 1 ? 1 : 2;
+}
+
+static int __fastcall TestReadyEffect(void *actor, void *edx, int value) {
+    REQUIRE(actor == gauge_actors[1] && !edx && !value);
+    ++ready_effects;
+    return 1;
+}
+
+static int __fastcall TestQueuePush(void *queue, void *edx, int slot) {
+    REQUIRE(queue == battle_state + BATTLE_READY_QUEUE_OFFSET && !edx && slot == 1);
+    return ++queued;
+}
+
+static uint8_t __fastcall TestDispatch(uint8_t *battle) {
+    if (*(int32_t *)(battle + BATTLE_EFFECT_SLOT_OFFSET) != -1) return 0;
+    REQUIRE(!battle[BATTLE_SAVED_INPUT_OFFSET]);
+    if (queued) *(int32_t *)(battle + BATTLE_INPUT_SLOT_OFFSET) = selected_slot;
+    return 42;
+}
+
+static void TestRealtimeDispatch(void) {
+    original_dispatch = TestDispatch;
+    for (int saved = 0; saved <= 1; ++saved) {
+        for (int i = 0; i < (int)BATTLE_ACTOR_COUNT; ++i) g_test_globals.battle_actors[i] = NULL;
+        for (int i = 0; i < 4; ++i) {
+            g_test_globals.battle_actors[i] = gauge_actors[i];
+            *(int32_t *)(gauge_actors[i] + BATTLE_ACTOR_HP_OFFSET) = i == 2 ? 0 : 10;
+            *(int32_t *)(gauge_actors[i] + BATTLE_GAUGE_PHASE_OFFSET) = i == 3 ? 2006 : 2001;
+        }
+        int32_t *playing = (int32_t *)(battle_state + BATTLE_EFFECT_SLOT_OFFSET);
+        int32_t *backup = (int32_t *)(battle_state + BATTLE_SAVED_SLOT_OFFSET);
+        *playing = 0;
+        *backup = -1;
+        battle_state[BATTLE_SAVED_INPUT_OFFSET] = (uint8_t)saved;
+        gauge_ticks = ready_effects = queued = 0;
+        g_test_globals.battle_running = 0;
+        REQUIRE(!RealtimeDispatch(battle_state) && !gauge_ticks);
+        g_test_globals.battle_running = 1;
+        battle_state[BATTLE_END_OFFSET] = 1;
+        REQUIRE(!RealtimeDispatch(battle_state) && !gauge_ticks);
+        battle_state[BATTLE_END_OFFSET] = 0;
+        selected_slot = 1;
+        REQUIRE(RealtimeDispatch(battle_state) == 42 && gauge_ticks == 1 && !queued);
+        int32_t *queue = (int32_t *)(battle_state + BATTLE_READY_QUEUE_OFFSET);
+        queue[0] = queue[7] = 1;
+        REQUIRE(RealtimeDispatch(battle_state) == 42 && !queued && !ready_effects);
+        REQUIRE(*(int32_t *)(gauge_actors[1] + BATTLE_GAUGE_PHASE_OFFSET) == 2001);
+        queue[7] = 0;
+        REQUIRE(RealtimeDispatch(battle_state) == 42 && queued == 1 && ready_effects == 1);
+        REQUIRE(*playing == 0 && battle_state[BATTLE_SAVED_INPUT_OFFSET] == saved);
+        REQUIRE(*backup == (saved ? 1 : -1));
+        selected_slot = -1;
+        REQUIRE(RealtimeDispatch(battle_state) == 42 && gauge_ticks == 3 && queued == 1);
+        REQUIRE(*playing == 0 && *backup == -1);
+    }
+    for (int i = 0; i < (int)BATTLE_ACTOR_COUNT; ++i) g_test_globals.battle_actors[i] = NULL;
+    original_dispatch = NULL;
+}
+
 static void TestRealtimeBattle(void) {
     uint8_t menu[0x600] = {0}, dial[0x2C] = {0};
     SetTestPointer(menu, BATTLE_DIAL_CONTROL_OFFSET, dial);
@@ -4068,6 +4142,7 @@ int main(void) {
     TestBattleSwitch();
     TestBattleStats();
     TestRealtimeBattle();
+    TestRealtimeDispatch();
     TestBattleItemCommand();
     TestMapLayerSave();
     TestStorySave();

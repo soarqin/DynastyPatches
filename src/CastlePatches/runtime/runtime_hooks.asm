@@ -494,8 +494,13 @@ _GameLogicTickHook:
     popad
     ret
 
-; Static replacements for the save/load menu. Four rows per page.
 section .rdata
+; Only these two writes stop the clock when a spell or item starts.
+global _KeepBattleClock
+_KeepBattleClock:
+    times 7 nop
+
+; Static replacements for the save/load menu. Four rows per page.
 global _SavePageInput, _SavePageButton, _SaveSlotX, _SaveSlotDigits
 _SavePageInput:
     mov ecx, 25

@@ -907,6 +907,80 @@ static uint8_t __fastcall RuntimeBattleMenuUpdate(void *object) {
     return result;
 }
 
+static uint8_t (__fastcall *original_dispatch)(uint8_t *);
+
+/* The normal actor loop is suspended during a spell/item. Only advance
+   waiting gauges here. The caster, cooldowns and the effect stay native. */
+static void AdvanceWaitingGauges(uint8_t *battle, int32_t playing) {
+    typedef int (__fastcall *TickFn)(void *);
+    typedef int (__fastcall *ReadyFn)(void *, void *, int);
+    typedef int (__fastcall *PushFn)(void *, void *, int);
+    uint8_t *const *actors = (uint8_t *const *)BATTLE_ACTOR_TABLE_ADDRESS;
+    int32_t *queue = (int32_t *)(battle + BATTLE_READY_QUEUE_OFFSET);
+    for (int i = 0; i < (int)BATTLE_ACTOR_COUNT; ++i) {
+        uint8_t *actor = actors[i];
+        if (i == playing || !actor || *(int32_t *)(actor + BATTLE_ACTOR_ID_OFFSET) < 0 ||
+            *(int32_t *)(actor + BATTLE_ACTOR_HP_OFFSET) <= 0) continue;
+        int32_t *phase = (int32_t *)(actor + BATTLE_GAUGE_PHASE_OFFSET);
+        if (*phase != 2001 || ((TickFn)BATTLE_GAUGE_TICK_ADDRESS)(actor + BATTLE_GAUGE_OFFSET) != 2)
+            continue;
+        /* sub_424170 silently ignores a full queue. Retry next tick before applying turn effects. */
+        if (queue[7] >= queue[0]) continue;
+        ((ReadyFn)BATTLE_READY_EFFECT_ADDRESS)(actor, NULL, 0);
+        ((PushFn)BATTLE_QUEUE_PUSH_ADDRESS)(queue, NULL, i);
+        *phase = 2002;
+    }
+}
+
+static uint8_t __fastcall RealtimeDispatch(uint8_t *battle) {
+    int32_t *slot = (int32_t *)(battle + BATTLE_EFFECT_SLOT_OFFSET);
+    int32_t playing = *slot;
+    if ((uint32_t)playing >= BATTLE_ACTOR_COUNT || battle[BATTLE_END_OFFSET] ||
+        !*(const uint8_t *)BATTLE_RUNNING_ADDRESS) return original_dispatch(battle);
+
+    AdvanceWaitingGauges(battle, playing);
+    /* Let the original queue open and consume commands. Restore the effect
+       before the caller decides whether it can start the next animation. */
+    uint8_t saved = battle[BATTLE_SAVED_INPUT_OFFSET];
+    battle[BATTLE_SAVED_INPUT_OFFSET] = 0;
+    *slot = -1;
+    uint8_t result = original_dispatch(battle);
+    *slot = playing;
+    if (saved) {
+        *(int32_t *)(battle + BATTLE_SAVED_SLOT_OFFSET) = *(int32_t *)(battle + BATTLE_INPUT_SLOT_OFFSET);
+        battle[BATTLE_SAVED_INPUT_OFFSET] = saved;
+    }
+    return result;
+}
+
+static bool InstallRealtimeDispatch(void) {
+    extern const uint8_t KeepBattleClock[7];
+    static const uint8_t spell[] = {0xA2, 0xDC, 0x96, 0x46, 0};
+    static const uint8_t item[] = {0xC6, 5, 0xDC, 0x96, 0x46, 0, 0};
+    static const PatchSite pauses[] = {
+        {BATTLE_SPELL_PAUSE_ADDRESS, spell, KeepBattleClock, sizeof(spell)},
+        {BATTLE_ITEM_PAUSE_ADDRESS, item, KeepBattleClock, sizeof(item)},
+    };
+    static const uint8_t dispatch[] = {0x81, 0xEC, 0xE4, 0, 0, 0, 0x53, 0x55, 0x56, 0x83, 0xCB, 0xFF};
+    static const uint8_t gate[] = {0x83, 0xBD, 0x24, 0xE2, 0, 0, 0xFF, 0x0F, 0x85, 0x1C, 1, 0, 0};
+    static const uint8_t call[] = {0xE8, 0x1B, 0, 0, 0, 0x83, 0xBD, 0x24, 0xE2, 0, 0, 0xFF, 0x75, 7};
+    static const uint8_t tick[] = {0x80, 0x39, 0, 0x75, 3, 0x33, 0xC0, 0xC3, 0x8A, 0x41, 1};
+    static const uint8_t ready[] = {0x53, 0x55, 0x56, 0x8B, 0xF1, 0x57};
+    static const uint8_t push[] = {0x8B, 0x41, 0x1C, 0x8B, 0x11, 0x3B, 0xC2, 0x7D, 0x2C};
+    if (memcmp((void *)BATTLE_TICK_GATE_ADDRESS, gate, sizeof(gate)) ||
+        memcmp((void *)BATTLE_DISPATCH_CALL_ADDRESS, call, sizeof(call)) ||
+        memcmp((void *)BATTLE_GAUGE_TICK_ADDRESS, tick, sizeof(tick)) ||
+        memcmp((void *)BATTLE_READY_EFFECT_ADDRESS, ready, sizeof(ready)) ||
+        memcmp((void *)BATTLE_QUEUE_PUSH_ADDRESS, push, sizeof(push))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    return ValidateBytePatches(pauses, ARRAYSIZE(pauses)) &&
+           InstallGameHook(BATTLE_DISPATCH_ADDRESS, dispatch, sizeof(dispatch),
+                           HOOK_ADDRESS(RealtimeDispatch), (LPVOID *)&original_dispatch) &&
+           ApplyBytePatches(pauses, ARRAYSIZE(pauses));
+}
+
 static bool InstallBattleMenuHooks(bool mod300) {
     static const uint8_t update[] = {
         0x83, 0xEC, 0x18, 0x53, 0x55, 0x56, 0x57, 0x83, 0xCF, 0xFF, 0x8B, 0xF1,
@@ -951,6 +1025,7 @@ static bool InstallBattleMenuHooks(bool mod300) {
         return false;
     }
     g_attack_pauses = mod300;
+    if (g_full_realtime_battle && !InstallRealtimeDispatch()) return false;
     return InstallGameHooks(hooks, ARRAYSIZE(hooks));
 }
 
