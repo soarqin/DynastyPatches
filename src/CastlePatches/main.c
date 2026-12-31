@@ -24,7 +24,7 @@ enum {
     ID_GROWTH, ID_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE, ID_GAME_SPEED,
     ID_FULL_REALTIME_BATTLE, ID_NO_LEVEL_SKILLS, ID_NO_LEVEL_REFILL, ID_NO_BATTLE_REVIVE,
     ID_COMMAND_MEMORY, ID_SKIP_USE_CONFIRM, ID_BATCH_REFINE,
-    ID_DISPLAY_MODE, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN, ID_BATTLE_STATUS_ICONS, ID_SHADER
+    ID_DISPLAY_MODE, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN, ID_BATTLE_STATUS_ICONS, ID_BATTLE_WEAK_POSE, ID_SHADER
 };
 
 static const LauncherPage pages[] = {
@@ -86,6 +86,8 @@ static LauncherOption settings[] = {
     [ID_WIDESCREEN] = {DISPLAY, L"宽屏地图", L"Display", L"Widescreen", .runtime_ini = true},
     [ID_BATTLE_STATUS_ICONS] = {DISPLAY, L"常驻显示战斗状态图标（我方和已查看的敌方）",
                                 L"Patches", L"BattleStatusIcons", 0, .runtime_ini = true},
+    [ID_BATTLE_WEAK_POSE] = {DISPLAY, L"战斗中显示虚弱姿态（仅原版，气血 ≤ 1/8）",
+                             L"Patches", L"BattleWeakPose", 0, .runtime_ini = true},
     [ID_SHADER] = {.page = DISPLAY, .label = L"GLSL 着色器", .shader_picker = true},
 };
 

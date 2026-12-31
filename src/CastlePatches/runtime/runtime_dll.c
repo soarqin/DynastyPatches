@@ -2658,6 +2658,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
         g_min_mod_growth = growth == ROLL_MINIMUM;
         if ((growth == ROLL_MAXIMUM || g_min_mod_growth) && !InstallModGrowth()) return 251;
     } else {
+        if (LoadIniBool(ini, L"Patches", L"BattleWeakPose", false) && !InstallBattleWeakPose()) return 228;
         if (LoadIniBool(ini, L"Patches", L"BattleSpeedFix", false) && !InstallBattleSpeedFix()) return 249;
         if (LoadIniBool(ini, L"Patches", L"SummonProficiency", false) && !InstallSummonProficiency()) return 252;
         if (LoadIniBool(ini, L"Patches", L"SummonHeal", false) && !InstallSummonHeal()) return 253;

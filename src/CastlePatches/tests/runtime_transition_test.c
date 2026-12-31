@@ -102,6 +102,9 @@ static const void *__cdecl TestPlayerLookup(void) { return g_test_globals.player
 #define DIALOG_PORTRAIT_FRAME_ADDRESS ((uintptr_t)&g_test_globals.portrait_frame)
 
 static int32_t *g_test_party[8];
+static uint8_t __fastcall TestSetPose(void *actor, void *edx, int pose, int a, int b);
+#undef BATTLE_ACTOR_POSE_ADDRESS
+#define BATTLE_ACTOR_POSE_ADDRESS ((uintptr_t)TestSetPose)
 int TestSwitchInput(const void *menu, int click);
 void TestSwitchCommand(void);
 #undef BATTLE_SWITCH_COMMAND_ADDRESS
@@ -181,6 +184,7 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 #define DllMain CastleTestDllMain
 #include "../runtime/runtime_dll.c"
 #include "../runtime/battle_icons.c"
+#include "../runtime/battle_weak_pose.c"
 #include "../runtime/batch_refine.c"
 #include "../runtime/battle_skills.c"
 #include "../runtime/menu_input.c"
@@ -1490,6 +1494,54 @@ static void CheckPanel(uint8_t *panel, uintptr_t vtable, int x, int expected) {
     *(int32_t *)(panel + UI_OBJECT_X_OFFSET) = x;
     REQUIRE(RuntimeUiObjectDraw(panel, NULL) == 42);
     REQUIRE(g_drawn_panel_x == expected && *(int32_t *)(panel + UI_OBJECT_X_OFFSET) == x);
+}
+
+static unsigned pose_changes;
+static int __fastcall TestActorUpdate(void *actor) {
+    (void)actor;
+    return 42;
+}
+
+static uint8_t __fastcall TestSetPose(void *actor, void *edx, int pose, int a, int b) {
+    (void)edx;
+    REQUIRE(pose == 103 && !a && !b);
+    ++pose_changes;
+    const char *name = IdlePoseName(actor);
+    sprintf_s((char *)actor + 0xBA8, 64, "FIGHT\\%.3s\\%s.SF2", name, name);
+    return 1;
+}
+
+static void TestBattleWeakPose(void) {
+    int32_t data[0xDE4 / 4] = {0};
+    uint8_t *actor = (uint8_t *)data;
+    int32_t *role = data + 0x84C / 4;
+    memcpy(actor + 0xAD4, "STN0080", 8);
+    memcpy(actor + 0xAE8, "WEK0080", 8);
+    memcpy(actor + 0xBA8, "FIGHT\\stn\\STN0080.SF2", sizeof("FIGHT\\stn\\STN0080.SF2"));
+    update_actor = TestActorUpdate;
+    role[0] = 8;
+    role[11] = 803;
+    role[12] = 100;
+    data[0xCEC / 4] = 103;
+    REQUIRE(UpdateBattlePose(actor) == 42 && !pose_changes);
+    weak_archive_loaded = true;
+    data[0xCEC / 4] = 104;
+    REQUIRE(UpdateBattlePose(actor) == 42 && !pose_changes);
+    data[0xCEC / 4] = 103;
+    role[0] = 9;
+    REQUIRE(UpdateBattlePose(actor) == 42 && !pose_changes);
+    role[0] = 8;
+    role[12] = 0;
+    REQUIRE(UpdateBattlePose(actor) == 42 && !pose_changes);
+    role[12] = 100;
+    REQUIRE(UpdateBattlePose(actor) == 42 && pose_changes == 1);
+    REQUIRE(!strcmp((char *)actor + 0xBA8, "FIGHT\\WEK\\WEK0080.SF2"));
+    REQUIRE(UpdateBattlePose(actor) == 42 && pose_changes == 1);
+    role[12] = 101;
+    REQUIRE(UpdateBattlePose(actor) == 42 && pose_changes == 2);
+    REQUIRE(!strcmp((char *)actor + 0xBA8, "FIGHT\\STN\\STN0080.SF2"));
+    weak_archive_loaded = false;
+    update_actor = NULL;
 }
 
 static void TestBattleIcons(uint8_t *menu) {
@@ -4247,6 +4299,7 @@ int main(void) {
     TestBattleSkills();
     TestBattleSwitch();
     TestBattleStats();
+    TestBattleWeakPose();
     TestRealtimeBattle();
     TestRealtimeDispatch();
     TestMenuInput();

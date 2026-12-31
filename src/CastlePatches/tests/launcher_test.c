@@ -320,6 +320,9 @@ int main(void) {
     const LauncherOption *icons = &settings[ID_BATTLE_STATUS_ICONS];
     CHECK(icons->page == DISPLAY && !icons->value && icons->runtime_ini && !icons->depends_on);
     CHECK(!wcscmp(icons->section, L"Patches") && !wcscmp(icons->key, L"BattleStatusIcons"));
+    const LauncherOption *weak = &settings[ID_BATTLE_WEAK_POSE];
+    CHECK(weak->page == DISPLAY && !weak->value && weak->runtime_ini && !weak->depends_on);
+    CHECK(!wcscmp(weak->section, L"Patches") && !wcscmp(weak->key, L"BattleWeakPose"));
     const LauncherOption *save = &settings[ID_EXTENDED_SAVE];
     CHECK(save->page == BASIC && !save->value && save->runtime_ini && !save->depends_on);
     CHECK(!wcscmp(save->section, L"Patches") && !wcscmp(save->key, L"ExtendedSave"));

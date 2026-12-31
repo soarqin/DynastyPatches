@@ -20,6 +20,7 @@ configure_file(../CastlePatchesVersion.rc.in CastleRuntimeVersion.rc @ONLY)
 add_library(CastleRuntime SHARED
     runtime_dll.c
     battle_icons.c
+    battle_weak_pose.c
     batch_refine.c
     battle_skills.c
     menu_input.c
