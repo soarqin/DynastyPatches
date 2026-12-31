@@ -222,12 +222,6 @@ static void __cdecl StartStoryEvent(uint32_t event) {
     }
 }
 
-static bool CallsStartEvent(uintptr_t call) {
-    int32_t relative;
-    memcpy(&relative, (const void *)(call + 1), sizeof(relative));
-    return *(const uint8_t *)call == 0xE8 && call + 5 + (uintptr_t)relative == SCRIPT_START_FUNCTION_ADDRESS;
-}
-
 bool InstallExtendedSave(bool autosave) {
     static const uint8_t input[] = {0x8B, 0x8A, 0xC2, 3, 0, 0};
     static const uint8_t button[] = {0x8B, 0x91, 0xC2, 3, 0, 0};
@@ -260,7 +254,7 @@ bool InstallExtendedSave(bool autosave) {
         return false;
     }
     for (size_t i = 0; i < ARRAYSIZE(load_calls); ++i) {
-        if (!CallsStartEvent(load_calls[i].call)) {
+        if (!CallsFunction(load_calls[i].call, SCRIPT_START_FUNCTION_ADDRESS)) {
             SetLastError(ERROR_REVISION_MISMATCH);
             return false;
         }

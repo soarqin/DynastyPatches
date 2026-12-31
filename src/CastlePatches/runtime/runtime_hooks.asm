@@ -86,6 +86,14 @@ global _BattleDamageTextHook
 
 section .text
 
+; The native button reader takes ECX. Pass its caller's list in EDX
+; while keeping the original return address for dispatch.
+global _ListButtonHook
+extern @ReadListButton@8
+_ListButtonHook:
+    mov edx, esi
+    jmp @ReadListButton@8
+
 ; At 40FC68 ESI is the refinement menu and ECX is its visible prompt.
 ; A completed batch rejoins at the single movie and list refresh.
 global _RefineAnswerHook
@@ -483,11 +491,13 @@ _FramePacingTimerSetupHook:
     popad
     jmp [_g_original_timer_setup]
 
+extern _BeginMenuInput
 _GameLogicTickHook:
     pushad
     call _ShouldRunGameLogic
     test eax, eax
     jz .game_logic_tick_skip
+    call _BeginMenuInput
     popad
     jmp [_g_original_game_logic_tick]
 .game_logic_tick_skip:
@@ -499,6 +509,12 @@ section .rdata
 global _KeepBattleClock
 _KeepBattleClock:
     times 7 nop
+
+; A skipped prompt stays invisible. Poll its one-shot answer instead.
+global _UseAnswerReady
+_UseAnswerReady:
+    cmp dword [ecx+0x590], byte -1
+    nop
 
 ; Static replacements for the save/load menu. Four rows per page.
 global _SavePageInput, _SavePageButton, _SaveSlotX, _SaveSlotDigits

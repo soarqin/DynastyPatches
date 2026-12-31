@@ -183,6 +183,7 @@ static BOOL WINAPI TestPerformanceFrequency(LARGE_INTEGER *frequency) {
 #include "../runtime/battle_icons.c"
 #include "../runtime/batch_refine.c"
 #include "../runtime/battle_skills.c"
+#include "../runtime/menu_input.c"
 #include "../runtime/original_fixes.c"
 
 static struct {
@@ -1395,6 +1396,7 @@ static void TestCursorOutputSize(void) {
 }
 
 static void TestLogicPacing(void) {
+    g_frame_pacing = true;
     const uint32_t stopped = 0, running = 1;
     const int render_periods[] = {20, 25, 40, 60};
     for (size_t i = 0; i < _countof(render_periods); ++i) {
@@ -1425,6 +1427,7 @@ static int g_test_logic_calls;
 static void __cdecl CountLogicTick(void) { ++g_test_logic_calls; }
 
 static void TestGameSpeed(void) {
+    g_frame_pacing = true;
     const uint32_t stopped = 0, running = 1;
     const int rates[] = {20, 25, 30, 35, 40, 45, 50, 55, 60, 10, 15};
     g_display_mode = CASTLE_WINDOWED;
@@ -1454,6 +1457,7 @@ static void TestGameSpeed(void) {
         REQUIRE(g_game_speed_x4 == NORMAL_SPEED_X4);
     }
     g_original_game_logic_tick = NULL;
+    g_frame_pacing = false;
     g_test_counter_unavailable = false;
     g_dynamic_game_speed = false;
     g_test_keys[VK_CONTROL] = 0;
@@ -3591,6 +3595,93 @@ static void TestRealtimeBattle(void) {
     g_full_realtime_battle = false;
 }
 
+static int __fastcall OrdinaryPrompt(void *prompt) {
+    (void)prompt;
+    return 17;
+}
+
+static void TestMenuInput(void) {
+    uint8_t menu[0x800] = {0}, tabs[0x590] = {0}, second[0x580] = {0};
+    int32_t first_button, second_button;
+    SetTestPointer(tabs, 0x57C, &first_button);
+    SetTestPointer(tabs, 0x580, &second_button);
+    SetTestPointer(menu, 0x5E4, tabs);
+    RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_TAB, 0);
+    BeginMenuInput();
+    REQUIRE(!ListShortcut(menu, &second_button, BATTLE_SKILL_TAB_INPUT));
+    SetTestPointer(menu, 0x780, tabs);
+    REQUIRE(!ListShortcut(menu, &first_button, BATTLE_SKILL_TAB_INPUT));
+    REQUIRE(ApplyMenuShortcut(BATTLE_SKILL_TAB_INPUT, &second_button, menu, 0) == 2);
+    REQUIRE(ApplyMenuShortcut(BATTLE_SKILL_TAB_INPUT, &second_button, menu, 0) == 0);
+    QueueMenuKey(VK_TAB);
+    BeginMenuInput();
+    *(uint32_t *)(tabs + 0x584) = 1;
+    REQUIRE(ListShortcut(menu, &first_button, FIELD_SKILL_TAB_INPUT));
+    REQUIRE(!ListShortcut(menu, &second_button, FIELD_SKILL_TAB_INPUT));
+    REQUIRE(ApplyMenuShortcut(FIELD_SKILL_TAB_INPUT, &first_button, menu, 1) == 1 && !menu_key);
+    RuntimeWindowProcedure(NULL, WM_KEYDOWN, VK_TAB, 1u << 30);
+    BeginMenuInput();
+    REQUIRE(!menu_key);
+    RuntimeWindowProcedure(NULL, WM_KEYDOWN, 'X', 0);
+    RuntimeWindowProcedure(NULL, WM_KILLFOCUS, 0, 0);
+    BeginMenuInput();
+    REQUIRE(!menu_key);
+
+    for (size_t i = 0; i < ARRAYSIZE(lists); ++i) {
+        const PageButtons *list = &lists[i];
+        memset(menu, 0, sizeof(menu));
+        if (list->prev == CRAFT_FIRST_PREV || list->prev == CRAFT_SECOND_PREV)
+            REQUIRE(!ActiveList(list, menu));
+        SetTestPointer(menu, REFINE_SECOND_LIST_OFFSET, second);
+        second[UI_OBJECT_VISIBLE_OFFSET] = list->prev == CRAFT_SECOND_PREV;
+        g_test_screen_cursor.x = list->prev == SHOP_SELL_PREV ? 500 : 50;
+        int step = list->count ? 1 : 4;
+        int count = list->count ? 3 : 25;
+        extended_slots = true;
+        if (list->count) *(int32_t *)(menu + list->count) = count;
+        int32_t *page = (int32_t *)(menu + list->page);
+        for (int direction = -1; direction <= 1; direction += 2) {
+            for (int start = 0; start < count; ++start) {
+                *page = start * step;
+                QueueMenuKey(direction < 0 ? 'Z' : 'X');
+                BeginMenuInput();
+                /* Disabled edge arrows may never be queried. */
+                if (start && ApplyMenuShortcut(list->prev, NULL, menu, 0) == 2) *page -= step;
+                if (*page + step < count * step && ApplyMenuShortcut(list->next, NULL, menu, 0) == 2) *page += step;
+                REQUIRE(*page == ((start + count + direction) % count) * step);
+                REQUIRE(!menu_key);
+            }
+        }
+        if (list->count) {
+            *(int32_t *)(menu + list->count) = 1;
+            *page = 0;
+            QueueMenuKey('X');
+            BeginMenuInput();
+            REQUIRE(!ListShortcut(menu, NULL, list->next) && !ListShortcut(menu, NULL, list->prev));
+            BeginMenuInput();
+            REQUIRE(!menu_key);
+        }
+    }
+    extended_slots = false;
+    const int32_t slots = 4;
+    uint8_t data[0x3C6] = {0};
+    memcpy(data + 0x3C2, &slots, sizeof(slots));
+    const int32_t *info[] = {NULL, (int32_t *)data};
+    test_misc_info = info;
+    REQUIRE(SavePageCount() == 4);
+    test_misc_info = NULL;
+    QueueMenuKey(0);
+    original_prompt = OrdinaryPrompt;
+    for (size_t i = 0; i < ARRAYSIZE(use_prompts); ++i) {
+        *(int32_t *)(menu + 0x590) = -1;
+        REQUIRE(OpenPrompt(menu, use_prompts[i]) == 1);
+        REQUIRE(*(int32_t *)(menu + 0x590) == 1 && !menu[UI_OBJECT_VISIBLE_OFFSET]);
+    }
+    *(int32_t *)(menu + 0x590) = -1;
+    REQUIRE(OpenPrompt(menu, 0) == 17 && *(int32_t *)(menu + 0x590) == -1);
+    original_prompt = NULL;
+}
+
 static void TestBattleItemCommand(void) {
     uint8_t menu[0x600] = {0};
     int32_t items[0x630 / 4] = {0}, command[57] = {0};
@@ -4143,6 +4234,7 @@ int main(void) {
     TestBattleStats();
     TestRealtimeBattle();
     TestRealtimeDispatch();
+    TestMenuInput();
     TestBattleItemCommand();
     TestMapLayerSave();
     TestStorySave();

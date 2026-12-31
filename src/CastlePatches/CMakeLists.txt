@@ -41,6 +41,7 @@ dynasty_add_x86_runtime(CastleRuntime CastleRuntime.dll runtime_x86 RUNTIME_X86_
     runtime/battle_icons.c
     runtime/batch_refine.c
     runtime/battle_skills.c
+    runtime/menu_input.c
     runtime/extended_save.c
     runtime/original_fixes.c
     runtime/runtime_patch.h

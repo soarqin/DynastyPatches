@@ -426,8 +426,12 @@ static int PollUiClick(uintptr_t caller, void *button) {
     return result;
 }
 
-static int __fastcall RuntimeUiClick(void *button) {
-    return PollUiClick((uintptr_t)_ReturnAddress(), button);
+void ListButtonHook(void);
+int __fastcall ReadListButton(void *button, uint8_t *menu) {
+    uintptr_t caller = (uintptr_t)_ReturnAddress();
+    int click = (g_widescreen || g_display_mode != CASTLE_WINDOWED)
+                    ? PollUiClick(caller, button) : g_original_ui_click(button);
+    return ApplyMenuShortcut(caller - 5, button, menu, click);
 }
 
 /* Keep the input manager and target grid in original battlefield coordinates.
@@ -690,6 +694,12 @@ static bool ApplyCodePatch(uintptr_t address,
         return false;
     }
     return WriteCode(address, replacement, length);
+}
+
+bool CallsFunction(uintptr_t call, uintptr_t function) {
+    int32_t relative;
+    memcpy(&relative, (const void *)(call + 1), sizeof(relative));
+    return *(const uint8_t *)call == 0xE8 && call + 5 + (uintptr_t)relative == function;
 }
 
 bool ValidateBytePatches(const PatchSite *patches, size_t count) {
@@ -1041,7 +1051,7 @@ static bool InstallShutdownHook(void) {
                            HOOK_ADDRESS(ShutdownScenePopHook), &g_original_shutdown_scene_pop);
 }
 
-static bool InstallFramePacingHooks(void) {
+static bool InstallGameTickHooks(void) {
     static const uint8_t timer_expected[] = {
         0x83, 0xEC, 0x08, 0x53, 0x56, 0x8B, 0xF1, 0x33,
     };
@@ -1049,10 +1059,10 @@ static bool InstallFramePacingHooks(void) {
         0x8B, 0x15, 0xD4, 0x40, 0x8C, 0x00, 0x56, 0x33,
     };
     const CastleHook hooks[] = {
-        CASTLE_HOOK(TIMER_SETUP_HOOK_ADDRESS, timer_expected, FramePacingTimerSetupHook, &g_original_timer_setup),
         CASTLE_HOOK(LOGIC_OBJECT_RESET_HOOK_ADDRESS, logic_expected, GameLogicTickHook, &g_original_game_logic_tick),
+        CASTLE_HOOK(TIMER_SETUP_HOOK_ADDRESS, timer_expected, FramePacingTimerSetupHook, &g_original_timer_setup),
     };
-    return InstallGameHooks(hooks, ARRAYSIZE(hooks));
+    return InstallGameHooks(hooks, g_frame_pacing ? ARRAYSIZE(hooks) : 1);
 }
 
 void PrepareFrameTimer(const uint32_t *timer) {
@@ -1084,6 +1094,7 @@ void PrepareFrameTimer(const uint32_t *timer) {
 }
 
 int ShouldRunGameLogic(void) {
+    if (!g_frame_pacing) return 1;
     LARGE_INTEGER now;
     uint32_t divisor = *(const uint32_t *)TIMER_PRESENT_DIVISOR_ADDRESS;
     int64_t elapsed = g_render_timer_ticks * divisor;
@@ -2168,10 +2179,10 @@ static bool InstallWindowedHooks(void) {
                              (LPVOID *)&g_original_ui_sprite_blit)));
 }
 
-static bool InstallSettlementClickHook(void) {
+static bool InstallUiClickHook(void) {
     static const uint8_t loot[] = {0xE8, 0xE2, 0xEF, 0x01, 0x00};
     static const uint8_t level_up[] = {0xE8, 0xFC, 0xE3, 0x01, 0x00};
-    static const uint8_t click[] = {0x56, 0x8B, 0xF1, 0x57, 0x33, 0xFF};
+    static const uint8_t click[] = {0x56, 0x8B, 0xF1, 0x57, 0x33, 0xFF, 0x8A, 0x46, 0x45};
     static const uint8_t previous_keys[] = {0x8B, 0x4E, UI_BUTTON_PREVIOUS_KEYS_OFFSET};
     if (memcmp((const void *)LOOT_CLICK_CALL_ADDRESS, loot, sizeof(loot)) != 0 ||
         memcmp((const void *)LEVEL_UP_CLICK_CALL_ADDRESS, level_up, sizeof(level_up)) != 0 ||
@@ -2180,7 +2191,7 @@ static bool InstallSettlementClickHook(void) {
         return false;
     }
     return InstallGameHook(UI_CLICK_FUNCTION_ADDRESS, click, sizeof(click),
-                           HOOK_ADDRESS(RuntimeUiClick), (LPVOID *)&g_original_ui_click);
+                           HOOK_ADDRESS(ListButtonHook), (LPVOID *)&g_original_ui_click);
 }
 
 static bool InstallDisplayHooks(void) {
@@ -2209,7 +2220,6 @@ static bool InstallDisplayHooks(void) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
-    if ((g_widescreen || g_display_mode != CASTLE_WINDOWED) && !InstallSettlementClickHook()) return false;
     if ((g_widescreen || (g_display_mode != CASTLE_FULLSCREEN && !g_cursor_lock)) &&
         !InstallGameHook(MAP_SPRITE_DRAW_FUNCTION_ADDRESS, map_sprite_draw_expected,
                          sizeof(map_sprite_draw_expected), HOOK_ADDRESS(RuntimeMapSpriteDraw),
@@ -2516,6 +2526,11 @@ static LRESULT CALLBACK RuntimeWindowProcedure(HWND window,
         return 0;
     }
 
+    if (message == WM_KILLFOCUS || (message == WM_ACTIVATEAPP && !w_param)) QueueMenuKey(0);
+    if (message == WM_KEYDOWN && !(l_param & (1u << 30)) &&
+        (w_param == VK_TAB || w_param == 'Z' || w_param == 'X') &&
+        GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0)
+        QueueMenuKey((UINT)w_param);
     if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && GetKeyState(VK_CONTROL) < 0) {
         bool repeat = (l_param & (1u << 30)) != 0;
         if (g_dynamic_game_speed && w_param == VK_F9) {
@@ -2609,10 +2624,14 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     g_full_realtime_battle = LoadIniBool(ini, L"Patches", L"FullRealtimeBattle", false);
     if (LoadIniBool(ini, L"Patches", L"BattleStatusIcons", false) && !InitBattleIcons(mod300)) return 229;
     if (!InstallBattleMenuHooks(mod300) || !InstallUiObjectDrawHook()) return 238;
-    if (!InstallBattleSkills(mod300)) return 236;
+    if (LoadIniBool(ini, L"Patches", L"BattleCommandMemory", true) && !InstallBattleSkills(mod300)) return 236;
     if (LoadIniBool(ini, L"Patches", L"BatchRefine", false) && !InstallBatchRefine()) return 230;
     UINT save_mode = *ini ? GetPrivateProfileIntW(L"Patches", L"ExtendedSave", 0, ini) : 0;
-    if ((save_mode == 1 || save_mode == 2) && !InstallExtendedSave(save_mode == 2)) return 235;
+    bool extended_save = save_mode == 1 || save_mode == 2;
+    if (extended_save && !InstallExtendedSave(save_mode == 2)) return 235;
+    /* Both mod versions already have 25 pages with ExtendedSave off. */
+    if (!InstallUiClickHook() ||
+        !InstallMenuInput(mod300 || extended_save, LoadIniBool(ini, L"Patches", L"SkipUseConfirm", false))) return 234;
     bool original_fixes = LoadIniBool(ini, L"Patches", L"OriginalFixes", true);
     if (!InstallBattleStatus(mod300, original_fixes)) return 237;
     if (original_fixes && !InstallOriginalFixes(mod300)) return 248;
@@ -2628,7 +2647,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
         if (LoadIniBool(ini, L"Patches", L"SummonHeal", false) && !InstallSummonHeal()) return 253;
     }
     if (!InstallShutdownHook()) return 247;
-    if (g_frame_pacing && !InstallFramePacingHooks()) return 246;
+    if (!InstallGameTickHooks()) return 246;
     DWORD settlement_result = InstallSettlementHooks(mod300);
     if (settlement_result != 1) return settlement_result;
     if (g_dynamic_encounter_rate) {

@@ -19,7 +19,11 @@ typedef struct {
 
 static const uint8_t kMapSaveFileEntry[] = {0x6A, 0xFF, 0x64, 0xA1, 0, 0, 0, 0, 0x68, 0xB9, 0xF3, 0x45, 0};
 static const uint8_t kInventoryDebitEntry[] = {0x51, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x18, 0x8B, 0xF1, 0x57};
+static const uint8_t kConfirmResultEntry[] = {
+    0x8B, 0x81, 0x90, 5, 0, 0, 0xC7, 0x81, 0x90, 5, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF
+};
 
+bool CallsFunction(uintptr_t call, uintptr_t function);
 bool ValidateBytePatches(const PatchSite *patches, size_t count);
 bool ApplyBytePatches(const PatchSite *patches, size_t count);
 
@@ -73,6 +77,10 @@ void DrawBattleIcons(const uint8_t *panel, bool wide);
 bool InstallBattleSkills(bool mod300);
 bool InstallBatchRefine(void);
 void DrawRefineQuantity(const void *object);
+bool InstallMenuInput(bool extended_save, bool skip_confirm);
+void QueueMenuKey(UINT key);
+void BeginMenuInput(void);
+int ApplyMenuShortcut(uintptr_t call, void *button, uint8_t *menu, int click);
 bool InstallExtendedSave(bool autosave);
 bool InstallOriginalFixes(bool mod300);
 bool InstallBattleSpeedFix(void);

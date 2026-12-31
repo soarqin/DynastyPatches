@@ -22,6 +22,7 @@ add_library(CastleRuntime SHARED
     battle_icons.c
     batch_refine.c
     battle_skills.c
+    menu_input.c
     extended_save.c
     original_fixes.c
     display_mode.c

@@ -252,7 +252,6 @@ void DrawRefineQuantity(const void *object) {
 
 bool InstallBatchRefine(void) {
     static const uint8_t query[] = {0xE8, 0x13, 0x7C, 1, 0, 0x83, 0xF8, 1, 0x0F, 0x85, 0x97, 6, 0, 0};
-    static const uint8_t answer[] = {0x8B, 0x81, 0x90, 5, 0, 0, 0xC7, 0x81, 0x90, 5, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF};
     static const uint8_t movie[] = {0xA1, 0x90, 0xF3, 0x46, 0, 0x85, 0xC0};
     static const uint8_t init[] = {0x8B, 0xC1, 0x56, 0x33, 0xC9, 0xBE, 0x10, 0, 0, 0};
     static const uint8_t load[] = {0x6A, 0xFF, 0x68, 0x7B, 0xF6, 0x45, 0};
@@ -260,7 +259,7 @@ bool InstallBatchRefine(void) {
     static const uint8_t draw[] = {0x56, 0x8B, 0xF1, 0x8A, 0x46, 8, 0x84, 0xC0, 0x74, 0x52};
     static const uint8_t add[] = {0x53, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x10, 0x85, 0xFF};
     if (((const uintptr_t *)REFINE_PROMPT_VTABLE)[1] != UI_OBJECT_DRAW_FUNCTION_ADDRESS ||
-        memcmp((void *)CONFIRM_RESULT_ADDRESS, answer, sizeof(answer)) ||
+        memcmp((void *)CONFIRM_RESULT_ADDRESS, kConfirmResultEntry, sizeof(kConfirmResultEntry)) ||
         memcmp((void *)REFINE_ANIMATION_ADDRESS, movie, sizeof(movie)) ||
         memcmp((void *)UI_SPRITE_INIT_ADDRESS, init, sizeof(init)) ||
         memcmp((void *)UI_SPRITE_LOAD_ADDRESS, load, sizeof(load)) ||

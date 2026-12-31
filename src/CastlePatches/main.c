@@ -23,14 +23,14 @@ enum {
     ID_SUMMON_PROFICIENCY, ID_SUMMON_HEAL,
     ID_GROWTH, ID_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE, ID_GAME_SPEED,
     ID_FULL_REALTIME_BATTLE, ID_NO_LEVEL_SKILLS, ID_NO_LEVEL_REFILL, ID_NO_BATTLE_REVIVE,
-    ID_BATCH_REFINE,
+    ID_COMMAND_MEMORY, ID_SKIP_USE_CONFIRM, ID_BATCH_REFINE,
     ID_DISPLAY_MODE, ID_SCALE, ID_CURSOR_LOCK, ID_WIDESCREEN, ID_BATTLE_STATUS_ICONS, ID_SHADER
 };
 
 static const LauncherPage pages[] = {
     {L"基础补丁", L"补丁只影响本次游戏。「300 块」MOD 自带的修复始终保留。\r\n开启自动存档后，剧情战斗前会直接覆盖第 100 个存档位。"},
     {L"功能性补丁", L"动态遇敌率热键\r\nCtrl+F10 恢复 100%\r\nCtrl+F11 降低\r\nCtrl+F12 提高"},
-    {L"操作设置", L"批量炼化每次从 1 份开始。按住左右箭头可连续调整数量。"},
+    {L"操作设置", L"绝学列表按 Tab 切换咒法和绝技。\r\n按 Z 翻到上一页，按 X 翻到下一页，首尾循环。"},
     {L"画面设置", L"窗口化全屏使用屏幕分辨率，画面等比居中，空白处补黑边。"},
 };
 
@@ -74,6 +74,8 @@ static LauncherOption settings[] = {
     [ID_NO_LEVEL_SKILLS] = {RULES, L"不按最高等级习得绝学", L"Patches", L"NoLevelSkills"},
     [ID_NO_LEVEL_REFILL] = {RULES, L"升级后不回复命和气", L"Patches", L"NoLevelRefill"},
     [ID_NO_BATTLE_REVIVE] = {RULES, L"战后不复活死亡队员", L"Patches", L"NoBattleRevive"},
+    [ID_COMMAND_MEMORY] = {CONTROLS, L"战斗指令记忆优化（分角色记忆和置顶）", L"Patches", L"BattleCommandMemory", 1, .runtime_ini = true},
+    [ID_SKIP_USE_CONFIRM] = {CONTROLS, L"使用绝学和用器不需要确认", L"Patches", L"SkipUseConfirm", .runtime_ini = true},
     [ID_BATCH_REFINE] = {CONTROLS, L"批量炼化", L"Patches", L"BatchRefine", 0, .runtime_ini = true},
     [ID_DISPLAY_MODE] = {DISPLAY, L"显示模式", L"Display", L"Windowed", CASTLE_FULLSCREEN, &display_range,
                          .runtime_ini = true},

@@ -272,6 +272,7 @@ static void CheckRollOptions(void) {
 }
 
 static void CheckSettlementOptions(void) {
+    CHECK(!wcscmp(settings[ID_NO_LEVEL_SKILLS].label, L"不按最高等级习得绝学"));
     const int ids[] = {ID_NO_LEVEL_SKILLS, ID_NO_LEVEL_REFILL, ID_NO_BATTLE_REVIVE};
     const wchar_t *keys[] = {L"NoLevelSkills", L"NoLevelRefill", L"NoBattleRevive"};
     for (unsigned i = 0; i < _countof(ids); ++i) {
@@ -308,6 +309,11 @@ int main(void) {
     for (size_t i = 0; i < _countof(settings); ++i) settings[i].value = settings[i].default_value;
     /* Fresh installs and Reset must load the runtime without any balance opt-ins. */
     CHECK(settings[ID_ORIGINAL_FIXES].value == 1);
+    const LauncherOption *memory = &settings[ID_COMMAND_MEMORY], *skip = &settings[ID_SKIP_USE_CONFIRM];
+    CHECK(memory->page == CONTROLS && memory->value == 1 && memory->runtime_ini && !memory->depends_on);
+    CHECK(!wcscmp(memory->key, L"BattleCommandMemory") && !wcscmp(memory->section, L"Patches"));
+    CHECK(skip->page == CONTROLS && !skip->value && skip->runtime_ini && !skip->depends_on);
+    CHECK(!wcscmp(skip->key, L"SkipUseConfirm") && !wcscmp(skip->section, L"Patches"));
     const LauncherOption *refine = &settings[ID_BATCH_REFINE];
     CHECK(refine->page == CONTROLS && !refine->value && refine->runtime_ini && !refine->depends_on);
     CHECK(!wcscmp(refine->section, L"Patches") && !wcscmp(refine->key, L"BatchRefine"));
