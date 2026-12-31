@@ -3,6 +3,7 @@
 #include <string.h>
 
 enum { REFINE_ROWS = 9, BAG_SLOTS = 500, ARROW_X = 16, ARROW_RIGHT = 108, ARROW_Y = -11 };
+enum { REFINE_LESS = -1, REFINE_MORE = 1, REFINE_NUMBER = 2, REFINE_DOUBLE_CLICK_FRAMES = 20 };
 
 typedef struct {
     int32_t counts[BAG_SLOTS], ids[BAG_SLOTS], used;
@@ -21,7 +22,7 @@ typedef struct {
     const uint8_t *prompt;
     Recipe recipe;
     int quantity, held, ticks;
-    bool down;
+    int buttons, last_click, click_frames;
     uint32_t arrows[0x364 / 4];
     void *digits;
 } RefineSelector;
@@ -79,26 +80,43 @@ static bool CanRefine(const Recipe *selected, const Recipe *current, int count, 
     return room;
 }
 
-static void RefineInput(RefineSelector *s, int direction, bool down) {
-    bool pressed = down && !s->down;
-    s->down = down;
-    if (down) {
-        if (pressed) {
-            s->held = direction;
-            s->ticks = 0;
-        } else if (direction != s->held) {
-            s->held = s->ticks = 0;
+static int RefineButtons(void) {
+    return (GetKeyState(VK_LBUTTON) < 0 ? VK_LBUTTON : 0) |
+           (GetKeyState(VK_RBUTTON) < 0 ? VK_RBUTTON : 0);
+}
+
+static void RefineInput(RefineSelector *s, int target, int buttons) {
+    int previous = s->buttons;
+    s->buttons = buttons;
+    if (buttons && !previous) {
+        s->ticks = 0;
+        if (target != REFINE_NUMBER || buttons != s->last_click) s->click_frames = 0;
+        if (buttons == VK_LBUTTON || (buttons == VK_RBUTTON && target == REFINE_NUMBER))
+            s->held = target;
+    }
+    if (!s->held) return;
+    if (target != s->held || (previous && buttons && buttons != previous)) {
+        s->held = s->click_frames = 0;
+        return;
+    }
+    if (!buttons) s->held = 0;
+    if (target == REFINE_NUMBER) {
+        if (buttons) return;
+        if (s->click_frames) {
+            s->quantity = previous == VK_LBUTTON ? s->recipe.limit : 1;
+            s->click_frames = 0;
+        } else {
+            s->last_click = previous;
+            s->click_frames = REFINE_DOUBLE_CLICK_FRAMES;
         }
-        if (!s->held) return;
+        return;
+    }
+    if (buttons) {
         if (s->ticks < 21) ++s->ticks;
         if (s->ticks <= 20) return;
-    } else {
-        bool click = direction && s->held == direction && s->ticks <= 20;
-        s->held = s->ticks = 0;
-        if (!click) return;
-    }
-    if (direction < 0 && s->quantity > 1) --s->quantity;
-    if (direction > 0 && s->quantity < s->recipe.limit) ++s->quantity;
+    } else if (s->ticks > 20) return;
+    if (target == REFINE_LESS && s->quantity > 1) --s->quantity;
+    if (target == REFINE_MORE && s->quantity < s->recipe.limit) ++s->quantity;
 }
 
 static void OpenSelector(const uint8_t *menu, const uint8_t *prompt, const Recipe *recipe) {
@@ -107,7 +125,7 @@ static void OpenSelector(const uint8_t *menu, const uint8_t *prompt, const Recip
     selector.prompt = prompt;
     selector.quantity = 1;
     selector.recipe = *recipe;
-    selector.down = GetKeyState(VK_LBUTTON) < 0;
+    selector.buttons = RefineButtons();
     selector.digits = number ? *(void *const *)(number + 0x1C) : NULL;
     ((SpriteFn)UI_SPRITE_INIT_ADDRESS)(selector.arrows);
     if (!selector.digits || !((LoadSpriteFn)UI_SPRITE_LOAD_ADDRESS)(selector.arrows, NULL, "Menus\\MEN9206.SF2") ||
@@ -123,14 +141,15 @@ static void CloseSelector(void) {
     memset(&selector, 0, sizeof(selector));
 }
 
-static int RefineDirection(const uint8_t *prompt) {
+static int RefineTarget(const uint8_t *prompt) {
     POINT p;
     if (!GetCursorPos(&p)) return 0;
     int x = p.x - *(const int32_t *)(prompt + UI_OBJECT_X_OFFSET);
     int y = p.y - *(const int32_t *)(prompt + UI_OBJECT_Y_OFFSET);
     if (y < ARROW_Y || y >= ARROW_Y + 24) return 0;
-    if (x >= ARROW_X - 4 && x < ARROW_X + 20) return -1;
-    if (x >= ARROW_RIGHT - 4 && x < ARROW_RIGHT + 20) return 1;
+    if (x >= ARROW_X - 4 && x < ARROW_X + 20) return REFINE_LESS;
+    if (x >= ARROW_X + 20 && x < ARROW_RIGHT - 4) return REFINE_NUMBER;
+    if (x >= ARROW_RIGHT - 4 && x < ARROW_RIGHT + 20) return REFINE_MORE;
     return 0;
 }
 
@@ -153,7 +172,7 @@ int __cdecl HandleRefineAnswer(uint8_t *menu) {
     if (*answer < 0) {
         if (!selector.prompt && ReadRecipe(menu, bags, &recipe)) OpenSelector(menu, prompt, &recipe);
         if (selector.prompt == prompt && selector.digits)
-            RefineInput(&selector, RefineDirection(prompt), GetKeyState(VK_LBUTTON) < 0);
+            RefineInput(&selector, RefineTarget(prompt), RefineButtons());
         return 0;
     }
 
@@ -200,6 +219,7 @@ void DrawRefineQuantity(const void *object) {
     if (!prompt[UI_OBJECT_VISIBLE_OFFSET] || !prompt[UI_OBJECT_ENABLED_OFFSET] ||
         x < 0 || x > GAME_CLIENT_WIDTH - 140 || y < 18 || y > GAME_CLIENT_HEIGHT - 111 ||
         !GetSpriteTarget(GAME_CLIENT_WIDTH, &target)) return;
+    if (selector.click_frames) --selector.click_frames;
     size_t pitch = target.pitch;
 
     /* Extend MEN8006's blank header upward. Its buttons and native cursor
@@ -213,8 +233,8 @@ void DrawRefineQuantity(const void *object) {
         memcpy(row + 8, top + (9 + i % 9) * pitch + 8, 124 * sizeof(uint16_t));
     }
     DrawFrameFn draw = (DrawFrameFn)UI_SPRITE_DRAW_FRAME_ADDRESS;
-    draw(selector.arrows, NULL, selector.held < 0, x + ARROW_X, y + ARROW_Y);
-    draw(selector.arrows, NULL, 2 + (selector.held > 0), x + ARROW_RIGHT, y + ARROW_Y);
+    draw(selector.arrows, NULL, selector.held == REFINE_LESS, x + ARROW_X, y + ARROW_Y);
+    draw(selector.arrows, NULL, 2 + (selector.held == REFINE_MORE), x + ARROW_RIGHT, y + ARROW_Y);
     int digits = RefineDigits(selector.quantity), max_digits = RefineDigits(selector.recipe.limit);
     if (max_digits <= 2) {
         int split = 70 + 8 * (digits - max_digits);

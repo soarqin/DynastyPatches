@@ -2972,6 +2972,13 @@ static void TestShopShortcuts(void) {
     RuntimeShopUpdate(shop);
 }
 
+static void ClickRefineNumber(RefineSelector *s, int button) {
+    g_test_keys[button] = INT16_MIN;
+    RefineInput(s, RefineTarget(s->prompt), RefineButtons());
+    g_test_keys[button] = 0;
+    RefineInput(s, RefineTarget(s->prompt), RefineButtons());
+}
+
 static void TestBatchRefine(void) {
     RefineBag bags[6] = {0};
     uint8_t menu[0x5F0] = {0};
@@ -2995,31 +3002,54 @@ static void TestBatchRefine(void) {
     RefineSelector s = {.quantity = 1};
     REQUIRE(ReadRecipe(menu, bags, &s.recipe) && s.recipe.limit == 4);
     REQUIRE(s.recipe.first.category == 1 && s.recipe.second.category == 5 && s.recipe.product == 286);
-    RefineInput(&s, -1, true);
-    RefineInput(&s, -1, false);
+    RefineInput(&s, REFINE_LESS, VK_LBUTTON);
+    RefineInput(&s, REFINE_LESS, 0);
     REQUIRE(s.quantity == 1);
-    RefineInput(&s, 1, true);
-    RefineInput(&s, 1, false);
+    RefineInput(&s, REFINE_MORE, VK_LBUTTON);
+    RefineInput(&s, REFINE_MORE, 0);
     REQUIRE(s.quantity == 2);
-    for (int i = 0; i < 30; ++i) RefineInput(&s, 1, true);
-    RefineInput(&s, 1, false);
+    for (int i = 0; i < 30; ++i) RefineInput(&s, REFINE_MORE, VK_LBUTTON);
+    RefineInput(&s, REFINE_MORE, 0);
     REQUIRE(s.quantity == 4);
-    RefineInput(&s, -1, true);
-    RefineInput(&s, 0, false);
+    RefineInput(&s, REFINE_LESS, VK_LBUTTON);
+    RefineInput(&s, 0, 0);
     REQUIRE(s.quantity == 4);
     /* Dragging into an arrow from outside or the other arrow must not fire. */
-    RefineInput(&s, 0, true);
-    for (int i = 0; i < 25; ++i) RefineInput(&s, -1, true);
-    RefineInput(&s, -1, false);
+    RefineInput(&s, 0, VK_LBUTTON);
+    for (int i = 0; i < 25; ++i) RefineInput(&s, REFINE_LESS, VK_LBUTTON);
+    RefineInput(&s, REFINE_LESS, 0);
     REQUIRE(s.quantity == 4);
-    RefineInput(&s, 1, true);
-    RefineInput(&s, -1, true);
-    RefineInput(&s, -1, false);
+    RefineInput(&s, REFINE_MORE, VK_LBUTTON);
+    RefineInput(&s, REFINE_LESS, VK_LBUTTON);
+    RefineInput(&s, REFINE_LESS, 0);
     REQUIRE(s.quantity == 4);
-    s.down = true;
-    RefineInput(&s, -1, true);
-    RefineInput(&s, -1, false);
+    s.buttons = VK_LBUTTON;
+    RefineInput(&s, REFINE_LESS, VK_LBUTTON);
+    RefineInput(&s, REFINE_LESS, 0);
     REQUIRE(s.quantity == 4);
+
+    uint8_t prompt[0x594] = {0};
+    s.prompt = prompt;
+    *(int32_t *)(prompt + UI_OBJECT_X_OFFSET) = 420;
+    *(int32_t *)(prompt + UI_OBJECT_Y_OFFSET) = 320;
+    g_test_screen_cursor = (POINT){490, 320};
+    ClickRefineNumber(&s, VK_LBUTTON);
+    ClickRefineNumber(&s, VK_RBUTTON);
+    REQUIRE(s.quantity == 4);
+    ClickRefineNumber(&s, VK_RBUTTON);
+    REQUIRE(s.quantity == 1);
+    RefineInput(&s, REFINE_NUMBER, VK_LBUTTON);
+    RefineInput(&s, REFINE_MORE, 0);
+    ClickRefineNumber(&s, VK_LBUTTON);
+    REQUIRE(s.quantity == 1 && s.click_frames == 20);
+    ClickRefineNumber(&s, VK_LBUTTON);
+    REQUIRE(s.quantity == 4 && !s.click_frames);
+    s.recipe.limit = 125;
+    ClickRefineNumber(&s, VK_LBUTTON);
+    REQUIRE(s.quantity == 4);
+    ClickRefineNumber(&s, VK_LBUTTON);
+    REQUIRE(s.quantity == 125);
+    s.recipe.limit = 4;
     Recipe current;
     REQUIRE(ReadRecipe(menu, bags, &current) && CanRefine(&s.recipe, &current, 4, &bags[4]));
     bags[5].counts[11] = 1;
