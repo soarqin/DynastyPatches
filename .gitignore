@@ -49,6 +49,7 @@ cursor_diagnostics.txt
 /analysis/*
 !/analysis/castle_original_fixes.md
 !/analysis/castle_batch_refine.md
+!/analysis/castle_dialogue.md
 !/analysis/castle_mod300.md
 !/analysis/castle_extended_save.md
 !/analysis/castle_settlement_rules.md
@@ -61,6 +62,7 @@ cursor_diagnostics.txt
 !/tools/make_castle_pansha_saves.py
 !/tools/ida_castle_widescreen_backdrop.py
 !/tools/audit_castle_battle_backgrounds.py
+!/tools/audit_castle_dialogue.py
 !/tools/ida_castle_draw_audit.py
 !/tools/ida_castle_transition.py
 !/tools/ida_castle_mod300.py
