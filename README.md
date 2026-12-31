@@ -104,7 +104,7 @@ SwordmanPatches 的版本由 `cmake/SwordmanPatchesVersion.cmake` 管理，变�
 
 「功能性补丁」页还有三个独立的[战后结算选项](analysis/castle_settlement_rules.md)，默认关闭。原版、三种整合版和「300 块」MOD 均可使用。也可在 `CastlePatches.ini` 的 `[Patches]` 节将对应键设为 `1` 开启。
 
-- **不按等级习得绝学**（`NoLevelSkills`）。升级时仍检查绝学的最低等级和五内要求。五内不足时，等级再高也不会自动习得。补足五内后，在下次升级时判定。
+- **不按最高等级习得绝学**（`NoLevelSkills`）。开启后，升级时必须同时达到该绝学的最低等级和全部五内要求。即使达到该绝学设定的最高等级，也不能跳过五内要求。补足五内后，在下次升级时判定。
 - **升级后不回复命和气**（`NoLevelRefill`）。升级时保留当前命和气，上限仍按所选成长方式增加。
 - **战后不复活死亡队员**（`NoBattleRevive`）。战斗结束时，阵亡队员的命保持为 0。战斗中已复活的队员保留剩余的命。
 

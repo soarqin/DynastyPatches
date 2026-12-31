@@ -71,7 +71,7 @@ static LauncherOption settings[] = {
     [ID_DYNAMIC_ENCOUNTER_RATE] = {RULES, L"动态调整遇敌率", L"Patches", L"DynamicEncounterRate", .runtime_ini = true},
     [ID_GAME_SPEED] = {RULES, L"动态调整游戏速度（Ctrl+F9，0.5× 至 3×）", L"Patches", L"DynamicGameSpeed", .runtime_ini = true},
     [ID_FULL_REALTIME_BATTLE] = {RULES, L"全即时战斗（打开子菜单时战斗继续）", L"Patches", L"FullRealtimeBattle", .runtime_ini = true},
-    [ID_NO_LEVEL_SKILLS] = {RULES, L"不按等级习得绝学（保留五内条件）", L"Patches", L"NoLevelSkills"},
+    [ID_NO_LEVEL_SKILLS] = {RULES, L"不按最高等级习得绝学", L"Patches", L"NoLevelSkills"},
     [ID_NO_LEVEL_REFILL] = {RULES, L"升级后不回复命和气", L"Patches", L"NoLevelRefill"},
     [ID_NO_BATTLE_REVIVE] = {RULES, L"战后不复活死亡队员", L"Patches", L"NoBattleRevive"},
     [ID_BATCH_REFINE] = {CONTROLS, L"批量炼化", L"Patches", L"BatchRefine", 0, .runtime_ini = true},
