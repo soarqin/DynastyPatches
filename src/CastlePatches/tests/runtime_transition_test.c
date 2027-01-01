@@ -4367,6 +4367,12 @@ static void TestSkillHighlight(void) {
     CenterSkillHighlight(data, sizeof(data));
     for (unsigned i = 0; i < 6; ++i) REQUIRE(data[184 + 100 * i] == x[i]);
     data[712 + 5 * 16 + 4] = width[5];
+    *(uint32_t *)(data + 708) = 788; /* Layer 5 overlaps the last field of layer 4. */
+    memmove(data + 788, data + 792, 16);
+    CenterSkillHighlight(data, sizeof(data));
+    for (unsigned i = 0; i < 6; ++i) REQUIRE(data[184 + 100 * i] == x[i]);
+    memmove(data + 792, data + 788, 16);
+    *(uint32_t *)(data + 708) = 792;
     CenterSkillHighlight(data, sizeof(data));
     for (unsigned i = 0; i < 6; ++i) REQUIRE(2 * data[184 + 100 * i] + width[i] == 226);
 }

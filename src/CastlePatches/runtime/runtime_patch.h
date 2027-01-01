@@ -81,9 +81,12 @@ static inline const uint8_t *Sf2Entry(const uint8_t *data, size_t size, unsigned
     if (index >= count || base < 50 || base > size || length > size - base || count * 4 > length) return NULL;
     const uint32_t *entries = (const uint32_t *)(data + base);
     uint32_t offset = entries[index], limit = base + length;
-    if (end && index + 1 < count) {
-        if (entries[index + 1] > limit) return NULL;
-        limit = entries[index + 1];
+    /* Multiple frames can share a record. Stop at the next distinct offset. */
+    for (unsigned i = index + 1; i < count; ++i) {
+        if (entries[i] == offset) continue;
+        if (entries[i] > limit) return NULL;
+        limit = entries[i];
+        break;
     }
     if (offset < base + count * 4 || offset > limit || required > limit - offset) return NULL;
     if (end) *end = data + limit;

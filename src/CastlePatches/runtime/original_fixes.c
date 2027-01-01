@@ -388,8 +388,7 @@ static void CenterSkillHighlight(uint8_t *data, size_t size) {
     if (!data || size < 50 || memcmp(data, "SF2", 3) || data[11] ||
         *(const uint16_t *)(data + 20) != 6 || *(const uint16_t *)(data + 30) != 6) return;
     for (unsigned i = 0; i < ARRAYSIZE(positions); ++i) {
-        const uint8_t *end;
-        const uint8_t *frame = Sf2Entry(data, size, 22, i, 100, &end);
+        const uint8_t *frame = Sf2Entry(data, size, 22, i, 100, NULL);
         const uint8_t *layer = Sf2Entry(data, size, 32, i, 16, NULL);
         if (!frame || !layer || *(const uint16_t *)(frame + 84) != 1 ||
             *(const uint16_t *)(frame + 94) != i || *(const uint16_t *)(frame + 96) != original_x[i] ||
