@@ -159,7 +159,7 @@ static int RefineTarget(const uint8_t *prompt) {
 
 int __cdecl HandleRefineAnswer(uint8_t *menu) {
     uint8_t *prompt = *(uint8_t **)(menu + REFINE_PROMPT_OFFSET);
-    int32_t *answer = (int32_t *)(prompt + 0x590);
+    int32_t *answer = (int32_t *)(prompt + CONFIRM_RESULT_OFFSET);
     int motion = *(const int32_t *)(prompt + 0x57C);
     if (*answer != 1 && (*answer >= 0 || motion)) {
         CloseSelector();

@@ -3404,10 +3404,10 @@ static void TestBattleSkills(void) {
     uint8_t menu[0x790] = {0}, tabs[0x588] = {0};
     int32_t frame = 0;
     uint32_t *actor = (uint32_t *)(menu + SKILL_ACTOR);
-    uint32_t *tab = (uint32_t *)(tabs + TAB_INDEX);
+    uint32_t *tab = (uint32_t *)(tabs + SKILL_TAB_INDEX_OFFSET);
     uint32_t *count = (uint32_t *)(menu + SKILL_COUNT);
     int32_t *ids = (int32_t *)(menu + SKILL_IDS);
-    SetTestPointer(menu, SKILL_TABS, tabs);
+    SetTestPointer(menu, BATTLE_SKILL_TABS_OFFSET, tabs);
     SetTestPointer(tabs, TAB_SPRITE, &frame);
     original_skill_result = NativeSkillResult;
     REQUIRE(!histories[1].tab && !histories[1].recent[1][0]);
@@ -3430,10 +3430,10 @@ static void TestBattleSkills(void) {
     REQUIRE(ids[0] == 19 && ids[1] == 13 && *count == ARRAYSIZE(native));
     *actor = 8; /* different actor with the same portrait */
     *tab = 1;
-    *(int32_t *)(menu + SKILL_PAGE) = 1;
+    *(int32_t *)(menu + BATTLE_SKILL_PAGE_OFFSET) = 1;
     *(int32_t *)(menu + SKILL_ROW) = 3;
     SelectSkillTab(menu, BATTLE_SKILL_OPEN_CALL_ADDRESS + 5);
-    REQUIRE(!*tab && !frame && !*(int32_t *)(menu + SKILL_PAGE) && !*(int32_t *)(menu + SKILL_ROW));
+    REQUIRE(!*tab && !frame && !*(int32_t *)(menu + BATTLE_SKILL_PAGE_OFFSET) && !*(int32_t *)(menu + SKILL_ROW));
     memcpy(ids, native, sizeof(native));
     TestSkillList(menu);
     REQUIRE(!memcmp(ids, native, sizeof(native)));
@@ -3464,10 +3464,10 @@ static void TestBattleSkills(void) {
     REQUIRE(histories[7].recent[0][0] == 15);
     /* A new battle recreates the menu and tab control, not the history. */
     uint8_t next_menu[0x790] = {0}, next_tabs[0x588] = {0};
-    SetTestPointer(next_menu, SKILL_TABS, next_tabs);
+    SetTestPointer(next_menu, BATTLE_SKILL_TABS_OFFSET, next_tabs);
     *(int32_t *)(next_menu + SKILL_ACTOR) = 2;
     SelectSkillTab(next_menu, BATTLE_SKILL_OPEN_CALL_ADDRESS + 5);
-    REQUIRE(*(int32_t *)(next_tabs + TAB_INDEX) == 1);
+    REQUIRE(*(int32_t *)(next_tabs + SKILL_TAB_INDEX_OFFSET) == 1);
     next_menu[SKILL_FILTER] = 1;
     *(int32_t *)(next_menu + SKILL_COUNT) = ARRAYSIZE(native);
     memcpy(next_menu + SKILL_IDS, native, sizeof(native));
@@ -3728,6 +3728,13 @@ static void TestAdjacentButtons(void) {
     REQUIRE(!ButtonContainsCursor(7, 207, 56, 81) && ButtonContainsCursor(7, 207, 81, 106));
     g_battle_hit_area = BATTLE_CENTER;
     REQUIRE(ButtonContainsCursor(228, 328, 0, 95));
+    uint8_t menu[0x600] = {0}, slot[0x590] = {0};
+    *(int32_t *)(menu + 0x5D0) = 2;
+    QueueMenuKey('X');
+    BeginMenuInput();
+    REQUIRE(ButtonContainsCursor(0, 420, 0, 480));
+    g_test_screen_cursor.x = 500;
+    REQUIRE(ApplyMenuShortcut(SHOP_BUY_NEXT, NULL, menu, 0) == 2);
 
     uint32_t a = 2, b = 2;
     g_test_keys[VK_LBUTTON] = INT16_MIN;
@@ -3742,8 +3749,8 @@ static void TestAdjacentButtons(void) {
     REQUIRE(FilterButtonRelease(&b, 1, 1) == 1);
     BeginMenuInput();
     REQUIRE(!FilterButtonRelease(&b, 2, 2));
+    REQUIRE(FilterButtonRelease(&b, 3, 3) == 1);
 
-    uint8_t menu[0x600] = {0}, slot[0x590] = {0};
     SetTestPointer(menu, SAVE_ROW_PANELS_OFFSET, slot);
     SetTestPointer(slot, SAVE_ROW_BUTTON_OFFSET, &a);
     int32_t *timer = (int32_t *)(menu + SAVE_CLICK_TIMER_OFFSET);
@@ -3752,6 +3759,14 @@ static void TestAdjacentButtons(void) {
     REQUIRE(ApplyMenuShortcut(SAVE_ROW_INPUT, &b, menu, 2) == 2 && *timer == SAVE_CLICK_TIMEOUT);
     *timer = 2;
     extended_slots = true;
+    SetTestPointer(menu, 0x5AC, slot);
+    slot[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    QueueMenuKey('Z');
+    BeginMenuInput();
+    REQUIRE(!ApplyMenuShortcut(SAVE_LIST_PREV, NULL, menu, 0));
+    REQUIRE(!ApplyMenuShortcut(SAVE_LIST_NEXT, NULL, menu, 2));
+    REQUIRE(!*(int32_t *)(menu + 0x598) && *timer == 2);
+    slot[UI_OBJECT_VISIBLE_OFFSET] = 0;
     g_test_keys[VK_LBUTTON] = INT16_MIN;
     QueueMenuKey('X');
     BeginMenuInput();
@@ -3861,7 +3876,7 @@ static void TestMenuInput(void) {
     original_prompt = OrdinaryPrompt;
     for (size_t i = 0; i < ARRAYSIZE(use_prompts); ++i) {
         *(int32_t *)(menu + 0x590) = -1;
-        REQUIRE(OpenPrompt(menu, use_prompts[i]) == 1);
+        REQUIRE(OpenPrompt(menu, use_prompts[i].call) == 1);
         REQUIRE(*(int32_t *)(menu + 0x590) == 1 && !menu[UI_OBJECT_VISIBLE_OFFSET]);
     }
     *(int32_t *)(menu + 0x590) = -1;

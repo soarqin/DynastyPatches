@@ -13,6 +13,7 @@ void QueueMenuKey(UINT key) {
     pending_key = key;
     if (!key) {
         menu_key = 0;
+        left_down = GetKeyState(VK_LBUTTON) < 0;
         left_pressed = left_released = false;
         cancel_press = true;
     }
@@ -20,8 +21,8 @@ void QueueMenuKey(UINT key) {
 
 /* Expire unused input at the next logic update, not on render-only frames. */
 void BeginMenuInput(void) {
+    ResetButtonPoints();
     if (fix_selection) {
-        ResetButtonPoints();
         bool down = GetKeyState(VK_LBUTTON) < 0;
         left_pressed = down && !left_down;
         left_released = !down && left_down;
@@ -33,13 +34,18 @@ void BeginMenuInput(void) {
     pending_key = 0;
 }
 
-int FilterButtonRelease(uint32_t *keys, uint32_t previous, int click) {
+static uint8_t __cdecl ButtonContainsCursor(LONG left, LONG right, LONG top, LONG bottom) {
+    const POINT *p = ButtonCursor();
+    return p && p->x >= left && p->x < right && p->y >= top && p->y < bottom;
+}
+
+static int FilterButtonRelease(uint32_t *keys, uint32_t previous, int click) {
     if (!fix_selection) return click;
     /* The native reader arms any button entered while held, even after leaving the pressed row. */
     if ((*keys & UI_BUTTON_LEFT_MASK) &&
         (!left_down || cancel_press || (!left_pressed && !(previous & UI_BUTTON_LEFT_MASK))))
         *keys &= ~UI_BUTTON_LEFT_MASK;
-    if (click == UI_BUTTON_LEFT_MASK && (!left_released || cancel_press)) return 0;
+    if (!left_released || cancel_press) click &= ~UI_BUTTON_LEFT_MASK;
     return click;
 }
 
@@ -60,7 +66,7 @@ typedef struct {
 } PageButtons;
 
 static const PageButtons lists[] = {
-    {BATTLE_SKILL_PREV, BATTLE_SKILL_NEXT, 0x580, 0x584},
+    {BATTLE_SKILL_PREV, BATTLE_SKILL_NEXT, BATTLE_SKILL_PAGE_OFFSET, 0x584},
     {BATTLE_ITEM_PREV, BATTLE_ITEM_NEXT, 0x604, 0x600},
     {FIELD_SKILL_PREV, FIELD_SKILL_NEXT, 0x5EC, 0x5F0},
     {FIELD_ITEM_PREV, FIELD_ITEM_NEXT, 0x5A0, 0x59C, {0x7E, 0x3F}, {0x7D, 0x3A}},
@@ -88,11 +94,14 @@ static bool ActiveList(const PageButtons *list, const uint8_t *menu, bool mouse)
     if (list->prev == SHOP_BUY_PREV || list->prev == SHOP_SELL_PREV) {
         if (*(const int32_t *)(menu + SHOP_ANIMATION_OFFSET)) return false;
         if (mouse) return true;
-        POINT cursor;
-        bool sell = GetCursorPos(&cursor) && cursor.x >= 420;
+        const POINT *cursor = ButtonCursor();
+        bool sell = cursor && cursor->x >= 420;
         return sell == (list->prev == SHOP_SELL_PREV);
     }
-    if (list->prev == SAVE_LIST_PREV && *(const int32_t *)(menu + 0x580)) return false;
+    if (list->prev == SAVE_LIST_PREV) {
+        const uint8_t *prompt = *(const uint8_t *const *)(menu + SAVE_PROMPT_OFFSET);
+        return !*(const int32_t *)(menu + SAVE_TRANSITION_OFFSET) && !(prompt && prompt[UI_OBJECT_VISIBLE_OFFSET]);
+    }
     return true;
 }
 
@@ -125,16 +134,16 @@ static int PageInput(const PageButtons *list, uint8_t *menu, uint8_t *button, bo
 static bool TabShortcut(uint8_t *menu, void *button, uintptr_t call) {
     if (call != BATTLE_SKILL_TAB_INPUT && call != FIELD_SKILL_TAB_INPUT) return false;
     bool field = call == FIELD_SKILL_TAB_INPUT;
-    const uint8_t *tabs = *(const uint8_t *const *)(menu + (field ? 0x5E4 : 0x780));
+    const uint8_t *tabs = *(const uint8_t *const *)(menu + (field ? 0x5E4 : BATTLE_SKILL_TABS_OFFSET));
     if (!tabs || !button) return false;
-    unsigned current = *(const uint32_t *)(tabs + 0x584);
+    unsigned current = *(const uint32_t *)(tabs + SKILL_TAB_INDEX_OFFSET);
     if (current >= 2 || *(void *const *)(tabs + 0x57C + (1 - current) * 4) != button)
         return false;
     if (field) *(int32_t *)(menu + 0x5F4) = 0;
     return true;
 }
 
-int ApplyMenuShortcut(uintptr_t call, void *button, uint8_t *menu, int click) {
+static int ApplyMenuShortcut(uintptr_t call, void *button, uint8_t *menu, int click) {
     if (click) menu_key = 0;
     if (!menu || (click && click != 2)) return click;
     if (fix_selection && click == 2 && call == SAVE_ROW_INPUT) CheckSaveRow(menu, button);
@@ -151,16 +160,30 @@ int ApplyMenuShortcut(uintptr_t call, void *button, uint8_t *menu, int click) {
     return click;
 }
 
-static const uintptr_t use_prompts[] = {
-    BATTLE_ITEM_PROMPT, BATTLE_SKILL_PROMPT, FIELD_ITEM_PROMPT, FIELD_SKILL_PROMPT,
+int __fastcall ReadListButton(void *button, uint8_t *menu) {
+    uintptr_t caller = (uintptr_t)_ReturnAddress();
+    uint32_t *keys = (uint32_t *)((uint8_t *)button + UI_BUTTON_PREVIOUS_KEYS_OFFSET);
+    uint32_t previous = *keys;
+    int click = PollUiClick(caller, button);
+    return ApplyMenuShortcut(caller - 5, button, menu, FilterButtonRelease(keys, previous, click));
+}
+
+static const struct {
+    uintptr_t call, test;
+    uint8_t load[6];
+} use_prompts[] = {
+    {BATTLE_ITEM_PROMPT, BATTLE_ITEM_PROMPT_TEST, {0x8B, 0x8E, 0x2C, 6, 0, 0}},
+    {BATTLE_SKILL_PROMPT, BATTLE_SKILL_PROMPT_TEST, {0x8B, 0x8E, 0x84, 7, 0, 0}},
+    {FIELD_ITEM_PROMPT, FIELD_ITEM_PROMPT_TEST, {0x8B, 0x8E, 0xAC, 5, 0, 0}},
+    {FIELD_SKILL_PROMPT, FIELD_SKILL_PROMPT_TEST, {0x8B, 0x8E, 0xFC, 5, 0, 0}},
 };
 
 static int OpenPrompt(uint8_t *prompt, uintptr_t call) {
     for (size_t i = 0; i < ARRAYSIZE(use_prompts); ++i) {
-        if (use_prompts[i] == call) {
+        if (use_prompts[i].call == call) {
             /* The menu stores its selected row after this call. Its next
                update will consume the answer and run normal target selection. */
-            *(int32_t *)(prompt + 0x590) = 1;
+            *(int32_t *)(prompt + CONFIRM_RESULT_OFFSET) = 1;
             return 1;
         }
     }
@@ -180,15 +203,16 @@ static bool InstallSkipConfirm(void) {
     extern const uint8_t UseAnswerReady[8];
     static const uint8_t open[] = {0xB8, 1, 0, 0, 0, 0xC7, 0x81, 0xA8, 5, 0, 0, 5, 0, 0, 0};
     static const uint8_t visible[] = {0x8A, 0x81, 0x79, 5, 0, 0, 0x84, 0xC0};
-    static const PatchSite tests[] = {
-        {BATTLE_ITEM_PROMPT_TEST, visible, UseAnswerReady, sizeof(visible)},
-        {BATTLE_SKILL_PROMPT_TEST, visible, UseAnswerReady, sizeof(visible)},
-        {FIELD_ITEM_PROMPT_TEST, visible, UseAnswerReady, sizeof(visible)},
-        {FIELD_SKILL_PROMPT_TEST, visible, UseAnswerReady, sizeof(visible)},
-    };
+    PatchSite tests[ARRAYSIZE(use_prompts)];
     if (memcmp((void *)CONFIRM_RESULT_ADDRESS, kConfirmResultEntry, sizeof(kConfirmResultEntry))) goto mismatch;
-    for (size_t i = 0; i < ARRAYSIZE(use_prompts); ++i)
-        if (!CallsFunction(use_prompts[i], CONFIRM_OPEN_ADDRESS)) goto mismatch;
+    for (size_t i = 0; i < ARRAYSIZE(use_prompts); ++i) {
+        /* Use and discard share the same dialog code but load different objects. */
+        size_t length = sizeof(use_prompts[i].load);
+        if (!CallsFunction(use_prompts[i].call, CONFIRM_OPEN_ADDRESS) ||
+            memcmp((void *)(use_prompts[i].call - length), use_prompts[i].load, length) ||
+            memcmp((void *)(use_prompts[i].test - length), use_prompts[i].load, length)) goto mismatch;
+        tests[i] = (PatchSite){use_prompts[i].test, visible, UseAnswerReady, sizeof(visible)};
+    }
     return ValidateBytePatches(tests, ARRAYSIZE(tests)) &&
            InstallGameHook(CONFIRM_OPEN_ADDRESS, open, sizeof(open),
                            (LPVOID)(uintptr_t)RuntimePrompt, (LPVOID *)&original_prompt) &&
@@ -227,12 +251,14 @@ static bool InstallButtonFixes(void) {
 
 bool InstallMenuInput(bool extended_save, bool skip_confirm, bool fix_buttons) {
     extern const uint8_t PollPageArrow[2];
+    static const uint8_t save_prompt[] = {0x8B, 0x86, 0xAC, 5, 0, 0, 0x38, 0x98, 0x79, 5, 0, 0, 0x75, 0x11};
     static const uint8_t play[] = {0x56, 0x8B, 0xF1, 0x8A, 0x46, 0x08, 0x84, 0xC0, 0x74, 0x1C};
     PatchSite guards[2 * ARRAYSIZE(lists)];
     size_t count = 0;
     extended_slots = extended_save;
     fix_selection = fix_buttons;
     if (memcmp((const void *)UI_SPRITE_PLAY_ADDRESS, play, sizeof(play)) ||
+        memcmp((const void *)SAVE_PROMPT_TEST, save_prompt, sizeof(save_prompt)) ||
         !ButtonCall(BATTLE_SKILL_TAB_INPUT) || !ButtonCall(FIELD_SKILL_TAB_INPUT)) goto mismatch;
     for (size_t i = 0; i < ARRAYSIZE(lists); ++i) {
         const PageButtons *list = &lists[i];

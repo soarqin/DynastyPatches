@@ -178,7 +178,7 @@ static int __fastcall TickBattleActor(void *object) {
     if (*(const int32_t *)(actor + BATTLE_ACTOR_PHASE_OFFSET) != 1005 || actor[0x70F])
         return original_actor_tick(object);
 
-    const int32_t *role = (const int32_t *)(actor + 0x84C);
+    const int32_t *role = (const int32_t *)(actor + BATTLE_ACTOR_ROLE_OFFSET);
     uint32_t before = RoleEffects(role);
     int result = original_actor_tick(object);
     /* Poison can kill the actor and clear every effect inside the tick. */
@@ -255,7 +255,7 @@ bool InstallBattleStatus(bool mod300, bool original_fixes) {
 static void UpdateBattleSpeed(uint8_t *actor) {
     /* Mirror the three rates in sub_41F2B0 without resetting gauge progress or modifiers. */
     int32_t speed = *(int32_t *)(actor + 0x894);
-    int32_t *timer = (int32_t *)(actor + 0xCA8);
+    int32_t *timer = (int32_t *)(actor + BATTLE_GAUGE_OFFSET);
     timer[2] = 1100 + 8 * speed;
     timer[5] = timer[8] = 1100 + 4 * speed;
 }

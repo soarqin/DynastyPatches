@@ -1,5 +1,4 @@
 #include "runtime_patch.h"
-#include "../castle_addresses.h"
 
 #include <intrin.h>
 #include <string.h>
@@ -7,9 +6,8 @@
 /* The menu owns [610h, 778h). Party IDs are independent of party slots:
    the mod also has playable IDs 9 and 11, and both versions have two Binglis. */
 enum {
-    SKILL_ACTOR = 0x57C, SKILL_PAGE = 0x580, SKILL_ROW = 0x588, SKILL_COUNT = 0x58C,
-    SKILL_IDS = 0x610, SKILL_TABS = 0x780, SKILL_FILTER = 0x78E,
-    TAB_SPRITE = 0x564, TAB_INDEX = 0x584,
+    SKILL_ACTOR = 0x57C, SKILL_ROW = 0x588, SKILL_COUNT = 0x58C,
+    SKILL_IDS = 0x610, SKILL_FILTER = 0x78E, TAB_SPRITE = 0x564,
     SKILL_CAPACITY = (0x778 - SKILL_IDS) / 4, SKILL_ACTORS = 11
 };
 
@@ -32,14 +30,14 @@ static unsigned SkillActor(const uint8_t *menu) {
 
 static void SelectSkillTab(uint8_t *menu, uintptr_t caller) {
     unsigned actor = SkillActor(menu);
-    uint8_t *tabs = *(uint8_t **)(menu + SKILL_TABS);
+    uint8_t *tabs = *(uint8_t **)(menu + BATTLE_SKILL_TABS_OFFSET);
     if (!actor || !tabs) return;
     SkillHistory *history = &histories[actor - 1];
-    uint32_t *tab = (uint32_t *)(tabs + TAB_INDEX);
+    uint32_t *tab = (uint32_t *)(tabs + SKILL_TAB_INDEX_OFFSET);
     if (caller == BATTLE_SKILL_OPEN_CALL_ADDRESS + 5) {
         /* The first build probes the tab. Let the native second pass switch
            away from an empty tab without losing the user's preference. */
-        *(int32_t *)(menu + SKILL_PAGE) = 0;
+        *(int32_t *)(menu + BATTLE_SKILL_PAGE_OFFSET) = 0;
         *(int32_t *)(menu + SKILL_ROW) = 0;
         if (*tab == history->tab) return;
         *tab = history->tab;

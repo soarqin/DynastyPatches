@@ -88,6 +88,7 @@ void EncounterInitialHook(void);
 void EncounterRegenerationHook(void);
 void FramePacingTimerSetupHook(void);
 void GameLogicTickHook(void);
+void ListButtonHook(void);
 void BattleSwitchInputHook(void);
 
 static HINSTANCE g_instance;
@@ -417,8 +418,9 @@ static bool GetFixedColumns(RECT viewport, FrameColumns *columns) {
 
 /* Both settlement buttons cover the entire original 640x480 screen. Let the
    game track the press and release, including a release over a side panel. */
-static int PollUiClick(uintptr_t caller, void *button) {
-    if (caller != LOOT_CLICK_RETURN_ADDRESS && caller != LEVEL_UP_CLICK_RETURN_ADDRESS)
+int PollUiClick(uintptr_t caller, void *button) {
+    if ((caller != LOOT_CLICK_RETURN_ADDRESS && caller != LEVEL_UP_CLICK_RETURN_ADDRESS) ||
+        (!g_widescreen && g_display_mode == CASTLE_WINDOWED))
         return g_original_ui_click(button);
 
     const uint32_t previous = *(const uint32_t *)((const uint8_t *)button + UI_BUTTON_PREVIOUS_KEYS_OFFSET);
@@ -434,25 +436,14 @@ void ResetButtonPoints(void) {
     memset(g_button_points, 0, sizeof(g_button_points));
 }
 
-uint8_t __cdecl ButtonContainsCursor(LONG left, LONG right, LONG top, LONG bottom) {
+const POINT *ButtonCursor(void) {
     /* A row scan can move the cursor itself when it opens a confirmation prompt. */
     BattleHitArea area = g_battle_hit_area;
     if (!g_button_points[area].sampled) {
         g_button_points[area].sampled = true;
         g_button_points[area].valid = GetCursorPos(&g_button_points[area].point) != FALSE;
     }
-    POINT p = g_button_points[area].point;
-    return g_button_points[area].valid && p.x >= left && p.x < right && p.y >= top && p.y < bottom;
-}
-
-void ListButtonHook(void);
-int __fastcall ReadListButton(void *button, uint8_t *menu) {
-    uintptr_t caller = (uintptr_t)_ReturnAddress();
-    uint32_t *keys = (uint32_t *)((uint8_t *)button + UI_BUTTON_PREVIOUS_KEYS_OFFSET);
-    uint32_t previous = *keys;
-    int click = (g_widescreen || g_display_mode != CASTLE_WINDOWED)
-                    ? PollUiClick(caller, button) : g_original_ui_click(button);
-    return ApplyMenuShortcut(caller - 5, button, menu, FilterButtonRelease(keys, previous, click));
+    return g_button_points[area].valid ? &g_button_points[area].point : NULL;
 }
 
 /* Keep the input manager and target grid in original battlefield coordinates.
@@ -1018,7 +1009,8 @@ static bool InstallRealtimeDispatch(void) {
            ApplyBytePatches(pauses, ARRAYSIZE(pauses));
 }
 
-static bool PatchSubstituteIcon(uintptr_t address) {
+static bool PatchSubstituteIcon(void) {
+    const uintptr_t address = BATTLE_STATUS_SLOT11_ADDRESS;
     /* Vanilla slot 11: change only the timer displacement and frame operand. */
     static const uint8_t expected[] = {
         0x8B, 0x86, 0x1C, 2, 0, 0, 0x85, 0xC0, 0x7E, 0x13, 0x8B, 0x87, 0xC0, 5, 0, 0,
@@ -1931,12 +1923,9 @@ static bool InstallTransitionHooks(void) {
     static const uint8_t hit_test[] = {0x8A, 0x41, 0x45, 0x84, 0xC0, 0x75, 0x03};
     static const uint8_t set_position[] = {0x8B, 0x44, 0x24, 0x08, 0x8B, 0x4C, 0x24, 0x04, 0x50, 0x51};
     static const uint8_t read_event[] = {0x8B, 0x81, 0x44, 0x02, 0x00, 0x00, 0x33, 0xD2};
-    static const uint8_t target_call[] = {0xE8, 0xB6, 0x7D, 0xFF, 0xFF};
-    static const uint8_t item_position[] = {0xE8, 0x5C, 0x56, 0x02, 0x00};
-    static const uint8_t skill_position[] = {0xE8, 0xD0, 0x38, 0x02, 0x00};
-    if (memcmp((const void *)BATTLE_TARGET_EVENT_CALL, target_call, sizeof(target_call)) ||
-        memcmp((const void *)BATTLE_ITEM_POSITION_CALL, item_position, sizeof(item_position)) ||
-        memcmp((const void *)BATTLE_SKILL_POSITION_CALL, skill_position, sizeof(skill_position))) {
+    if (!CallsFunction(BATTLE_TARGET_EVENT_CALL, UI_READ_EVENT_ADDRESS) ||
+        !CallsFunction(BATTLE_ITEM_POSITION_CALL, UI_SET_POSITION_ADDRESS) ||
+        !CallsFunction(BATTLE_SKILL_POSITION_CALL, UI_SET_POSITION_ADDRESS)) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
     }
@@ -2234,12 +2223,10 @@ static bool InstallWindowedHooks(void) {
 }
 
 static bool InstallUiClickHook(void) {
-    static const uint8_t loot[] = {0xE8, 0xE2, 0xEF, 0x01, 0x00};
-    static const uint8_t level_up[] = {0xE8, 0xFC, 0xE3, 0x01, 0x00};
     static const uint8_t click[] = {0x56, 0x8B, 0xF1, 0x57, 0x33, 0xFF, 0x8A, 0x46, 0x45};
     static const uint8_t previous_keys[] = {0x8B, 0x4E, UI_BUTTON_PREVIOUS_KEYS_OFFSET};
-    if (memcmp((const void *)LOOT_CLICK_CALL_ADDRESS, loot, sizeof(loot)) != 0 ||
-        memcmp((const void *)LEVEL_UP_CLICK_CALL_ADDRESS, level_up, sizeof(level_up)) != 0 ||
+    if (!CallsFunction(LOOT_CLICK_CALL_ADDRESS, UI_CLICK_FUNCTION_ADDRESS) ||
+        !CallsFunction(LEVEL_UP_CLICK_CALL_ADDRESS, UI_CLICK_FUNCTION_ADDRESS) ||
         memcmp((const void *)UI_CLICK_PREVIOUS_KEYS_ADDRESS, previous_keys, sizeof(previous_keys)) != 0) {
         SetLastError(ERROR_REVISION_MISMATCH);
         return false;
@@ -2688,8 +2675,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     if (!InstallUiClickHook() ||
         !InstallMenuInput(mod300 || extended_save, LoadIniBool(ini, L"Patches", L"SkipUseConfirm", false),
                           original_fixes)) return 234;
-    if ((!mod300 && !PatchSubstituteIcon(BATTLE_STATUS_SLOT11_ADDRESS)) ||
-        !InstallBattleStatus(mod300, original_fixes)) return 237;
+    if ((!mod300 && !PatchSubstituteIcon()) || !InstallBattleStatus(mod300, original_fixes)) return 237;
     if (original_fixes && !InstallOriginalFixes(mod300)) return 248;
     if (*ini && GetPrivateProfileIntW(L"Patches", L"MaxLoot", ROLL_DEFAULT, ini) == ROLL_MINIMUM &&
         !InstallLootFilter()) return 254;
