@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-enum { ICON_SIZE = 25, STATUS_SLOTS = 14 };
+enum { ICON_SIZE = 25, ICON_STEP = ICON_SIZE + 1, ICONS_PER_LINE = 4, STATUS_SLOTS = 14 };
 static enum { ICONS_OFF, ICONS_STANDARD, ICONS_MOD300 } icons_mode;
 
 bool InitBattleIcons(bool mod300) {
@@ -102,30 +102,13 @@ static bool ReadBattleIcon(const uint8_t *data, size_t size, unsigned frame,
     return true;
 }
 
-static uint16_t AverageIconColor(uint16_t a, uint16_t b, unsigned mask) {
-    return (uint16_t)((a & b) + (((a ^ b) & mask) >> 1));
-}
-
-static void DrawIconCell(uint16_t *dst, size_t pitch, uint16_t icon[ICON_SIZE][ICON_SIZE],
-                         int step, const int *samples, bool rgb565) {
-    int side = step - 1;
-    unsigned mask = rgb565 ? 0xF7DEu : 0x7BDEu;
-    memset(dst, 0, (step + 1) * sizeof(*dst));
-    memset(dst + step * pitch, 0, (step + 1) * sizeof(*dst));
-    for (int y = 0; y < side; ++y) {
+static void DrawIconCell(uint16_t *dst, size_t pitch, uint16_t icon[ICON_SIZE][ICON_SIZE]) {
+    memset(dst, 0, (ICON_STEP + 1) * sizeof(*dst));
+    memset(dst + ICON_STEP * pitch, 0, (ICON_STEP + 1) * sizeof(*dst));
+    for (int y = 0; y < ICON_SIZE; ++y) {
         dst += pitch;
-        dst[0] = dst[step] = 0;
-        if (side == ICON_SIZE) {
-            memcpy(dst + 1, icon[y], sizeof(icon[y]));
-            continue;
-        }
-        const uint16_t *a = icon[samples[2 * y]], *b = icon[samples[2 * y + 1]];
-        for (int x = 0; x < side; ++x) {
-            int left = samples[2 * x], right = samples[2 * x + 1];
-            uint16_t top = AverageIconColor(a[left], a[right], mask);
-            uint16_t bottom = AverageIconColor(b[left], b[right], mask);
-            dst[x + 1] = AverageIconColor(top, bottom, mask);
-        }
+        dst[0] = dst[ICON_STEP] = 0;
+        memcpy(dst + 1, icon[y], sizeof(icon[y]));
     }
 }
 
@@ -157,32 +140,21 @@ void DrawBattleIcons(const uint8_t *panel, bool wide) {
     int y = *(const int32_t *)(panel + UI_OBJECT_Y_OFFSET);
     int width = wide ? WIDESCREEN_CLIENT_WIDTH : GAME_CLIENT_WIDTH;
     if (x < 0 || x >= width || y < 0 || y >= GAME_CLIENT_HEIGHT) return;
-    int line_length, step;
     if (party) {
-        /* HP/MP start at x+41, the action gauge at y+66. Share one border between cells. */
-        line_length = count <= 6 ? 2 : 3;
-        step = count == 1 ? 26 : count <= 6 ? 20 : count <= 12 ? 13 : 12;
-        y += 61 - ((count + line_length - 1) / line_length) * step;
+        y += 76; /* 73-pixel portrait panel including the action gauge, then a 3-pixel gap. */
     } else {
-        /* Four full-size icons fit beside the inspected enemy's panel. */
-        line_length = 4;
-        step = ICON_SIZE + 1;
         x += 253;
         y += 6;
     }
     CastleSpriteTarget target;
-    int side = step - 1, samples[2 * ICON_SIZE];
-    if (side < 1 || side > ICON_SIZE || !GetSpriteTarget(width, &target)) return;
-    /* All cells in a panel sample the same two quarter-pixel centers per axis. */
-    if (side != ICON_SIZE)
-        for (int i = 0; i < 2 * side; ++i) samples[i] = (2 * i + 1) * ICON_SIZE / (4 * side);
+    if (!GetSpriteTarget(width, &target)) return;
     uint16_t icon[ICON_SIZE][ICON_SIZE];
     for (int i = 0; i < count; ++i) {
-        int cell = i % line_length, line = i / line_length;
-        int left = x + (party ? cell : line) * step;
-        int top = y + (party ? line : cell) * step;
-        if (left < 0 || top < 0 || left + step >= width || top + step >= GAME_CLIENT_HEIGHT ||
+        int cell = i % ICONS_PER_LINE, line = i / ICONS_PER_LINE;
+        int left = x + (party ? cell : line) * ICON_STEP;
+        int top = y + (party ? line : cell) * ICON_STEP;
+        if (left + ICON_STEP >= width || top + ICON_STEP >= GAME_CLIENT_HEIGHT ||
             !ReadBattleIcon(data, size, frames[i], icon)) continue;
-        DrawIconCell(target.origin + top * target.pitch + left, target.pitch, icon, step, samples, target.rgb565);
+        DrawIconCell(target.origin + top * target.pitch + left, target.pitch, icon);
     }
 }
