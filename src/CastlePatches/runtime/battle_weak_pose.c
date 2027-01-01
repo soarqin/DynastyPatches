@@ -12,7 +12,7 @@ static bool weak_archive_loaded;
 
 static uint8_t __fastcall RegisterBattleArchive(void *manager, void *edx, const char *path, const char *key) {
     uint8_t result = register_archive(manager, edx, path, key);
-    if (key && !strcmp(key, "stn"))
+    if (!weak_archive_loaded && key && !strcmp(key, "stn"))
         weak_archive_loaded = register_archive(manager, NULL, "..\\MultiMedia\\Fight\\WekDir.DAT", "wek") != 0;
     return result;
 }
@@ -22,7 +22,8 @@ static const char *IdlePoseName(const uint8_t *actor) {
     if (!weak_archive_loaded || role[0] < 1 || role[0] > 8 || role[12] <= 0 || role[11] <= 0) return NULL;
     const char *weak = (const char *)actor + BATTLE_ACTOR_WEAK_NAME_OFFSET;
     if (role[12] <= role[11] / 8 && !_strnicmp(weak, "WEK", 3)) return weak;
-    return (const char *)actor + BATTLE_ACTOR_STAND_NAME_OFFSET;
+    const char *stand = (const char *)actor + BATTLE_ACTOR_STAND_NAME_OFFSET;
+    return !_strnicmp(stand, "STN", 3) ? stand : NULL;
 }
 
 static char *__fastcall BattleSpritePath(void *actor, void *edx, const char *name, int type) {
@@ -38,8 +39,8 @@ static int __fastcall UpdateBattlePose(uint8_t *actor) {
     int result = update_actor(actor);
     if (*(const int32_t *)(actor + BATTLE_ACTOR_POSE_OFFSET) == IDLE_POSE) {
         const char *idle = IdlePoseName(actor);
-        const char *current = (const char *)actor + BATTLE_ACTOR_PATH_OFFSET + sizeof("FIGHT\\") - 1;
-        if (idle && _strnicmp(current, idle, 3))
+        const char *path = (const char *)actor + BATTLE_ACTOR_PATH_OFFSET;
+        if (idle && !_strnicmp(path, "FIGHT\\", 6) && _strnicmp(path + 6, idle, 3))
             ((SetPoseFn)BATTLE_ACTOR_POSE_ADDRESS)(actor, NULL, IDLE_POSE, 0, 0);
     }
     return result;

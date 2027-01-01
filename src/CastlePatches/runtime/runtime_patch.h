@@ -57,7 +57,6 @@ static inline void ApplyMapLayer(uint8_t count, uint8_t index) {
 typedef struct {
     uint16_t *origin;
     size_t pitch;
-    bool rgb565;
 } CastleSpriteTarget;
 
 static inline bool GetSpriteTarget(int width, CastleSpriteTarget *out) {
@@ -69,7 +68,6 @@ static inline bool GetSpriteTarget(int width, CastleSpriteTarget *out) {
         return false;
     out->origin = (uint16_t *)target[4] + target[1] * pitch + target[0];
     out->pitch = pitch;
-    out->rgb565 = target[5] == 16;
     return true;
 }
 

@@ -600,10 +600,11 @@ static uint8_t SetBattleCommandPosition(int x, int y) {
 }
 
 static uint8_t SetUiPosition(uintptr_t caller, int x, int y) {
-    if (caller == BATTLE_COMMAND_POSITION_CALL + 5) return SetBattleCommandPosition(x, y);
+    if (caller == BATTLE_COMMAND_POSITION_CALL + 5 ||
+        caller == BATTLE_ITEM_POSITION_CALL + 5 ||
+        caller == BATTLE_SKILL_POSITION_CALL + 5)
+        return SetBattleCommandPosition(x, y);
     g_pending_command_menu = 0;
-    if ((caller == BATTLE_ITEM_POSITION_CALL + 5 || caller == BATTLE_SKILL_POSITION_CALL + 5) &&
-        BattleFramePresented()) x += WIDESCREEN_SIDE_WIDTH;
     return g_original_ui_set_position(x, y);
 }
 
@@ -947,8 +948,9 @@ static void AdvanceWaitingGauges(uint8_t *battle, int32_t playing) {
     int32_t *queue = (int32_t *)(battle + BATTLE_READY_QUEUE_OFFSET);
     for (int i = 0; i < (int)BATTLE_ACTOR_COUNT; ++i) {
         uint8_t *actor = actors[i];
-        if (i == playing || !actor || *(int32_t *)(actor + BATTLE_ACTOR_ID_OFFSET) < 0 ||
-            *(int32_t *)(actor + BATTLE_ACTOR_HP_OFFSET) <= 0) continue;
+        if (i == playing || !actor || *(int32_t *)(actor + BATTLE_ACTOR_ID_OFFSET) < 0) continue;
+        const int32_t *role = (const int32_t *)(actor + BATTLE_ACTOR_ROLE_OFFSET);
+        if (role[12] <= 0 || role[131] > 0) continue;
         int32_t *phase = (int32_t *)(actor + BATTLE_GAUGE_PHASE_OFFSET);
         if (*phase != 2001 || ((TickFn)BATTLE_GAUGE_TICK_ADDRESS)(actor + BATTLE_GAUGE_OFFSET) != 2)
             continue;
@@ -1007,22 +1009,6 @@ static bool InstallRealtimeDispatch(void) {
            InstallGameHook(BATTLE_DISPATCH_ADDRESS, dispatch, sizeof(dispatch),
                            HOOK_ADDRESS(RealtimeDispatch), (LPVOID *)&original_dispatch) &&
            ApplyBytePatches(pauses, ARRAYSIZE(pauses));
-}
-
-static bool PatchSubstituteIcon(void) {
-    const uintptr_t address = BATTLE_STATUS_SLOT11_ADDRESS;
-    /* Vanilla slot 11: change only the timer displacement and frame operand. */
-    static const uint8_t expected[] = {
-        0x8B, 0x86, 0x1C, 2, 0, 0, 0x85, 0xC0, 0x7E, 0x13, 0x8B, 0x87, 0xC0, 5, 0, 0,
-        0x6A, 21, 0x8B, 0x88, 0xC0, 5, 0, 0, 0x8B, 0x49, 0x1C
-    };
-    if (memcmp((const void *)address, expected, sizeof(expected))) {
-        SetLastError(ERROR_REVISION_MISMATCH);
-        return false;
-    }
-    const uint32_t offset = BATTLE_SUBSTITUTE_TIMER * sizeof(int32_t);
-    const uint8_t frame = BATTLE_SUBSTITUTE_FRAME;
-    return WriteCode(address + 2, &offset, sizeof(offset)) && WriteCode(address + 17, &frame, sizeof(frame));
 }
 
 static bool InstallBattleMenuHooks(bool mod300) {
@@ -2675,7 +2661,7 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     if (!InstallUiClickHook() ||
         !InstallMenuInput(mod300 || extended_save, LoadIniBool(ini, L"Patches", L"SkipUseConfirm", false),
                           original_fixes)) return 234;
-    if ((!mod300 && !PatchSubstituteIcon()) || !InstallBattleStatus(mod300, original_fixes)) return 237;
+    if (!InstallBattleStatus(mod300, original_fixes)) return 237;
     if (original_fixes && !InstallOriginalFixes(mod300)) return 248;
     if (*ini && GetPrivateProfileIntW(L"Patches", L"MaxLoot", ROLL_DEFAULT, ini) == ROLL_MINIMUM &&
         !InstallLootFilter()) return 254;

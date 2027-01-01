@@ -1496,7 +1496,16 @@ static void CheckPanel(uint8_t *panel, uintptr_t vtable, int x, int expected) {
     REQUIRE(g_drawn_panel_x == expected && *(int32_t *)(panel + UI_OBJECT_X_OFFSET) == x);
 }
 
-static unsigned pose_changes;
+static unsigned pose_changes, archive_registers;
+static uint8_t __fastcall TestRegisterArchive(void *manager, void *edx, const char *path, const char *key) {
+    (void)manager;
+    (void)edx;
+    (void)path;
+    (void)key;
+    ++archive_registers;
+    return 1;
+}
+
 static int __fastcall TestActorUpdate(void *actor) {
     (void)actor;
     return 42;
@@ -1518,7 +1527,12 @@ static void TestBattleWeakPose(void) {
     memcpy(actor + 0xAD4, "STN0080", 8);
     memcpy(actor + 0xAE8, "WEK0080", 8);
     memcpy(actor + 0xBA8, "FIGHT\\stn\\STN0080.SF2", sizeof("FIGHT\\stn\\STN0080.SF2"));
+    register_archive = TestRegisterArchive;
     update_actor = TestActorUpdate;
+    archive_registers = 0;
+    REQUIRE(RegisterBattleArchive(NULL, NULL, "StnDir.DAT", "stn") == 1 && weak_archive_loaded && archive_registers == 2);
+    REQUIRE(RegisterBattleArchive(NULL, NULL, "StnDir.DAT", "stn") == 1 && archive_registers == 3);
+    weak_archive_loaded = false;
     role[0] = 8;
     role[11] = 803;
     role[12] = 100;
@@ -1534,13 +1548,22 @@ static void TestBattleWeakPose(void) {
     role[12] = 0;
     REQUIRE(UpdateBattlePose(actor) == 42 && !pose_changes);
     role[12] = 100;
+    actor[0xBA8] = '\0';
+    REQUIRE(UpdateBattlePose(actor) == 42 && !pose_changes);
+    memcpy(actor + 0xBA8, "OTHER\\STN0080.SF2", sizeof("OTHER\\STN0080.SF2"));
+    REQUIRE(UpdateBattlePose(actor) == 42 && !pose_changes);
+    memcpy(actor + 0xBA8, "FIGHT\\stn\\STN0080.SF2", sizeof("FIGHT\\stn\\STN0080.SF2"));
     REQUIRE(UpdateBattlePose(actor) == 42 && pose_changes == 1);
     REQUIRE(!strcmp((char *)actor + 0xBA8, "FIGHT\\WEK\\WEK0080.SF2"));
     REQUIRE(UpdateBattlePose(actor) == 42 && pose_changes == 1);
     role[12] = 101;
+    memcpy(actor + 0xAD4, "BAD0080", 8);
+    REQUIRE(UpdateBattlePose(actor) == 42 && pose_changes == 1);
+    memcpy(actor + 0xAD4, "STN0080", 8);
     REQUIRE(UpdateBattlePose(actor) == 42 && pose_changes == 2);
     REQUIRE(!strcmp((char *)actor + 0xBA8, "FIGHT\\STN\\STN0080.SF2"));
     weak_archive_loaded = false;
+    register_archive = NULL;
     update_actor = NULL;
 }
 
@@ -3574,7 +3597,7 @@ static void TestBattleSwitch(void) {
     g_original_switch_input = NULL;
 }
 
-static uint8_t battle_state[0xE57C], gauge_actors[4][0xDE4];
+static uint8_t battle_state[0xE57C], gauge_actors[5][0xDE4];
 static int gauge_ticks, ready_effects, queued, selected_slot;
 
 static int __fastcall TestGaugeTick(void *gauge) {
@@ -3604,9 +3627,11 @@ static void TestRealtimeDispatch(void) {
     original_dispatch = TestDispatch;
     for (int saved = 0; saved <= 1; ++saved) {
         for (int i = 0; i < (int)BATTLE_ACTOR_COUNT; ++i) g_test_globals.battle_actors[i] = NULL;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             g_test_globals.battle_actors[i] = gauge_actors[i];
-            *(int32_t *)(gauge_actors[i] + BATTLE_ACTOR_HP_OFFSET) = i == 2 ? 0 : 10;
+            int32_t *role = (int32_t *)(gauge_actors[i] + BATTLE_ACTOR_ROLE_OFFSET);
+            role[12] = i == 2 ? 0 : 10;
+            role[131] = i == 4 ? 10 : 0;
             *(int32_t *)(gauge_actors[i] + BATTLE_GAUGE_PHASE_OFFSET) = i == 3 ? 2006 : 2001;
         }
         int32_t *playing = (int32_t *)(battle_state + BATTLE_EFFECT_SLOT_OFFSET);
@@ -3705,6 +3730,13 @@ static void TestRealtimeBattle(void) {
 static int __fastcall OrdinaryPrompt(void *prompt) {
     (void)prompt;
     return 17;
+}
+
+static int __fastcall TestConfirmResult(void *prompt) {
+    int32_t *slot = (int32_t *)((uint8_t *)prompt + CONFIRM_RESULT_OFFSET);
+    int result = *slot;
+    *slot = -1;
+    return result;
 }
 
 static void TestAdjacentButtons(void) {
@@ -3813,8 +3845,14 @@ static void TestMenuInput(void) {
     for (size_t i = 0; i < ARRAYSIZE(lists); ++i) {
         const PageButtons *list = &lists[i];
         memset(menu, 0, sizeof(menu));
-        if (list->prev == CRAFT_FIRST_PREV || list->prev == CRAFT_SECOND_PREV)
+        if (list->prev == CRAFT_FIRST_PREV || list->prev == CRAFT_SECOND_PREV) {
             REQUIRE(!ActiveList(list, menu, false));
+            SetTestPointer(menu, REFINE_SECOND_LIST_OFFSET, second);
+            second[UI_OBJECT_VISIBLE_OFFSET] = list->prev == CRAFT_SECOND_PREV;
+            *(int32_t *)(menu + REFINE_ANIMATION_OFFSET) = 2;
+            REQUIRE(!ActiveList(list, menu, false) && !ActiveList(list, menu, true));
+            *(int32_t *)(menu + REFINE_ANIMATION_OFFSET) = 0;
+        }
         SetTestPointer(menu, REFINE_SECOND_LIST_OFFSET, second);
         second[UI_OBJECT_VISIBLE_OFFSET] = list->prev == CRAFT_SECOND_PREV;
         g_test_screen_cursor.x = list->prev == SHOP_SELL_PREV ? 500 : 50;
@@ -3874,14 +3912,40 @@ static void TestMenuInput(void) {
     test_misc_info = NULL;
     QueueMenuKey(0);
     original_prompt = OrdinaryPrompt;
+    original_confirm_result = TestConfirmResult;
     for (size_t i = 0; i < ARRAYSIZE(use_prompts); ++i) {
         *(int32_t *)(menu + 0x590) = -1;
+        menu[UI_OBJECT_VISIBLE_OFFSET] = 0;
         REQUIRE(OpenPrompt(menu, use_prompts[i].call) == 1);
         REQUIRE(*(int32_t *)(menu + 0x590) == 1 && !menu[UI_OBJECT_VISIBLE_OFFSET]);
+        BeginMenuInput();
+        REQUIRE(ConfirmResult(menu) == 1 && *(int32_t *)(menu + 0x590) == -1);
     }
+    /* Same-tick, stale or mismatched invisible answers must be discarded. */
+    *(int32_t *)(menu + 0x590) = -1;
+    REQUIRE(OpenPrompt(menu, use_prompts[0].call) == 1);
+    REQUIRE(ConfirmResult(menu) == -1 && *(int32_t *)(menu + 0x590) == -1);
+    REQUIRE(OpenPrompt(menu, use_prompts[0].call) == 1);
+    BeginMenuInput();
+    BeginMenuInput();
+    REQUIRE(ConfirmResult(menu) == -1 && *(int32_t *)(menu + 0x590) == -1);
+    uint8_t other[0x600] = {0};
+    REQUIRE(OpenPrompt(menu, use_prompts[0].call) == 1);
+    REQUIRE(OpenPrompt(other, use_prompts[1].call) == 1);
+    BeginMenuInput();
+    REQUIRE(ConfirmResult(menu) == -1 && *(int32_t *)(menu + 0x590) == -1);
+    REQUIRE(ConfirmResult(other) == 1 && *(int32_t *)(other + 0x590) == -1);
+    /* Visible prompts always pass their native result through. */
+    menu[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    *(int32_t *)(menu + 0x590) = 1;
+    BeginMenuInput();
+    REQUIRE(ConfirmResult(menu) == 1 && *(int32_t *)(menu + 0x590) == -1);
+    menu[UI_OBJECT_VISIBLE_OFFSET] = 0;
     *(int32_t *)(menu + 0x590) = -1;
     REQUIRE(OpenPrompt(menu, 0) == 17 && *(int32_t *)(menu + 0x590) == -1);
     original_prompt = NULL;
+    original_confirm_result = NULL;
+    skipped_prompt = NULL;
 }
 
 static void TestBattleItemCommand(void) {

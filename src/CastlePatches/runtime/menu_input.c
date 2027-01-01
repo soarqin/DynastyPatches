@@ -7,7 +7,10 @@ static bool extended_slots;
 static bool page_changed;
 static bool fix_selection, left_down, left_pressed, left_released, cancel_press;
 static UINT pending_key, menu_key;
+static uint32_t logic_tick, skipped_tick;
+static const void *skipped_prompt;
 static int (__fastcall *original_prompt)(void *);
+static int (__fastcall *original_confirm_result)(void *);
 
 void QueueMenuKey(UINT key) {
     pending_key = key;
@@ -21,6 +24,7 @@ void QueueMenuKey(UINT key) {
 
 /* Expire unused input at the next logic update, not on render-only frames. */
 void BeginMenuInput(void) {
+    ++logic_tick;
     ResetButtonPoints();
     if (fix_selection) {
         bool down = GetKeyState(VK_LBUTTON) < 0;
@@ -88,6 +92,7 @@ static int SavePageCount(void) {
 
 static bool ActiveList(const PageButtons *list, const uint8_t *menu, bool mouse) {
     if (list->prev == CRAFT_FIRST_PREV || list->prev == CRAFT_SECOND_PREV) {
+        if (*(const int32_t *)(menu + REFINE_ANIMATION_OFFSET)) return false;
         const uint8_t *second = *(const uint8_t *const *)(menu + REFINE_SECOND_LIST_OFFSET);
         return second && (second[UI_OBJECT_VISIBLE_OFFSET] != 0) == (list->prev == CRAFT_SECOND_PREV);
     }
@@ -184,6 +189,8 @@ static int OpenPrompt(uint8_t *prompt, uintptr_t call) {
             /* The menu stores its selected row after this call. Its next
                update will consume the answer and run normal target selection. */
             *(int32_t *)(prompt + CONFIRM_RESULT_OFFSET) = 1;
+            skipped_prompt = prompt;
+            skipped_tick = logic_tick;
             return 1;
         }
     }
@@ -192,6 +199,17 @@ static int OpenPrompt(uint8_t *prompt, uintptr_t call) {
 
 static int __fastcall RuntimePrompt(uint8_t *prompt) {
     return OpenPrompt(prompt, (uintptr_t)_ReturnAddress() - 5);
+}
+
+static int __fastcall ConfirmResult(uint8_t *prompt) {
+    int result = original_confirm_result(prompt);
+    /* Discard stale skipped answers if the menu closed or the actor died first. */
+    if (!prompt[UI_OBJECT_VISIBLE_OFFSET]) {
+        bool fresh = prompt == skipped_prompt && logic_tick - skipped_tick == 1;
+        if (fresh) skipped_prompt = NULL;
+        if (!fresh) return -1;
+    }
+    return result;
 }
 
 static bool ButtonCall(uintptr_t call) {
@@ -203,23 +221,25 @@ static bool InstallSkipConfirm(void) {
     extern const uint8_t UseAnswerReady[8];
     static const uint8_t open[] = {0xB8, 1, 0, 0, 0, 0xC7, 0x81, 0xA8, 5, 0, 0, 5, 0, 0, 0};
     static const uint8_t visible[] = {0x8A, 0x81, 0x79, 5, 0, 0, 0x84, 0xC0};
+    const CastleHook hooks[] = {
+        CASTLE_HOOK(CONFIRM_OPEN_ADDRESS, open, RuntimePrompt, &original_prompt),
+        CASTLE_HOOK(CONFIRM_RESULT_ADDRESS, kConfirmResultEntry, ConfirmResult, &original_confirm_result),
+    };
     PatchSite tests[ARRAYSIZE(use_prompts)];
-    if (memcmp((void *)CONFIRM_RESULT_ADDRESS, kConfirmResultEntry, sizeof(kConfirmResultEntry))) goto mismatch;
     for (size_t i = 0; i < ARRAYSIZE(use_prompts); ++i) {
         /* Use and discard share the same dialog code but load different objects. */
         size_t length = sizeof(use_prompts[i].load);
         if (!CallsFunction(use_prompts[i].call, CONFIRM_OPEN_ADDRESS) ||
             memcmp((void *)(use_prompts[i].call - length), use_prompts[i].load, length) ||
-            memcmp((void *)(use_prompts[i].test - length), use_prompts[i].load, length)) goto mismatch;
+            memcmp((void *)(use_prompts[i].test - length), use_prompts[i].load, length)) {
+            SetLastError(ERROR_REVISION_MISMATCH);
+            return false;
+        }
         tests[i] = (PatchSite){use_prompts[i].test, visible, UseAnswerReady, sizeof(visible)};
     }
     return ValidateBytePatches(tests, ARRAYSIZE(tests)) &&
-           InstallGameHook(CONFIRM_OPEN_ADDRESS, open, sizeof(open),
-                           (LPVOID)(uintptr_t)RuntimePrompt, (LPVOID *)&original_prompt) &&
+           InstallGameHooks(hooks, ARRAYSIZE(hooks)) &&
            ApplyBytePatches(tests, ARRAYSIZE(tests));
-mismatch:
-    SetLastError(ERROR_REVISION_MISMATCH);
-    return false;
 }
 
 static bool InstallButtonFixes(void) {

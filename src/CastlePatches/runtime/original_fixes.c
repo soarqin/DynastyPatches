@@ -232,11 +232,23 @@ bool InstallBattleStatus(bool mod300, bool original_fixes) {
     static const uint8_t mod_attack[] = {0x56, 0x8B, 0x74, 0x24, 8, 0x56, 0xE8, 0xB7, 0xFF, 0xFF, 0xFF, 0x8B, 0x8E, 0xF4, 1, 0, 0};
     static const uint8_t mod_defense[] = {0x56, 0x8B, 0x74, 0x24, 8, 0x56, 0xE8, 0xB2, 0xFF, 0xFF, 0xFF, 0x8B, 0x8E, 0x24, 2, 0, 0};
     static const uint8_t mod_accuracy[] = {0x8B, 0x15, 0xC8, 1, 0x8B, 0, 0x56, 0x8B, 0x74, 0x24, 8, 0x57, 0x55};
+    static const uint8_t slot11[] = {
+        0x8B, 0x86, 0x1C, 2, 0, 0, 0x85, 0xC0, 0x7E, 0x13, 0x8B, 0x87, 0xC0, 5, 0, 0,
+        0x6A, 21, 0x8B, 0x88, 0xC0, 5, 0, 0, 0x8B, 0x49, 0x1C,
+    };
+    static const uint32_t substitute_offset = BATTLE_SUBSTITUTE_TIMER * sizeof(int32_t);
+    static const uint8_t substitute_frame = BATTLE_SUBSTITUTE_FRAME;
+    /* Vanilla slot 11: change only the timer displacement and frame operand. */
+    const PatchSite substitute[] = {
+        {BATTLE_STATUS_SLOT11_ADDRESS + 2, slot11 + 2, (const uint8_t *)&substitute_offset, sizeof(substitute_offset), false},
+        {BATTLE_STATUS_SLOT11_ADDRESS + 17, slot11 + 17, &substitute_frame, sizeof(substitute_frame), false},
+    };
     const CastleHook hooks[] = {
         CASTLE_HOOK(BATTLE_STATUS_FUNCTION_ADDRESS, status, DrawBattleStatus, &original_status),
         CASTLE_HOOK(BATTLE_STATUS_TICK_ADDRESS, tick, TickBattleStatus, &original_status_tick),
     };
-    if (memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
+    if ((!mod300 && memcmp((const void *)BATTLE_STATUS_SLOT11_ADDRESS, slot11, sizeof(slot11))) ||
+        memcmp((void *)(BATTLE_STATUS_FUNCTION_ADDRESS + 0x1B), records, sizeof(records)) ||
         memcmp((void *)(mod300 ? MOD300_ATTACK_ADDRESS : BATTLE_ATTACK_ADDRESS),
                mod300 ? mod_attack : attack, sizeof(attack)) ||
         memcmp((void *)(mod300 ? MOD300_DEFENSE_ADDRESS : BATTLE_DEFENSE_ADDRESS),
@@ -249,7 +261,8 @@ bool InstallBattleStatus(bool mod300, bool original_fixes) {
     }
     mod_status = mod300;
     fix_status_icons = original_fixes;
-    return InstallGameHooks(hooks, ARRAYSIZE(hooks));
+    return InstallGameHooks(hooks, ARRAYSIZE(hooks)) &&
+           (mod300 || ApplyBytePatches(substitute, ARRAYSIZE(substitute)));
 }
 
 static void UpdateBattleSpeed(uint8_t *actor) {
@@ -395,7 +408,7 @@ static void CenterSkillHighlight(uint8_t *data, size_t size) {
             *(const uint16_t *)(frame + 98) || *(const uint32_t *)(layer + 12) ||
             *(const uint32_t *)(layer + 4) != 226u - 2u * centered_x[i] ||
             *(const uint32_t *)(layer + 8) != 24) return;
-        positions[i] = (uint16_t *)(frame + 96);
+        positions[i] = (uint16_t *)(data + (frame - data) + 96);
     }
     for (unsigned i = 0; i < ARRAYSIZE(positions); ++i) *positions[i] = centered_x[i];
 }
@@ -403,8 +416,8 @@ static void CenterSkillHighlight(uint8_t *data, size_t size) {
 static void __fastcall InitSf2(uint8_t *resource, void *edx, uint8_t *block) {
     size_t size = *(const uint32_t *)(resource + BATTLE_SF2_SIZE_OFFSET);
     const char *path = (const char *)resource + BATTLE_SF2_PATH_OFFSET;
-    bool highlight = block && size >= 50 && *(const uint16_t *)(block + 20) == 6 &&
-                     (!_stricmp(path, "Menus\\MEN5002.SF2") || !_stricmp(path, "Fight\\ITF\\ITF500.SF2"));
+    bool highlight = (!_stricmp(path, "Menus\\MEN5002.SF2") || !_stricmp(path, "Fight\\ITF\\ITF500.SF2")) &&
+                     block && size >= 50;
     /* Decompression replaces the cached block but leaves the resource's packed size unchanged. */
     if (highlight && size >= 17092 && block[11] == 111) size = *(const uint32_t *)(block + 17084);
     original_sf2_init(resource, edx, block);
