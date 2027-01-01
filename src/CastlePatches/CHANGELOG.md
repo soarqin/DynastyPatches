@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+## [0.7.1] - 2027-01-02
+
+请将 `CastlePatches.exe` 和 `CastleRuntime.dll` 一起更新，放在同一目录。原有的 `CastlePatches.ini` 可以继续使用。
+
 ### 新增
 
 - 「画面设置」新增「战斗中显示虚弱姿态」，默认关闭。原版和三种免 CD 整合版开启后，队员气血不高于上限的 1/8 时改用虚弱待机动画，超过该值后恢复站姿。两版「300 块」MOD 不受影响。
@@ -22,6 +26,9 @@
 
 - 「修复原版游戏 Bug」新增列表选择修复。点击两行交界处只命中下行，按住左键拖到另一行再松开不会确认。存读档列表中，连续点击不同档位或翻页后再点同一位置都不算双击。
 - 勾选「修复原版游戏 Bug」后，地图和战斗中绝学列表的选中条两端同步伸缩。
+- 修复开启「使用绝学和用器不需要确认」后，菜单中途关闭或角色阵亡时滞留的确认结果可能误触发选人的问题。
+- 修复开启「全即时战斗」后，演出期间处于定身状态的角色仍会推进待机行动条的问题。
+- 修复商铺按 `Z`、`X` 翻页时鼠标跨栏可能漏翻页，以及存读档弹窗打开期间和炼化第二列表滑动期间仍可翻页的问题。
 
 ## [0.7.0] - 2026-12-31
 
@@ -246,6 +253,7 @@
 - 提供 Castle 游戏补丁启动器，以及配套的 32 位运行时模块。
 - 支持窗口模式、鼠标锁定、战斗结算倍率等运行时补丁。
 
+[0.7.1]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.7.0...castle-v0.7.1
 [0.7.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.6.0...castle-v0.7.0
 [0.6.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.5.0...castle-v0.6.0
 [0.5.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.4.3...castle-v0.5.0
