@@ -5,19 +5,52 @@
 
 static bool extended_slots;
 static bool page_changed;
+static bool fix_selection, left_down, left_pressed, left_released, cancel_press;
 static UINT pending_key, menu_key;
 static int (__fastcall *original_prompt)(void *);
 
 void QueueMenuKey(UINT key) {
     pending_key = key;
-    if (!key) menu_key = 0;
+    if (!key) {
+        menu_key = 0;
+        left_pressed = left_released = false;
+        cancel_press = true;
+    }
 }
 
 /* Expire unused input at the next logic update, not on render-only frames. */
 void BeginMenuInput(void) {
+    if (fix_selection) {
+        ResetButtonPoints();
+        bool down = GetKeyState(VK_LBUTTON) < 0;
+        left_pressed = down && !left_down;
+        left_released = !down && left_down;
+        left_down = down;
+        if (left_pressed) cancel_press = false;
+    }
     page_changed = false;
     menu_key = pending_key;
     pending_key = 0;
+}
+
+int FilterButtonRelease(uint32_t *keys, uint32_t previous, int click) {
+    if (!fix_selection) return click;
+    /* The native reader arms any button entered while held, even after leaving the pressed row. */
+    if ((*keys & UI_BUTTON_LEFT_MASK) &&
+        (!left_down || cancel_press || (!left_pressed && !(previous & UI_BUTTON_LEFT_MASK))))
+        *keys &= ~UI_BUTTON_LEFT_MASK;
+    if (click == UI_BUTTON_LEFT_MASK && (!left_released || cancel_press)) return 0;
+    return click;
+}
+
+static void CheckSaveRow(uint8_t *menu, const void *button) {
+    unsigned row = *(const uint32_t *)(menu + SAVE_SELECTED_ROW_OFFSET);
+    if (row < 4) {
+        const uint8_t *panel = ((const uint8_t *const *)(menu + SAVE_ROW_PANELS_OFFSET))[row];
+        if (panel && *(void *const *)(panel + SAVE_ROW_BUTTON_OFFSET) == button) return;
+    }
+    /* Use the native first-click branch, which selects the new row and restarts the timer. */
+    *(int32_t *)(menu + SAVE_CLICK_TIMER_OFFSET) = SAVE_CLICK_TIMEOUT;
 }
 
 typedef struct {
@@ -81,6 +114,9 @@ static int PageInput(const PageButtons *list, uint8_t *menu, uint8_t *button, bo
 
     /* The caller immediately subtracts/adds one step before rebuilding the list. */
     if (wrap) *offset = back ? count * step : -step;
+    if (!click) cancel_press = true;
+    if (fix_selection && list->prev == SAVE_LIST_PREV)
+        *(int32_t *)(menu + SAVE_CLICK_TIMER_OFFSET) = SAVE_CLICK_TIMEOUT;
     page_changed = true;
     menu_key = 0;
     return 2;
@@ -101,7 +137,9 @@ static bool TabShortcut(uint8_t *menu, void *button, uintptr_t call) {
 int ApplyMenuShortcut(uintptr_t call, void *button, uint8_t *menu, int click) {
     if (click) menu_key = 0;
     if (!menu || (click && click != 2)) return click;
+    if (fix_selection && click == 2 && call == SAVE_ROW_INPUT) CheckSaveRow(menu, button);
     if (menu_key == VK_TAB && TabShortcut(menu, button, call)) {
+        cancel_press = true;
         menu_key = 0;
         return 2;
     }
@@ -160,12 +198,40 @@ mismatch:
     return false;
 }
 
-bool InstallMenuInput(bool extended_save, bool skip_confirm) {
+static bool InstallButtonFixes(void) {
+    static const uint8_t rect[] = {0x83, 0xEC, 8, 0x8D, 0x44, 0x24, 0, 0x53, 0x50, 0x32, 0xDB};
+    static const uint8_t store[] = {0x89, 0x46, UI_BUTTON_PREVIOUS_KEYS_OFFSET};
+    static const uint8_t owner[] = {0x8B, 0xF1, 0x57, 0x33, 0xDB, 0x8D, 0xBE, 0x84, 5, 0, 0};
+    static const uint8_t timer[] = {0x8B, 0x86, 0xB0, 5, 0, 0, 0x83, 0xF8, SAVE_CLICK_TIMEOUT,
+                                    0x8B, 0x86, 0x94, 5, 0, 0, 0x7D, 0x57};
+    static const uint8_t button[] = {0x8B, 0x0F, 0x8B, 0x89, 0x84, 5, 0, 0};
+    static const uint8_t number[] = {0x6A, 30, 0x6A, 45, 0x6A, 47, 0x6A, 52};
+    static const uint8_t confirm[] = {0x6A, 25, 0x6A, 120, 0x6A, 73, 0x6A, 32};
+    /* The number starts at y=47 and must stop before the confirm button at y=73. */
+    static const uint8_t height = 73 - 47;
+    const PatchSite quantity = {SHOP_QUANTITY_NUMBER_RECT + 1, number + 1, &height, 1};
+    if (!CallsFunction(UI_BUTTON_RECT_CALL, UI_BUTTON_RECT_ADDRESS) ||
+        memcmp((const void *)UI_CLICK_STORE_KEYS_ADDRESS, store, sizeof(store)) ||
+        memcmp((const void *)SAVE_ROW_OWNER_ADDRESS, owner, sizeof(owner)) ||
+        !CallsFunction(SAVE_ROW_INPUT, UI_CLICK_FUNCTION_ADDRESS) ||
+        memcmp((const void *)(SAVE_ROW_INPUT - sizeof(button)), button, sizeof(button)) ||
+        memcmp((const void *)SAVE_ROW_TIMER_TEST, timer, sizeof(timer)) ||
+        memcmp((const void *)SHOP_QUANTITY_NUMBER_RECT, number, sizeof(number)) ||
+        memcmp((const void *)SHOP_QUANTITY_CONFIRM_RECT, confirm, sizeof(confirm))) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    return InstallGameHook(UI_BUTTON_RECT_ADDRESS, rect, sizeof(rect), (LPVOID)(uintptr_t)ButtonContainsCursor, NULL) &&
+           ApplyBytePatches(&quantity, 1);
+}
+
+bool InstallMenuInput(bool extended_save, bool skip_confirm, bool fix_buttons) {
     extern const uint8_t PollPageArrow[2];
     static const uint8_t play[] = {0x56, 0x8B, 0xF1, 0x8A, 0x46, 0x08, 0x84, 0xC0, 0x74, 0x1C};
     PatchSite guards[2 * ARRAYSIZE(lists)];
     size_t count = 0;
     extended_slots = extended_save;
+    fix_selection = fix_buttons;
     if (memcmp((const void *)UI_SPRITE_PLAY_ADDRESS, play, sizeof(play)) ||
         !ButtonCall(BATTLE_SKILL_TAB_INPUT) || !ButtonCall(FIELD_SKILL_TAB_INPUT)) goto mismatch;
     for (size_t i = 0; i < ARRAYSIZE(lists); ++i) {
@@ -178,7 +244,8 @@ bool InstallMenuInput(bool extended_save, bool skip_confirm) {
         guards[count++] = (PatchSite){list->next - PAGE_BUTTON_GUARD_DISTANCE, list->next_guard,
                                       PollPageArrow, sizeof(PollPageArrow)};
     }
-    return ValidateBytePatches(guards, count) && (!skip_confirm || InstallSkipConfirm()) &&
+    return ValidateBytePatches(guards, count) && (!fix_selection || InstallButtonFixes()) &&
+           (!skip_confirm || InstallSkipConfirm()) &&
            ApplyBytePatches(guards, count);
 mismatch:
     SetLastError(ERROR_REVISION_MISMATCH);

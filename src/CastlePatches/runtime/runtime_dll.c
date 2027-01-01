@@ -140,6 +140,10 @@ typedef enum {
     BATTLE_CENTER, BATTLE_RIGHT, SETTLEMENT_CENTER, SETTLEMENT_WINDOW
 } BattleHitArea;
 static __declspec(thread) BattleHitArea g_battle_hit_area;
+static struct {
+    POINT point;
+    bool sampled, valid;
+} g_button_points[SETTLEMENT_WINDOW + 1];
 static uintptr_t g_pending_command_menu;
 static POINT g_pending_command_cursor, g_pending_command_screen;
 static MapSpriteDrawFn g_original_map_sprite_draw;
@@ -426,12 +430,29 @@ static int PollUiClick(uintptr_t caller, void *button) {
     return result;
 }
 
+void ResetButtonPoints(void) {
+    memset(g_button_points, 0, sizeof(g_button_points));
+}
+
+uint8_t __cdecl ButtonContainsCursor(LONG left, LONG right, LONG top, LONG bottom) {
+    /* A row scan can move the cursor itself when it opens a confirmation prompt. */
+    BattleHitArea area = g_battle_hit_area;
+    if (!g_button_points[area].sampled) {
+        g_button_points[area].sampled = true;
+        g_button_points[area].valid = GetCursorPos(&g_button_points[area].point) != FALSE;
+    }
+    POINT p = g_button_points[area].point;
+    return g_button_points[area].valid && p.x >= left && p.x < right && p.y >= top && p.y < bottom;
+}
+
 void ListButtonHook(void);
 int __fastcall ReadListButton(void *button, uint8_t *menu) {
     uintptr_t caller = (uintptr_t)_ReturnAddress();
+    uint32_t *keys = (uint32_t *)((uint8_t *)button + UI_BUTTON_PREVIOUS_KEYS_OFFSET);
+    uint32_t previous = *keys;
     int click = (g_widescreen || g_display_mode != CASTLE_WINDOWED)
                     ? PollUiClick(caller, button) : g_original_ui_click(button);
-    return ApplyMenuShortcut(caller - 5, button, menu, click);
+    return ApplyMenuShortcut(caller - 5, button, menu, FilterButtonRelease(keys, previous, click));
 }
 
 /* Keep the input manager and target grid in original battlefield coordinates.
@@ -2663,9 +2684,10 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
     bool extended_save = save_mode == 1 || save_mode == 2;
     if (extended_save && !InstallExtendedSave(save_mode == 2)) return 235;
     /* Both mod versions already have 25 pages with ExtendedSave off. */
-    if (!InstallUiClickHook() ||
-        !InstallMenuInput(mod300 || extended_save, LoadIniBool(ini, L"Patches", L"SkipUseConfirm", false))) return 234;
     bool original_fixes = LoadIniBool(ini, L"Patches", L"OriginalFixes", true);
+    if (!InstallUiClickHook() ||
+        !InstallMenuInput(mod300 || extended_save, LoadIniBool(ini, L"Patches", L"SkipUseConfirm", false),
+                          original_fixes)) return 234;
     if ((!mod300 && !PatchSubstituteIcon(BATTLE_STATUS_SLOT11_ADDRESS)) ||
         !InstallBattleStatus(mod300, original_fixes)) return 237;
     if (original_fixes && !InstallOriginalFixes(mod300)) return 248;

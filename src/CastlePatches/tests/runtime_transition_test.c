@@ -3707,6 +3707,65 @@ static int __fastcall OrdinaryPrompt(void *prompt) {
     return 17;
 }
 
+static void TestAdjacentButtons(void) {
+    fix_selection = true;
+    g_battle_hit_area = BATTLE_CENTER;
+    for (int row = 0; row < 9; ++row) {
+        for (int dy = 0; dy < 25; ++dy) {
+            g_test_screen_cursor = (POINT){7, 53 + row * 25 + dy};
+            BeginMenuInput();
+            for (int i = 0; i < 9; ++i) {
+                REQUIRE(ButtonContainsCursor(7, 207, 53 + 25 * i, 78 + 25 * i) == (i == row));
+                g_test_screen_cursor.y += 25; /* A prompt may warp the cursor mid-scan. */
+            }
+        }
+    }
+    g_test_screen_cursor = (POINT){228, 94};
+    BeginMenuInput();
+    REQUIRE(!ButtonContainsCursor(128, 228, 0, 95) && ButtonContainsCursor(228, 328, 0, 95));
+    g_battle_hit_area = BATTLE_RIGHT;
+    g_test_screen_cursor = (POINT){7, 81};
+    REQUIRE(!ButtonContainsCursor(7, 207, 56, 81) && ButtonContainsCursor(7, 207, 81, 106));
+    g_battle_hit_area = BATTLE_CENTER;
+    REQUIRE(ButtonContainsCursor(228, 328, 0, 95));
+
+    uint32_t a = 2, b = 2;
+    g_test_keys[VK_LBUTTON] = INT16_MIN;
+    BeginMenuInput();
+    REQUIRE(!FilterButtonRelease(&a, 0, 0) && a == 2);
+    BeginMenuInput();
+    REQUIRE(!FilterButtonRelease(&a, 2, 0) && a == 2);
+    REQUIRE(!FilterButtonRelease(&b, 0, 0) && b == 0);
+    g_test_keys[VK_LBUTTON] = 0;
+    BeginMenuInput();
+    REQUIRE(FilterButtonRelease(&a, 2, 2) == 2);
+    REQUIRE(FilterButtonRelease(&b, 1, 1) == 1);
+    BeginMenuInput();
+    REQUIRE(!FilterButtonRelease(&b, 2, 2));
+
+    uint8_t menu[0x600] = {0}, slot[0x590] = {0};
+    SetTestPointer(menu, SAVE_ROW_PANELS_OFFSET, slot);
+    SetTestPointer(slot, SAVE_ROW_BUTTON_OFFSET, &a);
+    int32_t *timer = (int32_t *)(menu + SAVE_CLICK_TIMER_OFFSET);
+    *timer = 3;
+    REQUIRE(ApplyMenuShortcut(SAVE_ROW_INPUT, &a, menu, 2) == 2 && *timer == 3);
+    REQUIRE(ApplyMenuShortcut(SAVE_ROW_INPUT, &b, menu, 2) == 2 && *timer == SAVE_CLICK_TIMEOUT);
+    *timer = 2;
+    extended_slots = true;
+    g_test_keys[VK_LBUTTON] = INT16_MIN;
+    QueueMenuKey('X');
+    BeginMenuInput();
+    REQUIRE(ApplyMenuShortcut(SAVE_LIST_NEXT, NULL, menu, 0) == 2 && *timer == SAVE_CLICK_TIMEOUT);
+    g_test_keys[VK_LBUTTON] = 0;
+    BeginMenuInput();
+    REQUIRE(!FilterButtonRelease(&a, 2, 2));
+    extended_slots = false;
+    fix_selection = false;
+    REQUIRE(FilterButtonRelease(&a, 2, 2) == 2);
+    *timer = 3;
+    REQUIRE(ApplyMenuShortcut(SAVE_ROW_INPUT, &b, menu, 2) == 2 && *timer == 3);
+}
+
 static void TestMenuInput(void) {
     uint8_t menu[0x800] = {0}, tabs[0x590] = {0}, second[0x580] = {0};
     int32_t first_button, second_button;
@@ -4398,6 +4457,7 @@ int main(void) {
     TestRealtimeBattle();
     TestRealtimeDispatch();
     TestMenuInput();
+    TestAdjacentButtons();
     TestBattleItemCommand();
     TestMapLayerSave();
     TestStorySave();

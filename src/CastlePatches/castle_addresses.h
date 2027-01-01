@@ -150,6 +150,8 @@
 #define SHOP_DESCRIPTION_HIDDEN_Y_OFFSET 0x588u
 #define SHOP_CONFIRM_FUNCTION_ADDRESS ((uintptr_t)0x00428200u)
 #define SHOP_CONFIRM_CALL_ADDRESS ((uintptr_t)0x00414632u)
+#define SHOP_QUANTITY_NUMBER_RECT ((uintptr_t)0x00427AF6u)
+#define SHOP_QUANTITY_CONFIRM_RECT ((uintptr_t)0x004279C8u)
 
 /* Refinement uses the ordinary confirmation dialog, not the shop transaction. */
 #define CONFIRM_RESULT_ADDRESS ((uintptr_t)0x00427880u)
@@ -301,6 +303,8 @@
 #define UI_BUTTON_SPRITE_OFFSET 0x30u
 #define UI_BUTTON_ENABLED_OFFSET 0x45u
 #define UI_HIT_TEST_ADDRESS ((uintptr_t)0x00431310u)
+#define UI_BUTTON_RECT_ADDRESS ((uintptr_t)0x00430D90u)
+#define UI_BUTTON_RECT_CALL ((uintptr_t)0x00431372u)
 #define UI_SET_POSITION_ADDRESS ((uintptr_t)0x0043DF30u)
 #define UI_READ_EVENT_ADDRESS ((uintptr_t)0x0043E290u)
 #define BATTLE_COMMAND_POSITION_ARGS ((uintptr_t)0x0041C433u)
@@ -379,6 +383,7 @@
 #define MAP_MOVE_KEY_FUNCTION_ADDRESS ((uintptr_t)0x00408950u)
 #define UI_CLICK_FUNCTION_ADDRESS ((uintptr_t)0x00431380u)
 #define UI_CLICK_PREVIOUS_KEYS_ADDRESS ((uintptr_t)0x004313AEu)
+#define UI_CLICK_STORE_KEYS_ADDRESS ((uintptr_t)0x004313CBu)
 #define LOOT_CLICK_CALL_ADDRESS ((uintptr_t)0x00412399u)
 #define LOOT_CLICK_RETURN_ADDRESS (LOOT_CLICK_CALL_ADDRESS + 5u)
 #define LEVEL_UP_CLICK_CALL_ADDRESS ((uintptr_t)0x00412F7Fu)
@@ -473,6 +478,14 @@ typedef struct {
 #define CRAFT_SECOND_NEXT ((uintptr_t)0x00410061u)
 #define SAVE_LIST_PREV ((uintptr_t)0x00424E86u)
 #define SAVE_LIST_NEXT ((uintptr_t)0x00424EB2u)
+#define SAVE_ROW_INPUT ((uintptr_t)0x00424C90u)
+#define SAVE_ROW_OWNER_ADDRESS ((uintptr_t)0x00424B86u)
+#define SAVE_ROW_TIMER_TEST ((uintptr_t)0x00424CA4u)
+#define SAVE_ROW_PANELS_OFFSET 0x584u
+#define SAVE_ROW_BUTTON_OFFSET 0x584u
+#define SAVE_SELECTED_ROW_OFFSET 0x594u
+#define SAVE_CLICK_TIMER_OFFSET 0x5B0u
+#define SAVE_CLICK_TIMEOUT 10
 #define CONFIRM_OPEN_ADDRESS ((uintptr_t)0x00427480u)
 #define BATTLE_ITEM_PROMPT ((uintptr_t)0x00418202u)
 #define BATTLE_SKILL_PROMPT ((uintptr_t)0x00419C06u)
