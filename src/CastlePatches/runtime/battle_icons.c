@@ -55,34 +55,17 @@ static const uint8_t *IconResource(const uint8_t *status) {
     return *(const uint8_t *const *)(sprite + BATTLE_SPRITE_RESOURCE_OFFSET);
 }
 
-static const uint8_t *IconEntry(const uint8_t *data, size_t size, unsigned table, unsigned index,
-                                size_t required, const uint8_t **end) {
-    unsigned count = *(const uint16_t *)(data + table - 2);
-    uint32_t base = *(const uint32_t *)(data + table);
-    uint32_t length = *(const uint32_t *)(data + table + 4);
-    if (index >= count || base < 50 || base > size || length > size - base || count * 4 > length) return NULL;
-    const uint32_t *entries = (const uint32_t *)(data + base);
-    uint32_t offset = entries[index], limit = base + length;
-    if (end && index + 1 < count) {
-        if (entries[index + 1] > limit) return NULL;
-        limit = entries[index + 1];
-    }
-    if (offset < base + count * 4 || offset > limit || required > limit - offset) return NULL;
-    if (end) *end = data + limit;
-    return data + offset;
-}
-
 /* Read the already color-converted ITF0052 tile without changing the live sprite's frame. */
 static bool ReadBattleIcon(const uint8_t *data, size_t size, unsigned frame,
                            uint16_t pixels[ICON_SIZE][ICON_SIZE]) {
-    const uint8_t *part = IconEntry(data, size, 22, frame, 96, NULL);
+    const uint8_t *part = Sf2Entry(data, size, 22, frame, 96, NULL);
     if (!part || *(const uint16_t *)(part + 84) != 1) return false;
-    const uint8_t *layer = IconEntry(data, size, 32, *(const uint16_t *)(part + 94), 26, NULL);
+    const uint8_t *layer = Sf2Entry(data, size, 32, *(const uint16_t *)(part + 94), 26, NULL);
     if (!layer || *(const uint16_t *)layer != 1 || *(const uint16_t *)(layer + 2) != 1 ||
         *(const uint32_t *)(layer + 4) != ICON_SIZE || *(const uint32_t *)(layer + 8) != ICON_SIZE ||
         *(const uint32_t *)(layer + 12) != 0) return false;
     const uint8_t *end;
-    const uint8_t *run = IconEntry(data, size, 42, *(const uint16_t *)(layer + 24), 1, &end);
+    const uint8_t *run = Sf2Entry(data, size, 42, *(const uint16_t *)(layer + 24), 1, &end);
     if (!run) return false;
     for (int y = 0; y < ICON_SIZE; ++y) {
         for (int x = 0; x < 64;) {

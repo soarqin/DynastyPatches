@@ -73,6 +73,23 @@ static inline bool GetSpriteTarget(int width, CastleSpriteTarget *out) {
     return true;
 }
 
+static inline const uint8_t *Sf2Entry(const uint8_t *data, size_t size, unsigned table, unsigned index,
+                                       size_t required, const uint8_t **end) {
+    unsigned count = *(const uint16_t *)(data + table - 2);
+    uint32_t base = *(const uint32_t *)(data + table);
+    uint32_t length = *(const uint32_t *)(data + table + 4);
+    if (index >= count || base < 50 || base > size || length > size - base || count * 4 > length) return NULL;
+    const uint32_t *entries = (const uint32_t *)(data + base);
+    uint32_t offset = entries[index], limit = base + length;
+    if (end && index + 1 < count) {
+        if (entries[index + 1] > limit) return NULL;
+        limit = entries[index + 1];
+    }
+    if (offset < base + count * 4 || offset > limit || required > limit - offset) return NULL;
+    if (end) *end = data + limit;
+    return data + offset;
+}
+
 bool InstallGameHook(uintptr_t address, const uint8_t *expected, size_t expected_length,
                      LPVOID detour, LPVOID *original);
 /* Validate and create disabled hooks. CastleRuntimeStart enables them together. */

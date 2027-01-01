@@ -4286,6 +4286,32 @@ static int __fastcall TestNativeHeal(void *object, void *edx, void *caster, cons
     return 123;
 }
 
+static void TestSkillHighlight(void) {
+    static const uint8_t x[] = {0, 0, 1, 2, 2, 1}, width[] = {226, 224, 222, 222, 224, 226};
+    uint8_t data[808] = "SF2";
+    data[20] = data[30] = 6;
+    data[22] = 64;
+    *(uint32_t *)(data + 26) = 624;
+    *(uint32_t *)(data + 32) = 688;
+    data[36] = 120;
+    for (unsigned i = 0; i < 6; ++i) {
+        unsigned frame = 88 + i * 100, layer = 712 + i * 16;
+        *(uint32_t *)(data + 64 + i * 4) = frame;
+        *(uint32_t *)(data + 688 + i * 4) = layer;
+        data[frame + 84] = 1;
+        data[frame + 94] = (uint8_t)i;
+        data[frame + 96] = x[i];
+        data[layer + 4] = width[i];
+        data[layer + 8] = 24;
+    }
+    data[712 + 5 * 16 + 4] = 225;
+    CenterSkillHighlight(data, sizeof(data));
+    for (unsigned i = 0; i < 6; ++i) REQUIRE(data[184 + 100 * i] == x[i]);
+    data[712 + 5 * 16 + 4] = width[5];
+    CenterSkillHighlight(data, sizeof(data));
+    for (unsigned i = 0; i < 6; ++i) REQUIRE(2 * data[184 + 100 * i] + width[i] == 226);
+}
+
 static void TestModAndOriginalFixes(void) {
     int32_t panel[0x5E0 / 4] = {0}, roles[2 * ROLE_SIZE / 4] = {0};
     int32_t *resist = roles + (ROLE_SIZE + 0x68) / 4;
@@ -4355,6 +4381,7 @@ static void TestModAndOriginalFixes(void) {
 
 int main(void) {
     TestLootFilter();
+    TestSkillHighlight();
     TestModAndOriginalFixes();
     TestShopConfirmation();
     TestBatchRefine();

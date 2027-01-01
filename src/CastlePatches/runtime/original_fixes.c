@@ -23,6 +23,7 @@ typedef uint8_t (__fastcall *RefreshEffectsFn)(void *actor, void *unused_edx, in
 static uint8_t (__fastcall *original_status_tick)(void *object);
 static uint32_t displayed_effects;
 static FieldSpellFn original_field_spell;
+static void (__fastcall *original_sf2_init)(uint8_t *resource, void *edx, uint8_t *block);
 static int (__cdecl *original_set_name)(const char *name);
 static uint8_t (__fastcall *original_save_file)(void *state, void *edx, const char *name);
 static int (__cdecl *original_restore_map)(void);
@@ -380,7 +381,40 @@ static uint8_t __fastcall CheckBattleAction(void *actor) {
     return original_action_check(actor);
 }
 
+static void CenterSkillHighlight(uint8_t *data, size_t size) {
+    static const uint16_t original_x[] = {0, 0, 1, 2, 2, 1};
+    static const uint16_t centered_x[] = {0, 1, 2, 2, 1, 0};
+    uint16_t *positions[ARRAYSIZE(original_x)];
+    if (!data || size < 50 || memcmp(data, "SF2", 3) || data[11] ||
+        *(const uint16_t *)(data + 20) != 6 || *(const uint16_t *)(data + 30) != 6) return;
+    for (unsigned i = 0; i < ARRAYSIZE(positions); ++i) {
+        const uint8_t *end;
+        const uint8_t *frame = Sf2Entry(data, size, 22, i, 100, &end);
+        const uint8_t *layer = Sf2Entry(data, size, 32, i, 16, NULL);
+        if (!frame || !layer || *(const uint16_t *)(frame + 84) != 1 ||
+            *(const uint16_t *)(frame + 94) != i || *(const uint16_t *)(frame + 96) != original_x[i] ||
+            *(const uint16_t *)(frame + 98) || *(const uint32_t *)(layer + 12) ||
+            *(const uint32_t *)(layer + 4) != 226u - 2u * centered_x[i] ||
+            *(const uint32_t *)(layer + 8) != 24) return;
+        positions[i] = (uint16_t *)(frame + 96);
+    }
+    for (unsigned i = 0; i < ARRAYSIZE(positions); ++i) *positions[i] = centered_x[i];
+}
+
+static void __fastcall InitSf2(uint8_t *resource, void *edx, uint8_t *block) {
+    size_t size = *(const uint32_t *)(resource + BATTLE_SF2_SIZE_OFFSET);
+    const char *path = (const char *)resource + BATTLE_SF2_PATH_OFFSET;
+    bool highlight = block && size >= 50 && *(const uint16_t *)(block + 20) == 6 &&
+                     (!_stricmp(path, "Menus\\MEN5002.SF2") || !_stricmp(path, "Fight\\ITF\\ITF500.SF2"));
+    /* Decompression replaces the cached block but leaves the resource's packed size unchanged. */
+    if (highlight && size >= 17092 && block[11] == 111) size = *(const uint32_t *)(block + 17084);
+    original_sf2_init(resource, edx, block);
+    if (highlight && resource[BATTLE_SF2_LOADED_OFFSET])
+        CenterSkillHighlight(*(uint8_t **)(resource + BATTLE_SF2_HEADER_OFFSET), size);
+}
+
 bool InstallOriginalFixes(bool mod300) {
+    static const uint8_t sf2_init[] = {0x51, 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x10, 0x56, 0x85, 0xED};
     static const uint8_t load_expected[] = {0x3D, 0x80, 0x1A, 0x00, 0x00};
     static const uint8_t load_replacement[] = {0x3D, 0xD0, 0x1D, 0x00, 0x00};
     static const uint8_t exit_action_expected[] = {0xC6, 0x44, 0x24, 0x17, 1};
@@ -423,6 +457,7 @@ bool InstallOriginalFixes(bool mod300) {
         {INN_EXIT_ACTION_ADDRESS, exit_action_expected, exit_action_replacement, sizeof(exit_action_expected), false},
     };
     const CastleHook shared[] = {
+        CASTLE_HOOK(SF2_INIT_ADDRESS, sf2_init, InitSf2, &original_sf2_init),
         CASTLE_HOOK(MAP_SET_NAME_ADDRESS, set_name, SetMapName, &original_set_name),
         CASTLE_HOOK(MAP_SAVE_FILE_ADDRESS, kMapSaveFileEntry, SaveMapLayer, &original_save_file),
         CASTLE_HOOK(MAP_RESTORE_ADDRESS, restore_map, RestoreMapLayer, &original_restore_map),
