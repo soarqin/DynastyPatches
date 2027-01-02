@@ -50,12 +50,26 @@ void SpearResultHook(void);
 
 enum { ROLE_SIZE = 0x350, SPELL_SIZE = 0x230, TELEPORT_SPELL = 468 };
 
-/* sub_409400 passes SCI + 1. A layer without an event file (SCI + 717)
-   cannot replace the editor's Big5 "新圖nnn" label with a title from MSG. */
+/* sub_409400 passes SCI + 1 and only reloads the MSG title if SCI + 717 names an event file. */
+enum { MAP_SCI_SIZE = 0x473, MAP_SCI_EVENT = 717 };
 static bool IsUnnamedLayer(const char *name) {
-    return !memcmp(name, "\xB7\x73\xB9\xCF", 4) &&
-           name[4] >= '0' && name[4] <= '9' && name[5] >= '0' && name[5] <= '9' &&
-           name[6] >= '0' && name[6] <= '9' && !name[7] && !name[717 - 1];
+    if (name[MAP_SCI_EVENT - 1]) return false;
+    bool generated = !memcmp(name, "\xB7\x73\xB9\xCF", 4); /* Big5 新圖 */
+    const char *digits = generated ? name + 4 : name;
+    size_t n = 0;
+    while (n < 3 && digits[n] >= '0' && digits[n] <= '9') ++n;
+    if (!n || digits[n]) return false;
+    if (generated) return n == 3;
+
+    /* Numeric labels also occur on maps without a title source. */
+    const int32_t *layers = MapLayers();
+    if (!layers || layers[0] < 2 || layers[0] > UINT8_MAX || (unsigned)layers[1] >= (unsigned)layers[0])
+        return false;
+    const char *records = *(const char *const *)(layers + 3);
+    if (!records || name != records + layers[1] * MAP_SCI_SIZE + 1) return false;
+    for (int i = 0; i < layers[0]; ++i)
+        if (records[i * MAP_SCI_SIZE + MAP_SCI_EVENT]) return true;
+    return false;
 }
 
 static int __cdecl SetMapName(const char *name) {
