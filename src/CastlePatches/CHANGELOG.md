@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+## [0.7.2] - 2027-01-02
+
+请将 `CastlePatches.exe` 和 `CastleRuntime.dll` 一起更新，放在同一目录。原有的 `CastlePatches.ini` 可以继续使用。
+
 ### 新增
 
 - 「基础补丁」新增「修复『乱神大法』后绿条未满仍可行动」。原版中，待行动队员中招后绿条降至一半，仍能下达指令。开启后须等绿条重新蓄满，已提交的行动不受影响。此项会提高战斗难度，默认关闭。
@@ -13,7 +17,7 @@
 ### 修复
 
 - 「修复原版游戏 Bug」修复了执行防御等立即生效的指令后，队员头像偶尔不回弹的问题。
-- 开启「修复原版游戏 Bug」后，在楼兰城四楼外廊等地图反复打开菜单再存档，地名不再变成「1」「2」等数字。
+- 开启「修复原版游戏 Bug」后，在楼兰城四楼外廊等地图反复打开菜单再存档，地名不再变成「1」「2」等数字。补丁启用前的旧档没有楼层记录，读档时仍按原版规则进入地图。
 
 ## [0.7.1] - 2027-01-02
 
@@ -262,6 +266,7 @@
 - 提供 Castle 游戏补丁启动器，以及配套的 32 位运行时模块。
 - 支持窗口模式、鼠标锁定、战斗结算倍率等运行时补丁。
 
+[0.7.2]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.7.1...castle-v0.7.2
 [0.7.1]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.7.0...castle-v0.7.1
 [0.7.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.6.0...castle-v0.7.0
 [0.6.0]: https://github.com/soarqin/DynastyPatches/compare/castle-v0.5.0...castle-v0.6.0
