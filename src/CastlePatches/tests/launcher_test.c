@@ -338,6 +338,9 @@ int main(void) {
     CHECK(!wcscmp(realtime->section, L"Patches") && !wcscmp(realtime->key, L"FullRealtimeBattle"));
     CHECK(!settings[ID_BATTLE_SPEED_FIX].value && !settings[ID_SUMMON_PROFICIENCY].value &&
           !settings[ID_SUMMON_HEAL].value);
+    const LauncherOption *luanshen = &settings[ID_LUANSHEN_CANCEL_READY];
+    CHECK(luanshen->page == BASIC && !luanshen->value && luanshen->runtime_ini && !luanshen->depends_on);
+    CHECK(!wcscmp(luanshen->section, L"Patches") && !wcscmp(luanshen->key, L"LuanshenCancelReady"));
     CheckLaunch(0, MISSING_DLL, ERROR_FILE_NOT_FOUND, 3);
     CheckLaunch(TWO_IN_ONE, MISSING_DLL, ERROR_FILE_NOT_FOUND, 1);
     CHECK(!reads[ID_ORIGINAL_FIXES]);

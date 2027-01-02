@@ -20,7 +20,7 @@
 enum { BASIC, RULES, CONTROLS, DISPLAY };
 enum {
     ID_NO_CD, ID_ANYWHERE_SAVE, ID_EXTENDED_SAVE, ID_ORIGINAL_FIXES, ID_BATTLE_SPEED_FIX,
-    ID_SUMMON_PROFICIENCY, ID_SUMMON_HEAL,
+    ID_SUMMON_PROFICIENCY, ID_SUMMON_HEAL, ID_LUANSHEN_CANCEL_READY,
     ID_GROWTH, ID_LOOT, ID_EXP_MULTIPLIER, ID_MONEY_MULTIPLIER, ID_DYNAMIC_ENCOUNTER_RATE, ID_GAME_SPEED,
     ID_FULL_REALTIME_BATTLE, ID_NO_LEVEL_SKILLS, ID_NO_LEVEL_REFILL, ID_NO_BATTLE_REVIVE,
     ID_COMMAND_MEMORY, ID_SKIP_USE_CONFIRM, ID_BATCH_REFINE,
@@ -64,6 +64,8 @@ static LauncherOption settings[] = {
     [ID_BATTLE_SPEED_FIX] = {BASIC, L"战斗行动速度按当前迅捷计算（降低难度）", L"Patches", L"BattleSpeedFix", .runtime_ini = true},
     [ID_SUMMON_PROFICIENCY] = {BASIC, L"施放召唤术时即增加熟练度（降低难度）", L"Patches", L"SummonProficiency", .runtime_ini = true},
     [ID_SUMMON_HEAL] = {BASIC, L"天护灵烨无视鬼唳天幕和逆阙（降低难度）", L"Patches", L"SummonHeal", .runtime_ini = true},
+    [ID_LUANSHEN_CANCEL_READY] = {BASIC, L"修复「乱神大法」后绿条未满仍可行动",
+                                  L"Patches", L"LuanshenCancelReady", .runtime_ini = true},
     [ID_GROWTH] = {RULES, L"角色成长", L"Patches", L"MaxGrowth", CHOICE_DEFAULT, &growth_range, .runtime_ini = true},
     [ID_LOOT] = {RULES, L"战后掉宝", L"Patches", L"MaxLoot", CHOICE_DEFAULT, &loot_range, .runtime_ini = true},
     [ID_EXP_MULTIPLIER] = {RULES, L"经验倍率", L"Patches", L"ExperienceMultiplier", 1, &multiplier_range, .runtime_ini = true},

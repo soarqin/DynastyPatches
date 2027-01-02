@@ -16,6 +16,8 @@ static bool mod_status, fix_status_icons;
 typedef int (__stdcall *CollectTargetsFn)(int primary, int side, int area, int capacity, int32_t *targets);
 static uint8_t (__fastcall *original_action_check)(void *actor);
 static uint8_t (__fastcall *original_read_command)(void *menu, void *edx, int32_t *command);
+typedef uint8_t (__fastcall *SelectActorFn)(void *, void *, int);
+static SelectActorFn original_select_portrait;
 typedef uint8_t (__fastcall *FieldSpellFn)(void *state, void *unused_edx, int32_t *command);
 static ObjectFn original_confirm, original_status, original_clear_status;
 static ObjectFn original_actor_tick;
@@ -35,6 +37,8 @@ void *g_original_spell_roll;
 void *g_original_damage_text;
 void *g_original_resistance_confirm;
 void *g_original_summon_cast;
+void *g_original_luanshen_gauge;
+void LuanshenGaugeHook(void);
 void ResistanceConfirmHook(void);
 void SummonCastHook(void);
 void BattleSpellRollHook(void);
@@ -265,6 +269,104 @@ bool InstallBattleStatus(bool mod300, bool original_fixes) {
            (mod300 || ApplyBytePatches(substitute, ARRAYSIZE(substitute)));
 }
 
+static uint8_t __fastcall SelectBattlePortrait(uint8_t *bar, void *edx, int id) {
+    uint8_t result = original_select_portrait(bar, edx, id);
+    /* Resetting Y alone leaves up to two frames of the old selection animation. */
+    if (id == -1) *(int32_t *)(bar + BATTLE_PORTRAIT_INDEX_OFFSET) = -1;
+    return result;
+}
+
+static bool ValidPortraitIndex(void) {
+    static const uint8_t read[] = {0x8B, 0x81, 0xAC, 5, 0, 0, 0x85, 0xC0, 0x7C, 0x1E};
+    return !memcmp((void *)BATTLE_PORTRAIT_INDEX_READ_ADDRESS, read, sizeof(read));
+}
+
+static void CloseBattleInput(uint8_t *menu) {
+    uint8_t *panel = *(uint8_t **)(menu + BATTLE_COMMAND_MENU_OFFSET);
+    uint8_t *bar = *(uint8_t **)(menu + BATTLE_PORTRAITS_OFFSET);
+    if (menu[BATTLE_SUBMENU_ACTIVE_OFFSET]) {
+        int index = *(int32_t *)(menu + BATTLE_SUBMENU_INDEX_OFFSET);
+        if (index == 0) {
+            /* A paused attack may otherwise restore its target cursor for the next actor. */
+            *(int32_t *)(menu + BATTLE_TARGET_RESUME_OFFSET) = -1;
+        } else if (index == 1 || index == 2) {
+            unsigned list_offset = index == 1 ? BATTLE_ITEMS_MENU_OFFSET : BATTLE_SKILLS_MENU_OFFSET;
+            unsigned prompt_offset = index == 1 ? BATTLE_ITEM_PROMPT_OFFSET : BATTLE_SKILL_PROMPT_OFFSET;
+            uint8_t *list = *(uint8_t **)(menu + list_offset);
+            uint8_t *prompt = *(uint8_t **)(list + prompt_offset);
+            if (prompt[UI_OBJECT_VISIBLE_OFFSET]) ((ObjectFn)BATTLE_PROMPT_CLOSE_ADDRESS)(prompt);
+        }
+    }
+    ((SelectActorFn)BATTLE_MENU_SELECT_ADDRESS)(menu, NULL, -1);
+    ((ObjectFn)BATTLE_MENU_CLOSE_ADDRESS)(menu);
+    menu[BATTLE_MENU_READY_OFFSET] = 0;
+    /* The native close skips a panel still sliding in. OriginalFixes may be off. */
+    int32_t *animation = (int32_t *)(panel + BATTLE_COMMAND_ANIMATION_OFFSET);
+    if (*animation == 1) {
+        *animation = 0;
+        panel[UI_OBJECT_VISIBLE_OFFSET] = 0;
+    }
+    *(int32_t *)(bar + BATTLE_PORTRAIT_INDEX_OFFSET) = -1;
+}
+
+/* sub_424170 / sub_4241B0 share a circular buffer. Keep the read cursor
+   and the relative order of everyone else, even when the queue wraps. */
+static void RemoveReadySlot(int32_t *queue, int slot) {
+    int capacity = queue[0], head = queue[6], count = queue[7];
+    int32_t *slots = *(int32_t **)(queue + 1);
+    if (!slots || capacity != 50 || head < 0 || head >= capacity || count <= 0 || count > capacity) return;
+    int kept = 0;
+    for (int i = 0; i < count; ++i) {
+        int current = slots[(head + i) % capacity];
+        if (current != slot) slots[(head + kept++) % capacity] = current;
+    }
+    queue[5] = (head + kept) % capacity;
+    queue[7] = kept;
+}
+
+void __cdecl CancelLuanshenReady(const uint8_t *caster, int32_t *timer, int progress) {
+    const int32_t *spell = *(const int32_t *const *)(caster + 0x848);
+    /* The mod shares this setter call with other spells. */
+    if (!spell || spell[0] != 455 || progress >= timer[1]) return;
+    uint8_t *actor = (uint8_t *)timer - BATTLE_GAUGE_OFFSET;
+    int slot = *(int32_t *)actor;
+    int32_t *phase = (int32_t *)(actor + BATTLE_GAUGE_PHASE_OFFSET);
+    if ((unsigned)slot >= BATTLE_ACTOR_COUNT || ((uint8_t *const *)BATTLE_ACTOR_TABLE_ADDRESS)[slot] != actor ||
+        *(int32_t *)(actor + BATTLE_ACTOR_ROLE_OFFSET + 4) != 1 || *phase != 2002) return;
+
+    uint8_t *battle = actor - BATTLE_ACTORS_OFFSET - slot * BATTLE_ACTOR_SIZE;
+    RemoveReadySlot((int32_t *)(battle + BATTLE_READY_QUEUE_OFFSET), slot);
+    RemoveReadySlot((int32_t *)(battle + BATTLE_INPUT_QUEUE_OFFSET), slot);
+    battle[BATTLE_AI_PENDING_OFFSET + slot] = 0;
+    *phase = 2001;
+    int32_t *saved = (int32_t *)(battle + BATTLE_SAVED_SLOT_OFFSET);
+    if (battle[BATTLE_SAVED_INPUT_OFFSET] && *saved == slot) *saved = -1;
+    int32_t *input = (int32_t *)(battle + BATTLE_INPUT_SLOT_OFFSET);
+    if (*input == slot) {
+        *input = -1;
+        battle[BATTLE_INPUT_ACTIVE_OFFSET] = 0;
+        CloseBattleInput(*(uint8_t **)BATTLE_MENU_ADDRESS);
+    }
+}
+
+bool InstallLuanshenCancelReady(bool mod300) {
+    static const uint8_t gauge[] = {0xE8, 0x7A, 0x21, 0, 0, 0x8B, 0x44, 0x24, 0x1C};
+    static const uint8_t mod_gauge[] = {0xE8, 0xF1, 0x21, 0, 0, 0x8B, 0x87, 0xC8, 0, 0, 0};
+    static const uint8_t select[] = {0x56, 0x8B, 0xF1, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x39, 0xBE, 0x9C, 5, 0, 0};
+    static const uint8_t close[] = {0x56, 0x8B, 0xF1, 0x8B, 0x8E, 0xE8, 5, 0, 0, 0x8A, 0x81, 0x79, 5, 0, 0};
+    static const uint8_t prompt[] = {0xC7, 0x81, 0x7C, 5, 0, 0, 2, 0, 0, 0};
+    if (memcmp((void *)BATTLE_MENU_SELECT_ADDRESS, select, sizeof(select)) ||
+        memcmp((void *)BATTLE_MENU_CLOSE_ADDRESS, close, sizeof(close)) ||
+        memcmp((void *)BATTLE_PROMPT_CLOSE_ADDRESS, prompt, sizeof(prompt)) ||
+        !ValidPortraitIndex()) {
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return false;
+    }
+    return InstallGameHook(mod300 ? MOD300_LUANSHEN_CALL_ADDRESS : BATTLE_LUANSHEN_CALL_ADDRESS,
+                           mod300 ? mod_gauge : gauge, mod300 ? sizeof(mod_gauge) : sizeof(gauge),
+                           (LPVOID)(uintptr_t)LuanshenGaugeHook, &g_original_luanshen_gauge);
+}
+
 static void UpdateBattleSpeed(uint8_t *actor) {
     /* Mirror the three rates in sub_41F2B0 without resetting gauge progress or modifiers. */
     int32_t speed = *(int32_t *)(actor + 0x894);
@@ -426,6 +528,7 @@ static void __fastcall InitSf2(uint8_t *resource, void *edx, uint8_t *block) {
 }
 
 bool InstallOriginalFixes(bool mod300) {
+    static const uint8_t portrait[] = {0x51, 0x8B, 0x91, 0xB8, 5, 0, 0, 0x56, 0x8B, 0x74, 0x24, 0x0C};
     static const uint8_t sf2_init[] = {0x51, 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x10, 0x56, 0x85, 0xED};
     static const uint8_t load_expected[] = {0x3D, 0x80, 0x1A, 0x00, 0x00};
     static const uint8_t load_replacement[] = {0x3D, 0xD0, 0x1D, 0x00, 0x00};
@@ -469,6 +572,7 @@ bool InstallOriginalFixes(bool mod300) {
         {INN_EXIT_ACTION_ADDRESS, exit_action_expected, exit_action_replacement, sizeof(exit_action_expected), false},
     };
     const CastleHook shared[] = {
+        CASTLE_HOOK(BATTLE_PORTRAIT_SELECT_ADDRESS, portrait, SelectBattlePortrait, &original_select_portrait),
         CASTLE_HOOK(SF2_INIT_ADDRESS, sf2_init, InitSf2, &original_sf2_init),
         CASTLE_HOOK(MAP_SET_NAME_ADDRESS, set_name, SetMapName, &original_set_name),
         CASTLE_HOOK(MAP_SAVE_FILE_ADDRESS, kMapSaveFileEntry, SaveMapLayer, &original_save_file),
@@ -494,7 +598,8 @@ bool InstallOriginalFixes(bool mod300) {
 
     /* Validate and prepare the full group before changing game code. */
     uintptr_t refresh_address = mod300 ? MOD300_EFFECT_REFRESH_ADDRESS : BATTLE_EFFECT_REFRESH_ADDRESS;
-    if (memcmp((void *)BATTLE_ITEM_SELECTION_ADDRESS, selection, sizeof(selection)) ||
+    if (!ValidPortraitIndex() ||
+        memcmp((void *)BATTLE_ITEM_SELECTION_ADDRESS, selection, sizeof(selection)) ||
         memcmp((void *)BATTLE_ITEM_LOOKUP_ADDRESS, lookup, sizeof(lookup)) ||
         memcmp((void *)BATTLE_COMMAND_COPY_ADDRESS, copy_command, sizeof(copy_command)) ||
         memcmp((void *)BATTLE_ITEM_DEBIT_ADDRESS, item_debit, sizeof(item_debit)) ||

@@ -2663,6 +2663,8 @@ __declspec(dllexport) DWORD WINAPI CastleRuntimeStart(void) {
                           original_fixes)) return 234;
     if (!InstallBattleStatus(mod300, original_fixes)) return 237;
     if (original_fixes && !InstallOriginalFixes(mod300)) return 248;
+    if (LoadIniBool(ini, L"Patches", L"LuanshenCancelReady", false) && !InstallLuanshenCancelReady(mod300))
+        return 227;
     if (*ini && GetPrivateProfileIntW(L"Patches", L"MaxLoot", ROLL_DEFAULT, ini) == ROLL_MINIMUM &&
         !InstallLootFilter()) return 254;
     if (mod300) {

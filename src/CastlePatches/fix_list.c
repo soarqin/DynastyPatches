@@ -6,6 +6,7 @@
    so assistive technology can read both columns. */
 static const wchar_t *const fixes[] = {
     L"战斗与绝学",
+    L"战斗头像\t执行防御等立即生效的指令后，头像会正常回弹。",
     L"绝学列表\t地图和战斗中，选中条两端的图案同步向内、向外移动。",
     L"战后绝学\t战后清除临时绝学时，不再漏掉「冥杀狱阵」。",
     L"战斗道具\t只从所选分类扣除一份道具，不再误扣前一格物品或其他分类的同名道具。",

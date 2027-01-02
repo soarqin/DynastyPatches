@@ -194,6 +194,21 @@ _ResistanceConfirmHook:
     popad
     jmp [_g_original_resistance_confirm]
 
+; Both versions have the caster in EDI and the target timer in ECX.
+; Preserve the original setter's three stack arguments (field, phase, value).
+global _LuanshenGaugeHook
+extern _CancelLuanshenReady
+extern _g_original_luanshen_gauge
+_LuanshenGaugeHook:
+    pushad
+    push dword [esp+32+8]
+    push ecx
+    push edi
+    call _CancelLuanshenReady
+    add esp, 12
+    popad
+    jmp [_g_original_luanshen_gauge]
+
 global _SummonCastHook
 _SummonCastHook:
     pushfd

@@ -38,6 +38,12 @@ static int __cdecl TestEncounterInit(int enabled) {
 #undef BATTLE_BACKGROUND_ADDRESS
 #undef BATTLE_MENU_ADDRESS
 #define BATTLE_MENU_ADDRESS ((uintptr_t)&g_test_globals.battle_menu)
+#undef BATTLE_MENU_SELECT_ADDRESS
+#undef BATTLE_MENU_CLOSE_ADDRESS
+static uint8_t __fastcall TestSelectActor(void *menu, void *edx, int id);
+static int __fastcall TestCloseMenu(void *menu);
+#define BATTLE_MENU_SELECT_ADDRESS ((uintptr_t)TestSelectActor)
+#define BATTLE_MENU_CLOSE_ADDRESS ((uintptr_t)TestCloseMenu)
 #undef BATTLE_ACTOR_TABLE_ADDRESS
 #define BATTLE_ACTOR_TABLE_ADDRESS ((uintptr_t)g_test_globals.battle_actors)
 #undef BATTLE_RUNNING_ADDRESS
@@ -3664,6 +3670,80 @@ static void TestRealtimeDispatch(void) {
     original_dispatch = NULL;
 }
 
+static uint8_t __fastcall TestSelectActor(void *menu, void *edx, int id) {
+    REQUIRE(!edx);
+    *(int32_t *)((uint8_t *)menu + BATTLE_MENU_ACTOR_OFFSET) = id;
+    return 1;
+}
+
+static int __fastcall TestCloseMenu(void *menu) {
+    REQUIRE(*(int32_t *)((uint8_t *)menu + BATTLE_MENU_ACTOR_OFFSET) == -1);
+    ((uint8_t *)menu)[BATTLE_SUBMENU_ACTIVE_OFFSET] = 0;
+    return 0;
+}
+
+static void TestBattleReady(void) {
+    int32_t bar[0x5C0 / 4] = {0};
+    int32_t *index = &bar[BATTLE_PORTRAIT_INDEX_OFFSET / 4];
+    original_select_portrait = TestSelectActor;
+    *index = 2;
+    REQUIRE(SelectBattlePortrait((uint8_t *)bar, NULL, 3) && *index == 2);
+    REQUIRE(SelectBattlePortrait((uint8_t *)bar, NULL, -1) && *index == -1);
+    original_select_portrait = NULL;
+
+    memset(battle_state, 0, sizeof(battle_state));
+    uint8_t *caster = battle_state + BATTLE_ACTORS_OFFSET;
+    uint8_t *actor = caster + BATTLE_ACTOR_SIZE;
+    int32_t spell = 454, slots[50] = {1, 3};
+    slots[49] = 2;
+    SetTestPointer(caster, 0x848, &spell);
+    *(int32_t *)actor = 1;
+    g_test_globals.battle_actors[1] = actor;
+    *(int32_t *)(actor + BATTLE_ACTOR_ROLE_OFFSET + 4) = 1;
+    int32_t *timer = (int32_t *)(actor + BATTLE_GAUGE_OFFSET);
+    int32_t *phase = (int32_t *)(actor + BATTLE_GAUGE_PHASE_OFFSET);
+    timer[1] = timer[3] = 176000;
+    int32_t *queue = (int32_t *)(battle_state + BATTLE_INPUT_QUEUE_OFFSET);
+    queue[0] = ARRAYSIZE(slots);
+    SetTestPointer((uint8_t *)queue, 4, slots);
+    queue[5] = 2;
+    queue[6] = 49;
+    queue[7] = 3;
+    int32_t *saved = (int32_t *)(battle_state + BATTLE_SAVED_SLOT_OFFSET);
+    battle_state[BATTLE_SAVED_INPUT_OFFSET] = 1;
+    *saved = 1;
+    *phase = 2002;
+    CancelLuanshenReady(caster, timer, 0);
+    REQUIRE(*phase == 2002 && queue[7] == 3);
+    spell = 455;
+    *phase = 2004;
+    CancelLuanshenReady(caster, timer, 88000);
+    REQUIRE(*phase == 2004 && queue[7] == 3);
+    *phase = 2002;
+    CancelLuanshenReady(caster, timer, 88000);
+    REQUIRE(*phase == 2001 && *saved == -1 && battle_state[BATTLE_SAVED_INPUT_OFFSET]);
+    REQUIRE(queue[5] == 1 && queue[6] == 49 && queue[7] == 2 && slots[49] == 2 && slots[0] == 3);
+
+    uint8_t menu[0x600] = {0}, panel[0x590] = {0};
+    g_test_globals.battle_menu = (uintptr_t)menu;
+    SetTestPointer(menu, BATTLE_COMMAND_MENU_OFFSET, panel);
+    SetTestPointer(menu, BATTLE_PORTRAITS_OFFSET, bar);
+    menu[BATTLE_SUBMENU_ACTIVE_OFFSET] = panel[UI_OBJECT_VISIBLE_OFFSET] = 1;
+    *(int32_t *)(menu + BATTLE_TARGET_RESUME_OFFSET) = 1;
+    *(int32_t *)(panel + BATTLE_COMMAND_ANIMATION_OFFSET) = 1;
+    int32_t *input = (int32_t *)(battle_state + BATTLE_INPUT_SLOT_OFFSET);
+    *input = battle_state[BATTLE_INPUT_ACTIVE_OFFSET] = 1;
+    *phase = 2002;
+    *index = 2;
+    CancelLuanshenReady(caster, timer, 0);
+    REQUIRE(*input == -1 && *index == -1 && !battle_state[BATTLE_INPUT_ACTIVE_OFFSET]);
+    REQUIRE(!menu[BATTLE_SUBMENU_ACTIVE_OFFSET] && !panel[UI_OBJECT_VISIBLE_OFFSET]);
+    REQUIRE(*(int32_t *)(menu + BATTLE_TARGET_RESUME_OFFSET) == -1);
+    g_test_globals.battle_menu = 0;
+    g_test_globals.battle_actors[1] = NULL;
+    memset(battle_state, 0, sizeof(battle_state));
+}
+
 static void TestRealtimeBattle(void) {
     uint8_t menu[0x600] = {0}, dial[0x2C] = {0};
     SetTestPointer(menu, BATTLE_DIAL_CONTROL_OFFSET, dial);
@@ -4541,6 +4621,7 @@ int main(void) {
     TestBattleWeakPose();
     TestRealtimeBattle();
     TestRealtimeDispatch();
+    TestBattleReady();
     TestMenuInput();
     TestAdjacentButtons();
     TestBattleItemCommand();

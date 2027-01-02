@@ -109,6 +109,7 @@ int PollUiClick(uintptr_t caller, void *button);
 void QueueMenuKey(UINT key);
 bool InstallExtendedSave(bool autosave);
 bool InstallOriginalFixes(bool mod300);
+bool InstallLuanshenCancelReady(bool mod300);
 bool InstallBattleSpeedFix(void);
 bool InstallSummonProficiency(void);
 bool InstallSummonHeal(void);
